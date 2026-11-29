@@ -8,6 +8,8 @@ import test from 'node:test';
 import { initializeRuntimeDatabase, runtimePostgresPool } from '../../adt-runtime/dist/postgres.js';
 import { createRuntimeServer } from '../../adt-runtime/dist/server.js';
 import { createRuntimeApplication } from '../../adt-runtime/dist/workflow-application.js';
+import { ResponseStreams } from '../../adt-runtime/dist/response-stream.js';
+import { PostgresWorkflowDatabase } from '../../adt-runtime/dist/workflow-database.js';
 import { recordManagementNonce } from '../../adt-runtime/dist/operational-settings.js';
 import { InMemoryWorkflowDefinitionRepository } from '../../lib/workflow-definition-repository.ts';
 import { compileWorkflowV2ExecutionPlan } from '../../lib/workflow-definitions.ts';
@@ -33,6 +35,8 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
   const pool = runtimePostgresPool({ connectionString: url.href });
   let application, runtime, modelCalls = 0, interruptSummary = false;
   const providerInputs = [];
+  let releaseStream;
+  const holdStream = new Promise(resolve => { releaseStream = resolve; });
   const summaryCalls = [];
   const answer = '# Findings\n\n```ts\nconst result = 42;  \n```\n\n' + 'Evidence from the original question. '.repeat(17);
   const finalAnswer = '## Reviewed result\n\nThe final Agent used the reviewed evidence.';
@@ -80,7 +84,9 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
         [preview.id, checkpoint, activation, JSON.stringify([{ nodeId: knowledge.id, activationId: activation, sequence: 2, output }])]);
     }
     const installation = await initializeRuntimeDatabase(pool, keyPath);
-    assert.equal((await pool.query('SELECT name FROM schema_migrations ORDER BY name DESC LIMIT 1')).rows[0].name, '0008_workflow_interactions.sql');
+    const migrations = new Set((await pool.query("SELECT name FROM schema_migrations")).rows.map(row => row.name));
+    for (const name of ["0008_workflow_interactions.sql", "0009_conversation_workspace.sql", "0010_writing_blocks.sql",
+      "0011_response_streams.sql", "0012_execution_notifications.sql"]) assert.ok(migrations.has(name), name);
     const priorApproval = (await pool.query(`SELECT status,review_text,interaction_version,response_json
       FROM workflow_approvals WHERE request_id=$1`, [legacyApprovalId])).rows[0];
     assert.deepEqual(priorApproval, { status: 'approved', review_text: 'Historic Advisor answer', interaction_version: null, response_json: null });
@@ -114,7 +120,25 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
         else if (instructions === cycleInstruction) content = cycleOutputs[input.includes('First cycle finding') ? 1 : 0];
         else content = answer;
       }
-      return Response.json({ id: `fixture-${++modelCalls}`, object: 'chat.completion', created: 1, model: 'gpt-5',
+      const id = `fixture-${++modelCalls}`;
+      if (body.stream) {
+        return new Response(new ReadableStream({
+          async start(controller) {
+            const encoder = new TextEncoder();
+            const push = (choices, usage) => controller.enqueue(encoder.encode('data: ' + JSON.stringify({
+              id, object: 'chat.completion.chunk', created: 1, model: 'gpt-5', choices, ...(usage ? { usage } : {}),
+            }) + '\n\n'));
+            push([{ index: 0, finish_reason: null, delta: { role: 'assistant', content: content.slice(0, 19) } }]);
+            if (input === 'Initial evidence question.  \n') await holdStream;
+            push([{ index: 0, finish_reason: null, delta: { content: content.slice(19) } }]);
+            push([{ index: 0, finish_reason: 'stop', delta: {} }]);
+            push([], { prompt_tokens: 14, completion_tokens: 5, total_tokens: 19 });
+            controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+            controller.close();
+          },
+        }), { headers: { 'content-type': 'text/event-stream' } });
+      }
+      return Response.json({ id, object: 'chat.completion', created: 1, model: 'gpt-5',
         usage: { prompt_tokens: 14, completion_tokens: 5 },
         choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content } }] });
     };
@@ -122,6 +146,7 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
     application = createRuntimeApplication(options);
     runtime = await createRuntimeServer({ host: '127.0.0.1', port: 0, authSecret, privateKeyPem: keys.privateKey,
       revision: 'conversation-postgres', control: command => application.store(command),
+      responseStreams: new ResponseStreams(new PostgresWorkflowDatabase(pool)),
       recordManagementNonce: (nonce, timestamp) => recordManagementNonce(pool, nonce, timestamp),
       providerHttp: { fetcher: provider }, logger() {} });
     await runtime.listen();
@@ -171,7 +196,8 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
     const access = { ...context, repo: context.repository, login: 'reviewer', githubId: 27, checkedAt: Date.now(), ok: true };
     const deps = {
       workflowRuntimeCommand: input => runtimeControl(config, input),
-      getWorkflowRunStorage: async () => ({ createConversationRun: (snapshot, conversation) => command('runs.launch', { snapshot, conversation }) }),
+      getWorkflowRunStorage: async () => ({ createConversationRun: (snapshot, conversation, initiatorId, gitReferences) =>
+        command('runs.launch', { snapshot, conversation, initiatorId, gitReferences }) }),
       createWorkflowDefinitionRepository: () => repo,
       listWorkflowConnectionIdentityDescriptors: async () => [savedConnection, deterministic],
       listWorkflowConnectionDescriptors: async () => [savedConnection, deterministic],
@@ -210,7 +236,26 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
     await assert.rejects(submit(make(singleTarget, 'overlap', await detail(firstSubmission.conversationId))), { code: 'conversation_turn_active' });
     application.start();
 
+    const streamScope = { scope: context, runId: duplicates[0].runId, after: 0 };
+    let progressive;
+    for (let tries = 0; tries < 60 && !progressive?.entries.length; tries++) {
+      progressive = await command('runs.stream', streamScope);
+      if (!progressive.entries.length) await new Promise(resolve => setTimeout(resolve, 60));
+    }
+    assert.equal(progressive.entries[0]?.text, answer.slice(0, 19));
+    assert.equal(progressive.entries[0].state, 'provisional');
+    assert.equal((await detail(firstSubmission.conversationId)).turns[0].status, 'running');
+    const initialCalls = providerInputs.length;
+    assert.deepEqual(await command('runs.stream', { ...streamScope, after: progressive.revision }),
+      { revision: progressive.revision, entries: [] });
+    await assert.rejects(command('runs.stream', { ...streamScope, scope: { ...context, branch: 'elsewhere' } }), { code: 'run_not_found' });
+    releaseStream();
+
     let single = await wait(firstSubmission.conversationId, 'succeeded');
+    assert.equal(providerInputs.length, initialCalls);
+    const settled = await command('runs.stream', { ...streamScope, after: progressive.revision });
+    assert.equal(settled.entries[0].state, 'committed');
+    assert.equal(settled.entries[0].text, '');
     assert.equal(single.turns[0].sections[0].markdown, answer);
     assert.equal(single.turns[0].sections[0].actions, undefined);
     const singleView = await inspect(duplicates[0].runId);
@@ -252,10 +297,75 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
     assert.equal((await submit(lastTurn)).runId, admitted.runId);
     assert.equal(summaryCalls.length, beforeReplay);
 
+    const actorId = access.githubId;
+    const list = (query, filters, id = actorId) => command('conversations.list', { scope: context, actorId: id, query, filters });
+    const organisation = { scope: context, id: single.conversation.id, actorId };
+    const match = (await list('evidence from the original question')).items.find(item => item.id === single.conversation.id).match;
+    assert.equal(match.kind, 'assistant');
+    const focused = await command('conversations.detail', { ...organisation, focus: match.turnId, section: match.sectionId });
+    assert.ok(focused.turns.some(turn => turn.id === match.turnId && turn.sections.some(section => section.id === match.sectionId)));
+    await command('conversations.organise', { ...organisation, preferences: { pinned: true, archived: true, category: 'Design' } });
+    assert.ok(!(await list('evidence')).items.some(item => item.id === single.conversation.id));
+    assert.ok((await list('evidence', undefined, 99)).items.some(item => item.id === single.conversation.id));
+    const archived = (await list('evidence', { state: 'archived', category: 'Design' })).items[0];
+    assert.equal(archived.id, single.conversation.id);
+    assert.equal(archived.preferences.pinned, true);
+    await command('conversations.organise', { ...organisation, preferences: { archived: false } });
+    await assert.rejects(command('conversations.delete', { ...organisation, actorId: 99 }), { code: 'permission_denied' });
+    const branchId = crypto.randomUUID();
+    const origin = { sourceId: single.conversation.id, point: { id: firstSubmission.turnId, generation: 1 } };
+    const branchFields = { scope: context, actorId, id: branchId, fork: { ...origin, mode: 'branch' } };
+    const branchPairs = await Promise.all([command('conversations.branch', branchFields), command('conversations.branch', branchFields)]);
+    assert.ok(branchPairs.every(branch => branch.id === branchId));
+    const branchHead = await detail(branchId);
+    assert.deepEqual(branchHead.turns.map(turn => [turn.id, turn.inherited]), [[firstSubmission.turnId, true]]);
+    const exactQuote = 'const result = 42;  ';
+    const branchReply = {
+      ...make(singleTarget, 'Examine the result carefully.', branchHead),
+      settings: [{ nodeId: 'respond', reasoningEffort: 'low' }],
+      references: [{ kind: 'section', conversationId: branchId, turnId: firstSubmission.turnId,
+        sectionId: `${duplicates[0].runId}:output`, part: 'assistant', quote: exactQuote }],
+    };
+    await assert.rejects(submit({ ...branchReply, references: [{ ...branchReply.references[0], quote: 'A fabricated quote' }] }),
+      { code: 'conversation_reference_unavailable' });
+    await assert.rejects(submit({ ...branchReply, settings: [{ nodeId: 'respond', tools: ['ungranted-tool'] }] }),
+      { code: 'conversation_settings_unsupported' });
+    const branchRun = await submit(branchReply);
+    const branchDone = await wait(branchId, 'succeeded');
+    assert.ok((await inspect(branchRun.runId)).run.initialInput.includes(exactQuote));
+    assert.doesNotMatch((await inspect(branchRun.runId)).run.initialInput, /Summarize our conclusion|compare the finding/);
+    assert.deepEqual((await inspect(branchRun.runId)).run.executionOverrides, branchReply.settings);
+    assert.equal(branchDone.turns.at(-1).references[0].reference.quote, exactQuote);
+    const edited = await submit({ ...make(singleTarget, 'Revised original question'), fork: { ...origin, mode: 'edit' } });
+    const regenerated = await submit({ ...make(singleTarget, firstSubmission.message), fork: { ...origin, mode: 'regenerate' } });
+    assert.equal((await inspect(regenerated.runId)).run.initialInput, firstSubmission.message);
+    assert.equal((await inspect(edited.runId)).run.initialInput, 'Revised original question');
+    assert.notEqual(regenerated.runId, duplicates[0].runId);
+    assert.equal((await detail(single.conversation.id)).turns.length, 4);
+    await command('conversations.delete', organisation);
+    assert.equal(await detail(single.conversation.id), null);
+    assert.ok((await inspect(duplicates[0].runId)).run.finalOutput.includes(exactQuote));
+    assert.equal((await detail(branchId)).lineage.sourceAvailable, false);
+    assert.equal((await detail(branchId)).turns[0].message, firstSubmission.message);
+    // The original content remains indexed through the authorised branch prefix.
+    const afterDelete = await list('evidence from the original question');
+    assert.ok(afterDelete.items.some(item => item.id === branchId));
+    assert.ok(!afterDelete.items.some(item => item.id === single.conversation.id));
+    const notificationScope = { scope: context, actor: { githubId: actorId, login: access.login } };
+    const notifications = await command('notifications', notificationScope);
+    assert.equal(notifications.items.filter(item => item.runId === duplicates[0].runId && item.kind === 'succeeded').length, 1);
+    assert.equal((await command('notifications', { ...notificationScope, actor: { githubId: 99, login: 'another' } })).unread, 0);
+    await command('notifications', { ...notificationScope, update: { action: 'mark-all' } });
+    const known = (await command('notifications', notificationScope)).items.find(item => item.runId === duplicates[0].runId);
+    assert.equal(known.read, true);
+
     const multiTarget = { kind: 'workflow', id: multi.definition.id };
     const submission = make(multiTarget, 'Review the available evidence.');
     const launched = await submit(submission);
     let thread = await wait(submission.conversationId, 'waiting_approval');
+    await assert.rejects(command('conversations.delete', { scope: context, id: thread.conversation.id, actorId }),
+      { code: 'conversation_turn_active' });
+    assert.deepEqual(await command('runs.stream', { scope: context, runId: launched.runId, after: 0 }), { revision: 0, entries: [] });
     assert.equal(thread.approval.message, 'Review the evidence');
     assert.equal(thread.approval.reviewText, answer);
     const abandonedId = agentDigest([launched.runId, knowledge.id, 'abandoned-activation']);
@@ -276,6 +386,10 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
     assert.deepEqual(providerInputs.findLast(entry => entry.instructions === last.masterPrompt).input, answer);
     const multiRun = await inspect(launched.runId);
     assert.equal(multiRun.attempts.length, 2);
+    const sensitiveLooking = "gh" + "p_" + "sampletoken1234567890";
+    const searchContent = (await pool.query("SELECT safe_conversation_search_text($1) AS text",
+      [`Approved scenario ${sensitiveLooking}`])).rows[0].text;
+    assert.equal(searchContent, "Approved scenario [redacted]");
     const sections = thread.turns[0].sections;
     assert.equal(sections.length, 2);
     assert.equal(sections[0].label, knowledge.config.label);
@@ -445,6 +559,7 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
     assert.equal((await detail(retryThread.conversation.id)).turns.length, 3);
     assert.deepEqual(stages, []);
   } finally {
+    releaseStream();
     await application?.stop();
     await runtime?.close();
     await pool.end();

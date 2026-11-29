@@ -1,3 +1,9 @@
+import { admitReferences } from "./conversation-reference-admission.ts";
+import { agentDigest } from "./agent-journal.ts";
+import { validateConversationExecution } from "./conversation-execution.ts";
+import { createWorkflowExecutionConnectionResolver } from "./workflow-worker-runtime.ts";
+import { requireProviderConnectionType } from "./provider-connection-types.ts";
+import { ResponseStreams } from "../adt-runtime/src/response-stream.ts";
 import { PostgresWorkflowDatabase } from "../adt-runtime/src/workflow-database.ts";
 import { recordManagementNonce } from "../adt-runtime/src/operational-settings.ts";
 import { AUTH_WINDOW_MS } from "../adt-runtime/src/protocol.ts";
@@ -6,6 +12,9 @@ import type { RuntimeRootKey } from "../adt-runtime/src/runtime-key.ts";
 import { managedContextSchema, repositoryContextSchema, type RuntimeControlCommand } from "../adt-runtime/src/runtime-control-contract.ts";
 import { CONVERSATION_RUN_KEY_PREFIX, conversationRunKey } from "../adt-runtime/src/conversation-contract.ts";
 import { ConversationStore } from "./conversation-store.ts";
+import { writingRunKey } from "../adt-runtime/src/writing-contract.ts";
+import { WritingBlockStore } from "./writing-blocks.ts";
+import { ExecutionNotifications } from "./execution-notifications.ts";
 import { conversationContextSettings, planConversationContext } from "./conversation-context.ts";
 import { summarizeConversation } from "./conversation-summaries.ts";
 import { WorkflowResponseActions, knowledgeFromWorkflowAction } from "./workflow-response-actions.ts";
@@ -124,11 +133,35 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         return prepared.replay ?? null;
       }
       case "conversations.list":
-        return new ConversationStore(db, command.scope).list(command.query, command.target, command.before);
+        return new ConversationStore(db, command.scope, command.actorId).list(command.query, command.target, command.before, command.filters);
       case "conversations.detail":
-        return new ConversationStore(db, command.scope).detail(command.id, command.before);
+        return new ConversationStore(db, command.scope, command.actorId).detail(command.id, command.before, command.focus, command.section);
       case "conversations.rename":
-        return new ConversationStore(db, command.scope).rename(command.id, command.title);
+        return new ConversationStore(db, command.scope, command.actorId).rename(command.id, command.title);
+      case "conversations.organise":
+        return new ConversationStore(db, command.scope, command.actorId).preferences(command.id, command.preferences);
+      case "conversations.delete":
+        return new ConversationStore(db, command.scope, command.actorId).delete(command.id);
+      case "conversations.references": {
+        if (command.kind === "writing") {
+          const rows = await new WritingBlockStore(db, command.scope, command.actorId).search(command.query);
+          return rows.map(row => ({ label: row.title, reference: { kind: "writing", id: row.id, revision: row.revision } }));
+        }
+        return new ConversationStore(db, command.scope, command.actorId).referenceOptions(command.query, command.kind);
+      }
+      case "conversations.branch":
+        return new ConversationStore(db, command.scope, command.actorId).branch(command.id, command.fork);
+      case "writing.detail":
+        return new WritingBlockStore(db, command.scope, command.actorId).detail(command.id, command.revision, command.before);
+      case "writing.change":
+        return new WritingBlockStore(db, command.scope, command.actorId).change(command.id, command.change);
+      case "writing.prepare":
+        return new WritingBlockStore(db, command.scope, command.actorId).prepare(command.id, command.proposal);
+      case "notifications": {
+        const notifications = new ExecutionNotifications(db, command.scope, command.actor, env);
+        if (command.update) await notifications.update(command.update);
+        return notifications.list(command.before);
+      }
       case "vault": {
         // The allowlist is defined in the wire schema. Vault methods also check object identity and repository ownership.
         const method = vault[command.method] as (...parameters: unknown[]) => Promise<unknown>;
@@ -241,6 +274,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
       }
       case "runs.list": return storage.listRuns(command.limit);
       case "runs.find": return await storage.findRunByIdempotencyKey(command.key) ?? null;
+      case "runs.stream":
       case "runs.interaction":
       case "runs.content":
       case "runs.outputs":
@@ -250,6 +284,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
           .bind(command.runId, command.repositoryId).first<{ repository_context_json: string }>();
         if (!row || !sameRepositoryContext(repositoryContextSchema.parse(JSON.parse(row.repository_context_json)), command.scope))
           throw new Error("run_not_found");
+        if (command.operation === "runs.stream") return new ResponseStreams(db).read(command.runId, command.after);
         if (command.operation === "runs.activity") return workflowRunActivity(db, command.runId, command.before);
         const content = new WorkflowRunContent(db);
         if (command.operation === "runs.content") return content.page(command.runId, command.before);
@@ -266,6 +301,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         const context = repositoryContextSchema.parse(run.repositoryContext);
         if (context.repositoryId !== command.repositoryId || !/^[a-f0-9-]{36}$/.test(run.id) ||
           run.workflowGeneration !== 1 || run.status !== "queued" || isLegacyRunReadOnly(run)) throw new Error("invalid_run_snapshot");
+        if (run.executionOverrides !== undefined) throw new Error("invalid_run_snapshot");
         assertWorkflowPolicyCommissioned(run);
         assertRunExecutionPolicy(run);
         if (run.executionPlan && "planVersion" in run.executionPlan && usesInteractiveBlocks(run.executionPlan)) {
@@ -277,22 +313,42 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         if (managed.length !== Object.keys(authorities).length || managed.some(([agentId, value]) =>
           !managedContextSchema.safeParse(value).success || !Object.hasOwn(authorities, agentId))) throw new Error("invalid_run_snapshot");
         const submission = command.conversation;
-        const conversations = new ConversationStore(db, context);
-        let assembled: ReturnType<ReturnType<typeof planConversationContext>["assemble"]> | undefined;
-        if (submission) {
+        const writing = command.writing;
+        if (writing && (submission || !command.initiatorId || run.clientIdempotencyKey !== writingRunKey(writing.id, writing.proposal.requestId)) ||
+            !writing && run.clientIdempotencyKey?.startsWith("writing:"))
+          throw new Error("invalid_run_snapshot");
+        const forTarget = (target: import("../adt-runtime/src/conversation-contract.ts").ConversationTarget) => {
           const plan = run.executionPlan;
           const entry = plan && "planVersion" in plan ? plan.nodes[0] : undefined;
-          const matchesTarget = submission.target.kind === "workflow" ? run.workflowId === submission.target.id
-            : entry?.blockType === "agent" && entry.config.agentId === submission.target.id && plan?.nodes.length === 1;
-          if (!matchesTarget || run.initialInput !== submission.message || run.clientIdempotencyKey !== conversationRunKey(submission) || run.advisorContext) {
+          return target.kind === "workflow" ? run.workflowId === target.id
+            : entry?.blockType === "agent" && entry.config.agentId === target.id && plan?.nodes.length === 1;
+        };
+        const conversations = new ConversationStore(db, context, command.initiatorId);
+        let referenceDigest: string | undefined;
+        let assembled: ReturnType<ReturnType<typeof planConversationContext>["assemble"]> | undefined;
+        if (submission) {
+          if (!forTarget(submission.target) || run.initialInput !== submission.message || run.clientIdempotencyKey !== conversationRunKey(submission) || run.advisorContext) {
             throw new Error("invalid_run_snapshot");
           }
           const prepared = await conversations.prepare(submission);
           if (prepared.replay) return prepared.replay;
-          const history = await conversations.history(submission.conversationId, prepared.head, submission.exactTurnIds);
-          const contextPlan = planConversationContext({ ...history, turnId: submission.turnId, message: submission.message, exactTurnIds: submission.exactTurnIds,
+          if (submission.settings?.length) {
+            const resolve = createWorkflowExecutionConnectionResolver(env, vault);
+            run.executionOverrides = await validateConversationExecution(run, submission.settings, submission.target.kind === "agent", async (snapshot, model) => {
+              const live = await resolve(snapshot.key, snapshot);
+              if (!live.enabled || live.adapter !== snapshot.adapter) throw new Error("connection_unavailable");
+              await models.validateForPolicy(requireProviderConnectionType(snapshot.adapter), live.credential, model, snapshot.providerConfiguration);
+            });
+          }
+          const history = await conversations.history(prepared.historyId, prepared.head, submission.exactTurnIds);
+          const references = await admitReferences(submission.references ?? [], command.gitReferences ?? [], conversations,
+            new WritingBlockStore(db, context, command.initiatorId ?? 0));
+          if (references.length) referenceDigest = agentDigest(references);
+          const contextPlan = planConversationContext({ ...history, references, turnId: submission.turnId, message: submission.message, exactTurnIds: submission.exactTurnIds,
             settings: conversationContextSettings(env) });
-          const summary = await summarizeConversation(db, run, submission, contextPlan.providerInput, contextPlan.summaryLimit, vault, env, options.providerFetcher);
+          const summary = prepared.head?.conversation_id === submission.conversationId
+            ? await summarizeConversation(db, run, submission, contextPlan.providerInput, contextPlan.summaryLimit, vault, env, options.providerFetcher)
+            : undefined;
           assembled = contextPlan.assemble(summary);
           run.initialInput = assembled.initialInput;
         } else if (run.clientIdempotencyKey?.startsWith(CONVERSATION_RUN_KEY_PREFIX)) {
@@ -300,9 +356,19 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         }
         return db.transaction(async database => {
           const scoped = new D1WorkflowRunStorage(database, undefined, command.repositoryId);
-          const conversationStore = new ConversationStore(database, context);
+          const conversationStore = new ConversationStore(database, context, command.initiatorId);
+          const writingStore = writing ? new WritingBlockStore(database, context, command.initiatorId!) : undefined;
+          const proposal = writing && await writingStore!.prepare(writing.id, writing.proposal);
+          if (proposal && "replay" in proposal) return { runId: proposal.replay };
+          if (proposal && (!forTarget(proposal.target) || run.initialInput !== proposal.initialInput || run.advisorContext))
+            throw new Error("invalid_run_snapshot");
           const prepared = submission && await conversationStore.prepare(submission);
           if (prepared?.replay) return prepared.replay;
+          if (submission?.references?.length) {
+            const current = await admitReferences(submission.references, command.gitReferences ?? [], conversationStore,
+              new WritingBlockStore(database, context, command.initiatorId ?? 0));
+            if (agentDigest(current) !== referenceDigest) throw new Error("conversation_reference_unavailable");
+          }
           const saved = await scoped.createRun(run);
           if (!sameRepositoryContext(saved.run.repositoryContext, context) || saved.run.workflowId !== run.workflowId ||
               saved.run.initialInput !== run.initialInput || Boolean(saved.run.advisorContext) !== Boolean(run.advisorContext) ||
@@ -310,13 +376,21 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
             throw new Error("workflow_idempotency_conflict");
           }
           if (saved.run.id === run.id) {
+            if (command.initiatorId || run.executionOverrides)
+              await database.prepare("UPDATE workflow_runs SET initiator_id=?,execution_overrides=? WHERE id=?")
+                .bind(command.initiatorId ?? null, run.executionOverrides ? JSON.stringify(run.executionOverrides) : null, run.id).run();
             for (const [agentId] of managed) {
               await database.prepare("INSERT INTO managed_repository_authorities(run_id,agent_id,authority) VALUES(?,?,?) ON CONFLICT DO NOTHING")
                 .bind(run.id, agentId, authorities[agentId]).run();
             }
           }
+          if (writing && proposal) {
+            if (saved.run.id !== run.id) throw new Error("workflow_idempotency_conflict");
+            await writingStore!.attach(writing.id, writing.proposal, saved.run.id, proposal.digest);
+            return { runId: run.id };
+          }
           if (submission && prepared && assembled) {
-            await conversationStore.append(submission, saved.run, (prepared.head?.ordinal ?? 0) + 1, assembled.metadata);
+            await conversationStore.append(submission, saved.run, prepared, assembled.metadata);
             return { conversationId: submission.conversationId, turnId: submission.turnId, runId: saved.run.id, replay: false };
           }
           return saved;
@@ -356,7 +430,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
       case "runs.retry": {
         const next = await db.transaction(async database => {
           const scoped = new D1WorkflowRunStorage(database, undefined, command.repositoryId);
-          const link = await new ConversationStore(database, context).link(run.id);
+          const link = await new ConversationStore(database, context).link(run.id, true);
           if (link && !link.isLatest) throw new Error("conversation_retry_superseded");
           const eligibility = manualRetryEligibility(await scoped.getRun(run.id));
           if (!eligibility.eligible) throw new Error("invalid_retry");

@@ -1,3 +1,4 @@
+import { executionOverrideEligibilitySchema, responseVisibilitySchema } from "../adt-runtime/src/conversation-execution-contract.ts";
 import { interactionPlanNodes, isHumanInteractionBlock, humanDecisionConfigSchema, approvalV2ConfigSchema } from "../adt-runtime/src/workflow-interaction-contract.ts";
 import {executionPolicySchema,knowledgeProposalBlockConfigSchema,workflowExecutionPolicySchema} from "../adt-runtime/src/conversation-contract.ts";
 import {executionLimitsSchema,blockToolsSchema,grantKey,isAgentToolAllowed} from "../adt-runtime/src/agent-contract.ts";
@@ -156,7 +157,7 @@ export type VersionedWorkflowDefinition={definition:WorkflowDefinition;fileSha:s
 export const historicalWorkflowV2ExecutionPlanSchema=z.object({nodes:z.array(z.object({id,agentId:id}).strict()).min(1).max(MAX_WORKFLOW_STEPS),edges:z.array(z.object({source:id,target:id}).strict()).max(MAX_WORKFLOW_STEPS-1),entryNodeId:id,terminalNodeId:id,maxStepExecutions:z.number().int().min(1).max(MAX_STEP_EXECUTIONS)}).strict();
 const genericPlanNode=z.union([
  ...interactionPlanNodes(id),
- z.object({id,blockType:z.literal("agent"),blockVersion:z.literal(4),config:z.object({agentId:id,context:z.object({publishOutput:z.boolean(),includeRunInput:z.boolean(),includeNodeOutputs:z.array(id).max(16)}).strict().optional(),conversation:z.object({sourceNodeId:id}).strict().optional(),toolRestrictions:blockToolsSchema.optional()}).strict()}).strict(),
+ z.object({id,blockType:z.literal("agent"),blockVersion:z.literal(4),config:z.object({agentId:id,context:z.object({publishOutput:z.boolean(),includeRunInput:z.boolean(),includeNodeOutputs:z.array(id).max(16)}).strict().optional(),conversation:z.object({sourceNodeId:id}).strict().optional(),toolRestrictions:blockToolsSchema.optional(),responseVisibility:responseVisibilitySchema.optional(),executionOverrides:executionOverrideEligibilitySchema.optional()}).strict()}).strict(),
  z.object({id,blockType:z.literal("agent"),blockVersion:z.literal(1),config:z.object({agentId:id}).strict()}).strict(),
  z.object({id,blockType:z.literal("agent"),blockVersion:z.literal(2),config:z.object({agentId:id,context:z.object({publishOutput:z.boolean(),includeRunInput:z.boolean(),includeNodeOutputs:z.array(id).max(16)}).strict().optional()}).strict()}).strict(),
  z.object({id,blockType:z.literal("agent"),blockVersion:z.literal(3),config:z.object({agentId:id,context:z.object({publishOutput:z.boolean(),includeRunInput:z.boolean(),includeNodeOutputs:z.array(id).max(16)}).strict().optional(),conversation:z.object({sourceNodeId:id}).strict().optional()}).strict()}).strict(),

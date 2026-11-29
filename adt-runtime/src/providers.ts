@@ -10,7 +10,7 @@ type Dependencies={ollamaAllowedBaseUrls?:ReadonlySet<string>;openai?:Partial<Fa
 type ProviderExecutors={[K in ProviderExecutionRequest["capability"]]:(request:Extract<ProviderExecutionRequest,{capability:K}>,credential:string,dependencies:Dependencies)=>Promise<string>};
 const executors:ProviderExecutors={
  "ollama-chat":(request,credential,dependencies)=>executeOllama(request,credential,dependencies.ollamaAllowedBaseUrls??new Set(),{...dependencies.http,onProviderEntry:dependencies.onProviderEntry}),
- "openai-agents":(request,credential,dependencies)=>{dependencies.onProviderEntry();return executeOpenAIAgents(request,credential,dependencies.openai)},
+ "openai-agents":(request,credential,dependencies)=>{dependencies.onProviderEntry();return executeOpenAIAgents(request,credential,dependencies.openai,dependencies.http?.responseSink)},
  "anthropic-messages":(request,credential,dependencies)=>executeAnthropicMessages(request,credential,{...dependencies.http,onProviderEntry:dependencies.onProviderEntry}),
  "work-iq-rest":(request,credential,dependencies)=>executeWorkIq(request,credential,{...dependencies.http,onProviderEntry:dependencies.onProviderEntry}),
 };

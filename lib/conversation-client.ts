@@ -2,10 +2,14 @@ import type { ConversationTarget } from "../adt-runtime/src/conversation-contrac
 
 export type ConversationView = "/conversations" | "/advisor";
 
-export function conversationHref(view: ConversationView, id?: string, target?: ConversationTarget) {
+export function conversationHref(view: ConversationView, id?: string, target?: ConversationTarget, focus?: { turnId?: string; sectionId?: string }) {
   const query = new URLSearchParams();
   if (id) query.set("conversation", id);
   if (target) query.set(target.kind, target.id);
+  if (focus?.turnId) {
+    query.set("turn", focus.turnId);
+    if (focus.sectionId) query.set("section", focus.sectionId);
+  }
   return query.size ? `${view}?${query}` : view;
 }
 

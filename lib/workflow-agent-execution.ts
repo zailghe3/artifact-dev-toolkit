@@ -1,3 +1,4 @@
+import { executionSettings, narrowedRunTools } from "./conversation-execution.ts";
 import {requireSensitiveReadApproval} from "./adt-sensitive-approval.ts";
 import {nativeAdtToolDefinitions,authorizeNativeAdtTool} from "./adt-data-authority.ts";
 import {isAdtDataTool,isSensitiveAdtTool} from "./adt-data-contract.ts";
@@ -26,7 +27,7 @@ import type {RepositoryAccessContext} from "./repository-authorization.ts";
 import {blockToolsSchema,grantKey,type ModelProgress} from "../adt-runtime/src/agent-contract.ts";
 
 export async function executeJournaledWorkflowAgent(input:{env:import("./workflow-worker-runtime.ts").WorkflowExecutionEnvironment;scope:GraphNodeAuthorityScope;inputText:string;detail:RunDetail;attempt:StepAttempt;agent:AgentDefinitionV1;restrictions?:unknown;storage:WorkflowRunStorage;configuration:ADTRuntimeConfiguration;vault?:D1ProviderCredentialVault;nativeData?:NativeAdtDataAccess;database?:WorkflowD1Database;repositoryCredential?:(context:RunRepositoryContext)=>Promise<RepositoryCredential>;toolRepository?:Pick<import("./tool-definition-repository.ts").ToolDefinitionRepository,"get">;runtime?:Pick<RemoteOpenAIAgentsRuntime,"agentOperation">;resolveConnection:(key:string,snapshot?:ConnectionDescriptor)=>Promise<ResolvedConnection>}){
- const {env,scope,storage,agent}=input,values=env as unknown as Record<string,string>,database=input.database??env.AUTH_SESSIONS_DB as unknown as WorkflowD1Database,journal=new AgentJournal(database,undefined,values),detail=input.detail;
+ const {env,scope,storage,agent:baseAgent}=input,values=env as unknown as Record<string,string>,database=input.database??env.AUTH_SESSIONS_DB as unknown as WorkflowD1Database,journal=new AgentJournal(database,undefined,values),detail=input.detail;
  assertRunExecutionPolicy(detail.run);
  if(detail.run.cancelRequestedAt||["cancelled","cancelling"].includes(detail.run.status))return{state:"cancelled" as const};
  if(input.attempt.status==="succeeded")return{state:"completed" as const,outputText:input.attempt.outputText??""};
@@ -61,9 +62,12 @@ export async function executeJournaledWorkflowAgent(input:{env:import("./workflo
  if(existingContinuation?.state==="reconciliation"&&(await journal.calls(id)).some(call=>call.state==="unknown"))return{state:"pending" as const,retryAfterMs:1000};
  let outcome:AgentProgressOutcome;
  try{
-  const snapshot=detail.run.connectionSnapshots[agent.connectionKey],connection=await input.resolveConnection(agent.connectionKey,snapshot);if(!snapshot||!connection.enabled||connection.adapter!==snapshot.adapter)throw Error("connection_unavailable");
+  const snapshot=detail.run.connectionSnapshots[baseAgent.connectionKey],live=await input.resolveConnection(baseAgent.connectionKey,snapshot);
+  if(!snapshot||!live.enabled||live.adapter!==snapshot.adapter)throw Error("connection_unavailable");
+  const effective=executionSettings(detail.run,scope.nodeId,baseAgent,live),{agent}=effective;
+  const connection={...live,defaultModel:effective.connection.defaultModel};
   const repository=detail.run.repositoryContext;if(!repository&&agent.tools?.length)throw Error("tool_repository_context_missing");
-  const vault=input.vault??new D1ProviderCredentialVault(database as unknown as ProviderCredentialVaultDatabase,providerCredentialVaultV1KeyResolver(env.WORKFLOW_PROVIDER_SECRET_ENCRYPTION_KEY)),remote=input.runtime??new RemoteOpenAIAgentsRuntime(input.configuration),restrictions=blockToolsSchema.parse(input.restrictions??{}),grantKeys=(agent.tools??[]).map(grantKey),frozen=detail.run.mcpToolSnapshots?.[agent.id]??[];
+  const vault=input.vault??new D1ProviderCredentialVault(database as unknown as ProviderCredentialVaultDatabase,providerCredentialVaultV1KeyResolver(env.WORKFLOW_PROVIDER_SECRET_ENCRYPTION_KEY)),remote=input.runtime??new RemoteOpenAIAgentsRuntime(input.configuration),restrictions=narrowedRunTools(effective.tools,blockToolsSchema.parse(input.restrictions??{}))!,grantKeys=(agent.tools??[]).map(grantKey),frozen=detail.run.mcpToolSnapshots?.[agent.id]??[];
   const expected=(agent.tools??[]).filter(grant=>typeof grant!=="string"&&grant.type==="mcp");if(expected.length!==frozen.length||expected.some(grant=>typeof grant!=="string"&&grant.type==="mcp"&&!frozen.some(tool=>tool.serverId===grant.serverId&&tool.tool.name===grant.toolName)))throw Error("mcp_run_snapshot_missing");
   const nativeData=input.nativeData??createNativeAdtDataAccess(database,values,input.repositoryCredential);
   const tools:AgentTool[]=[...nativeAdtToolDefinitions(agent.tools),...(hasArtifactSearchGrant(agent.tools)?[builtinSearchTool]:[]),...frozen.map(tool=>({key:`mcp:${tool.serverId}:${tool.tool.name}`,alias:tool.alias,description:tool.tool.description??tool.tool.name,schema:tool.tool.inputSchema,target:tool.server.url,policy:tool.policy??defaultToolPolicy(),frozen:tool}))];
@@ -72,7 +76,7 @@ export async function executeJournaledWorkflowAgent(input:{env:import("./workflo
   const policyAuthority=new D1McpPolicyAuthority(database),admissionAuthorities=new Map<string,McpAdmissionAuthority>();
   const {GitHubToolDefinitionRepository}=await import("./tool-definition-repository.ts");
   const toolRepository=input.toolRepository??new GitHubToolDefinitionRepository(async(path,init)=>{const credential=await access().installationCredentialProvider("read"),url=new URL(`https://api.github.com/repos/${repository!.owner}/${repository!.repository}${path}`);url.searchParams.set("ref",repository!.branch);return fetch(url,{...init,headers:{accept:"application/vnd.github+json",authorization:`Bearer ${credential.token}`,"user-agent":"artifact-dev-toolkit"}})});
-  outcome=await progressDurableAgent({journal,id,runId:scope.runId,generation:scope.workflowGeneration,nodeId:scope.nodeId,activationId:scope.activationId??scope.nodeId,iteration:scope.iteration,attempt:scope.attempt,agent,provider:connection.adapter as ModelProgress["provider"],model:connection.defaultModel!,input:attempt.inputText??input.inputText,configuration:connection.providerConfiguration,timeoutMs:providerExecutionTimeoutMs(connection.adapter,agent.adapterOptions)??30000,restrictions,tools,initialize,
+  outcome=await progressDurableAgent({journal,id,runId:scope.runId,generation:scope.workflowGeneration,nodeId:scope.nodeId,activationId:scope.activationId??scope.nodeId,iteration:scope.iteration,attempt:scope.attempt,agent,provider:connection.adapter as ModelProgress["provider"],model:connection.defaultModel!,input:attempt.inputText??input.inputText,configuration:connection.providerConfiguration,presentation:database.dialect==="postgres",timeoutMs:providerExecutionTimeoutMs(connection.adapter,agent.adapterOptions)??30000,restrictions,tools,initialize,
    admissionAuthority:tool=>{if(tool.key==="artifact_search"||isAdtDataTool(tool.key))return undefined;const proof=admissionAuthorities.get(tool.alias);if(!proof)throw Error("mcp_policy_unverified");return proof},
    progress:request=>remote.agentOperation("/v1/agents/progress",{request},connection.credential),
    authorize:async(tool)=>{

@@ -94,10 +94,19 @@
 
 ## 9. Conversations
 
-- Authorised repository users can start, search, rename, reopen, and continue Conversations.
+- Authorised repository users can start, rename, reopen, and continue Conversations.
+- History searches titles, messages, committed responses, displayed results, recorded interactions, and writing drafts. Results open the matching exchange or section.
+- Pins, archived status, categories, and execution preferences are personal within a repository. History shows active or waiting Runs and supports filtering.
+- A conversation creator can confirm soft deletion after active execution ends. Legacy Conversations without a recorded creator can be archived. Run evidence and existing branches remain available.
+- Branches carry an immutable historical prefix and retain their target. Editing and regeneration launch new Runs from that prefix. Fresh human responses and approvals are required.
+- User-selected quotes and resources are frozen at admission and are treated as untrusted context. The timeline reports references shortened or omitted for the context budget.
 - A Conversation keeps its selected Agent or Workflow. Each message starts a distinct durable Run with the latest authorised definitions. Earlier Runs keep their frozen snapshots.
 - A Conversation permits one active turn at a time. Replay resolves to the same turn and Run. Eligible retry reuses the latest failed Run and its snapshots.
 - An authorised human can respond to a Decision, Input, Edit or Approval request in the Conversation or the underlying Run. The response resumes the suspended Run. Accepted answers and decisions remain visible.
+- Eligible response text can appear provisionally before its activation commits. Reconnecting observes the same durable Run. Committed output replaces provisional text.
+- A Conversation can use compatible node-specific model and reasoning overrides and narrow existing tool grants. The Run records its effective settings at admission.
+- A writing block is a persistent editable deliverable from an explicitly configured Display Output. Saves and restorations retain history. AI revisions require human acceptance against the same draft revision.
+- Notifications persist from durable execution transitions and link to authorised Runs and review requests.
 - Display Output sections appear when their activations complete. Follow-up context can include displayed results and human responses from successful or rejected Runs. Runtime keeps recent and requested exact exchanges within its budget and carries forward a bounded summary. The timeline flags shortened or omitted history.
 - Each turn shows execution status, definition changes, and a link to the underlying Run. Expand Workflow activity to see actual activations, selected routes, waits, and retries.
 - Loaded output and activity history stay accessible as a Run advances. Copying all Workflow outputs uses the committed response sections at the time of the request.

@@ -3,6 +3,8 @@
 import { useEffect } from "react";
 import { Handle, Position, useUpdateNodeInternals, type NodeProps } from "@xyflow/react";
 import { MAX_DECISION_OPTIONS, approvalOutcomeLabels } from "../adt-runtime/src/workflow-interaction-contract";
+import { formFieldsSchema } from "../adt-runtime/src/workflow-form-contract";
+import { visualKinds, type DisplayPresentation } from "../adt-runtime/src/workflow-presentation-contract";
 import { workflowBlockRegistry } from "@/lib/workflow-block-registry";
 import { buttonStyles } from "@/components/Ui";
 import { workflowGraphNodeClass, type WorkflowGraphNodeKind } from "@/components/WorkflowGraphNodeStyles";
@@ -33,8 +35,8 @@ export function WorkflowInteractiveGraphNode({ id, type, data }: NodeProps) {
 }
 
 export function WorkflowInteractiveBlockEditor({
-  type, config, onChange,
-}: { type: string; config: Record<string, unknown>; onChange: (config: Record<string, unknown>) => void }) {
+  type, version, config, onChange,
+}: { type: string; version: number; config: Record<string, unknown>; onChange: (config: Record<string, unknown>) => void }) {
   const set = (name: string, value: unknown) => onChange({ ...config, [name]: value });
   const text = (name: string, label: string, limit: number, required = false) => <label>
     {label}<input className="adt-field" required={required} maxLength={limit} value={String(config[name] ?? "")}
@@ -45,8 +47,35 @@ export function WorkflowInteractiveBlockEditor({
     {label}
   </label>;
 
-  if (type === "display-output") return text("label", "Section title (optional)", 160);
+  if (type === "display-output") {
+    const presentation = config.presentation as DisplayPresentation | undefined;
+    return <>{text("label", "Section title (optional)", 160)}
+      {version === 2 && <label>Presentation<select className="adt-field" value={presentation?.mode ?? "markdown"}
+        onChange={event => set("presentation", event.target.value === "writing" ? { mode: "writing", format: "markdown" }
+          : event.target.value === "structured" ? { mode: "structured", kind: "table" } : { mode: event.target.value })}>
+        <option value="markdown">Markdown</option><option value="plain">Plain text</option>
+        <option value="writing">Editable writing block</option><option value="structured">Structured visual</option>
+      </select></label>}
+      {presentation?.mode === "writing" && <>
+        <label>Draft format<select className="adt-field" value={presentation.format}
+          onChange={event => set("presentation", { ...presentation, format: event.target.value })}>
+          <option value="markdown">Markdown</option><option value="plain">Plain text</option>
+        </select></label>
+        <label>Document type (optional)<input className="adt-field" maxLength={160} value={presentation.documentType ?? ""}
+          onChange={event => set("presentation", { ...presentation, documentType: optional(event.target.value) })} /></label>
+      </>}
+      {presentation?.mode === "structured" && <label>Visual type<select className="adt-field" value={presentation.kind}
+        onChange={event => set("presentation", { ...presentation, kind: event.target.value })}>
+        {visualKinds.map(kind => <option key={kind}>{kind}</option>)}
+      </select></label>}
+    </>;
+  }
   if (type === "human-edit") return text("message", "Review instruction", 2_000, true);
+  if (type === "human-input" && version === 2) return <>
+    {text("question", "Question", 2_000, true)}
+    {text("message", "Explanation (optional)", 2_000)}
+    <FormDefinitionEditor value={config.fields} onChange={fields => set("fields", fields)} />
+  </>;
   if (type === "human-input") return <>
     <label>Question source<select className="adt-field" value={String(config.questionSource)}
       onChange={event => onChange({ ...config, questionSource: event.target.value, question: undefined })}>
@@ -108,4 +137,22 @@ export function WorkflowInteractiveBlockEditor({
         onClick={() => set("options", [...options, { id: `option-${crypto.randomUUID().slice(0, 8)}`, title: "" }])}>Add option</button></div>
     </>}
   </>;
+}
+
+function FormDefinitionEditor({ value, onChange }: { value: unknown; onChange: (value: unknown) => void }) {
+  const invalid = typeof value === "string";
+  const rendered = invalid ? value : JSON.stringify(value ?? [], null, 2);
+  return <label>Form fields (JSON)
+    <textarea className="adt-field font-mono" rows={9} maxLength={80_000} defaultValue={rendered}
+      aria-invalid={invalid} onChange={event => {
+        const raw = event.target.value;
+        try {
+          const parsed = formFieldsSchema.safeParse(JSON.parse(raw));
+          onChange(parsed.success ? parsed.data : raw);
+        } catch { onChange(raw); }
+      }} />
+    {invalid && <span className="block text-sm text-destructive" role="status">Enter a valid array of form fields.</span>}
+    <span className="block text-sm text-muted-foreground">Each field needs a unique ID, label and type. Use text, multiline, number,
+      date, boolean, select or multi-select.</span>
+  </label>;
 }

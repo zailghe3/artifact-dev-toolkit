@@ -8,7 +8,7 @@ const Module = requireTsx('node:module');
 const originalLoad = Module._load;
 const commands = [], launches = [];
 const scope = { repositoryId: 42, installationId: 7, owner: 'acme', repository: 'private', branch: 'main', root: 'artifacts' };
-const auth = { access: { ...scope, repo: scope.repository }, session: { githubId: 9, login: 'reviewer', id: 'browser-session' } };
+const auth = { access: { ...scope, repo: scope.repository, githubId: 9, login: 'reviewer' }, session: { githubId: 9, login: 'reviewer', id: 'browser-session' } };
 let denied = false;
 let fresh = false;
 Module._load = function (name, parent, isMain) {
@@ -60,10 +60,11 @@ test('conversation and action mutations require current repository authority and
 });
 
 test('Advisor is a repository-scoped history filter and sends the ordinary conversation submission', async () => {
-  const list = await routes.GET(new Request(app + '/api/conversations?view=advisor&repositoryId=99&q=recent'));
+  const list = await routes.GET(new Request(app + '/api/conversations?view=advisor&repositoryId=99&actorId=99&state=archived&q=recent'));
   assert.equal(list.status, 200);
   assert.deepEqual(commands.at(-1), { operation: 'conversations.list', repositoryId: 42, scope, query: 'recent',
-    target: { kind: 'workflow', id: 'advisor' }, before: undefined });
+    target: { kind: 'workflow', id: 'advisor' }, before: undefined, actorId: 9,
+    filters: { state: 'archived', status: undefined, category: undefined } });
   const invalid = await routes.POST(post('/api/conversations', { ...submission, executionPolicy: 'unrestricted' }));
   assert.equal(invalid.status, 400);
   const launched = await routes.POST(post('/api/conversations', submission));

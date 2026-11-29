@@ -78,7 +78,10 @@
 - Approval can approve, route a revision, route rejection, or end the Run with a rejected outcome. Existing Approval versions keep their original behavior.
 - Business interactions have no authority over tools, repository writes or publication. Read-only policy remains in force while a Run waits and resumes.
 - Human waiting is excluded from active execution duration. Cancellation remains available while waiting.
-- Display Output presents the committed text from an explicit activation. Execution continues with that same text.
+- Human Input supports versioned declarative forms with typed answers validated against the issued request. Historical text input retains its original output contract.
+- Display Output presents committed text, a writing block, or a validated structured visual under an explicit authoring contract. Execution continues with the exact incoming text.
+- An Agent's response presentation is independent of context publication. Only eligible user-visible response text is streamed.
+- Workflow authors choose which Agent nodes can accept conversation execution overrides. The frozen override cannot broaden authority or execution limits.
 - See [Author interactive Workflows](../docs/workflow-interactions.md).
 
 ## 6. Retry, ambiguity, and cancellation

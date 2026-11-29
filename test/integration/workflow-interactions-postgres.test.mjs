@@ -8,6 +8,7 @@ import { initializeRuntimeDatabase, runtimePostgresPool } from '../../adt-runtim
 import { createRuntimeServer } from '../../adt-runtime/dist/server.js';
 import { createRuntimeApplication } from '../../adt-runtime/dist/workflow-application.js';
 import { recordManagementNonce } from '../../adt-runtime/dist/operational-settings.js';
+import { writingRunKey } from '../../adt-runtime/src/writing-contract.ts';
 import { conversationRunKey } from '../../adt-runtime/src/conversation-contract.ts';
 import { compileWorkflowV2ExecutionPlan } from '../../lib/workflow-definitions.ts';
 import { compareActivityPosition, compareContentPosition, reconcileEvidenceWindow } from '../../lib/workflow-evidence-window.ts';
@@ -229,6 +230,82 @@ test('Interactive Workflows persist real checkpoints, recover responses and publ
     assert.equal((await command('runs.display', { runId: editorialId, scope: context, activationId: terminal.section.id })).markdown, originalDraft);
     assert.equal(editorialDone.content.items.filter(item => item.kind === 'interaction').length, 5);
     assert.deepEqual((await outputs(editorialId)).map(item => item.id), [terminal.section.id]);
+    const writingWorkflow = { ...review, id: 'structured-writing', nodes: [
+      { id: 'brief', blockType: 'human-input', blockVersion: 2, config: { question: 'Describe the draft brief', fields: [
+        { id: 'name', type: 'text', label: 'Name', required: true },
+        { id: 'count', type: 'number', label: 'Count', minimum: 0, required: true },
+        { id: 'send', type: 'boolean', label: 'Send', required: true },
+        { id: 'date', type: 'date', label: 'Date' },
+        { id: 'notes', type: 'multiline', label: 'Notes' },
+        { id: 'topic', type: 'select', label: 'Topic', options: [{ id: 'funding', label: 'Funding' }] },
+        { id: 'audience', type: 'multi-select', label: 'Audience', options: [{ id: 'board', label: 'Board' }] },
+      ] } },
+      review.nodes.find(node => node.config.agentId === 'drafter'),
+      { id: 'written-output', blockType: 'display-output', blockVersion: 2, config: {
+        label: 'Editable draft', presentation: { mode: 'writing', format: 'markdown', documentType: 'Note' },
+      } },
+    ], edges: [] };
+    assert.ok(writingWorkflow.nodes[1]);
+    writingWorkflow.edges = writingWorkflow.nodes.slice(1).map((node, index) => ({
+      id: 'draft-edge-' + index, source: writingWorkflow.nodes[index].id, target: node.id,
+    }));
+    const writingTurn = makeTurn(writingWorkflow, 'Collect a structured brief.');
+    const writingRun = await launch(writingWorkflow, writingTurn.message, writingTurn);
+    const form = await request(writingRun, 'form');
+    assert.equal(form.request.version, 2);
+    await assert.rejects(reply(writingRun, form.id, { kind: 'form', values: { name: 'Test', count: -1, send: false } }),
+      { code: 'interaction_response_invalid' });
+    await application.stop();
+    application = createRuntimeApplication(options);
+    assert.deepEqual((await content(writingRun)).active, form);
+    const submittedValues = { name: '', count: 0, send: false, date: '2026-11-29', topic: 'funding', audience: ['board'] };
+    const savedForm = await Promise.all([
+      reply(writingRun, form.id, { kind: 'form', values: submittedValues }),
+      reply(writingRun, form.id, { kind: 'form', values: submittedValues }),
+    ]);
+    assert.deepEqual(savedForm[0].response.values, submittedValues);
+    assert.deepEqual(savedForm[0], savedForm[1]);
+    application.start();
+    const written = await wait(writingRun, detail => detail.run.status === 'succeeded');
+    assert.deepEqual(JSON.parse(inputs.findLast(item => item.instructions === 'drafter').input), submittedValues);
+    const writingBlockId = written.content.items.at(-1).section.writingBlockId;
+    assert.ok(writingBlockId);
+    const writingScope = { id: writingBlockId, scope: context, actorId: actor.githubId };
+    const draft = await command('writing.detail', writingScope);
+    assert.equal(draft.head.content, originalDraft);
+    assert.equal(draft.head.source, 'generated');
+    await assert.rejects(command('writing.detail', { ...writingScope, scope: { ...context, branch: 'other' } }), { code: 'writing_block_not_found' });
+    const saved = await command('writing.change', { ...writingScope, change: {
+      action: 'save', baseRevision: 1, title: 'Edited proposal', content: 'Orchid microscopy finding.  \n',
+    } });
+    await assert.rejects(command('writing.change', { ...writingScope, change: {
+      action: 'save', baseRevision: 1, title: 'Stale', content: 'Stale write',
+    } }), { code: 'writing_revision_conflict' });
+    const searchDraft = await command('conversations.list', { scope: context, query: 'orchid microscopy' });
+    assert.equal(searchDraft.items[0].match.kind, 'draft');
+    const aiWorkflow = { ...review, id: 'draft-revision', nodes: [writingWorkflow.nodes[1]], edges: [] };
+    const proposal = { requestId: crypto.randomUUID(), revision: saved.revision, instructions: 'Improve the finding.',
+      selection: { start: 0, end: 6, text: 'Orchid' }, target: { kind: 'workflow', id: aiWorkflow.id } };
+    const prepared = await command('writing.prepare', { ...writingScope, proposal });
+    assert.match(prepared.initialInput, /Orchid/);
+    const proposalSnapshot = { ...prepare(aiWorkflow, prepared.initialInput), clientIdempotencyKey: writingRunKey(writingBlockId, proposal.requestId) };
+    const proposed = await command('runs.launch', { snapshot: proposalSnapshot, initiatorId: actor.githubId,
+      writing: { id: writingBlockId, proposal } });
+    await wait(proposed.runId, detail => detail.run.status === 'succeeded');
+    const readyDraft = await command('writing.detail', writingScope);
+    assert.equal(readyDraft.head.revision, saved.revision);
+    assert.ok(readyDraft.proposals[0].proposedContent.startsWith(originalDraft));
+    const accepted = await command('writing.change', { ...writingScope, change: {
+      action: 'accept', baseRevision: saved.revision, requestId: proposal.requestId,
+    } });
+    assert.equal(accepted.source, 'assisted');
+    assert.equal(accepted.revision, saved.revision + 1);
+    const restored = await command('writing.change', { ...writingScope, change: {
+      action: 'restore', baseRevision: accepted.revision, revision: 1,
+    } });
+    assert.equal(restored.content, originalDraft);
+    assert.equal((await command('runs.display', { runId: writingRun, scope: context, activationId: written.content.items.at(-1).section.id })).markdown, originalDraft);
+
     const editorialFollowup = makeTurn(review, 'What did we revise?', await thread(editorialTurn.conversationId));
     editorialFollowup.exactTurnIds = [editorialTurn.turnId];
     const editorialFollowupId = await launch(review, editorialFollowup.message, editorialFollowup);

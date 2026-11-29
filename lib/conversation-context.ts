@@ -1,4 +1,5 @@
 import { MAX_CONVERSATION_INPUT_BYTES } from "../adt-runtime/src/conversation-contract.ts";
+import type { ConversationReference, ResolvedReference } from "../adt-runtime/src/conversation-reference-contract.ts";
 
 export const CONVERSATION_CONTEXT_VERSION = 2;
 export const CONVERSATION_CONTEXT_LOOKBACK = 32;
@@ -33,6 +34,8 @@ export type ConversationContextMetadata = {
   summary?: ContextSummary;
   summaryIncluded: boolean;
   omittedHistory: number;
+  references?: Array<{ reference: ConversationReference; revision: string; label: string; included: boolean; shortened: boolean }>;
+  omittedReferences?: number;
 };
 
 export type StoredConversationContext = ConversationContextMetadata | {
@@ -126,6 +129,7 @@ export function planConversationContext(input: {
   turnId: string;
   message: string;
   exactTurnIds: string[];
+  references?: ResolvedReference[];
   settings: ReturnType<typeof conversationContextSettings>;
 }) {
   const { message, totalSucceeded, exactTurnIds, settings, previousSummary } = input;
@@ -148,6 +152,20 @@ export function planConversationContext(input: {
     if (available < 0) throw new Error("conversation_context_too_large");
     exact.set(id, item);
   }
+
+  const includedReferences: string[] = [];
+  let availableReferenceBytes = Math.min(available, 16_384);
+  const references = input.references?.map(({ reference, revision, label, shortened, text }) => {
+    const frame = `\nSelected reference ${label} (${reference.kind}, ${revision}, ${bytes(text)} UTF-8 bytes)\n${text}\n`;
+    const frameBytes = bytes(frame);
+    const included = frameBytes <= availableReferenceBytes;
+    if (included) {
+      includedReferences.push(frame);
+      availableReferenceBytes -= frameBytes;
+      available -= frameBytes;
+    }
+    return { reference, revision, label, shortened, included };
+  });
 
   const includeIfFits = (item: HistoryExchange, reserve = 0) => {
     if (exact.has(item.id)) return true;
@@ -192,10 +210,12 @@ export function planConversationContext(input: {
       const covered = includedSummary?.coveredTurns ?? 0;
       const omittedHistory = Math.max(0, totalSucceeded - covered - orderedExact.filter(item => item.ordinal > coveredThrough).length);
       const metadata: ConversationContextMetadata = { version: CONVERSATION_CONTEXT_VERSION, historyBudgetBytes: budget,
-        exactTurnIds: orderedExact.map(item => item.id), summary, summaryIncluded: Boolean(includedSummary), omittedHistory };
+        exactTurnIds: orderedExact.map(item => item.id), summary, summaryIncluded: Boolean(includedSummary), omittedHistory,
+        ...(references?.length ? { references, omittedReferences: references.filter(item => !item.included || item.shortened).length } : {}) };
       const framed = introduction + (omittedHistory ? historyNotice : "") +
-        (includedSummary ? summaryHeading + includedSummary.text + "\n" : "") + orderedExact.map(item => formatted.get(item.id)).join("") + current;
-      return { metadata, initialInput: totalSucceeded && bytes(framed) <= budget ? framed + message : message };
+        (includedSummary ? summaryHeading + includedSummary.text + "\n" : "") + orderedExact.map(item => formatted.get(item.id)).join("") +
+        includedReferences.join("") + current;
+      return { metadata, initialInput: (totalSucceeded || includedReferences.length) && bytes(framed) <= budget ? framed + message : message };
     },
   };
 }

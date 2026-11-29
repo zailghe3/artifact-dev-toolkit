@@ -1,5 +1,7 @@
 "use client";
 
+import { ExecutionNotifications } from "./ExecutionNotifications";
+
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {
   Activity, Blocks, BookOpen, Bot, ChevronDown, ChevronRight, CirclePlay, GitBranch, Layers3,
@@ -173,6 +175,7 @@ export function ApplicationShell({ login, initialExpanded, children }: {
                 <><Link href={primary.href} className="shrink-0 rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-ring">{primary.label}</Link><ChevronRight className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" /><span className="truncate font-medium">{section.label}</span></>
               ) : <span className="truncate font-medium">{primary?.label ?? applicationIdentity.name}</span>}
             </div>
+            <ExecutionNotifications />
           </header>
           <main id="main-content" tabIndex={-1} className="adt-page min-w-0">{children}</main>
         </div>

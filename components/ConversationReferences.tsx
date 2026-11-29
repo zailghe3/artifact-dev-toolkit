@@ -1,0 +1,111 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { conversationReferenceSchema, referenceKinds, type ConversationReference,
+  type ReferenceOption, type ReferencePart } from "../adt-runtime/src/conversation-reference-contract";
+import { conversationRequest } from "@/lib/conversation-client";
+import { buttonStyles } from "./Ui";
+
+export type ReferenceContext = {
+  conversationId: string; turnId: string; add: (option: ReferenceOption) => void;
+};
+const labels: Record<typeof referenceKinds[number], string> = {
+  agent: "Agents", workflow: "Workflows", artifact: "Artifacts", knowledge: "Published knowledge",
+  conversation: "Conversations", turn: "Turns", section: "Response sections", writing: "Writing blocks",
+};
+
+export function referenceQuote(context: ReferenceContext, sectionId: string, part: ReferencePart, label: string, quote: string) {
+  const reference = conversationReferenceSchema.parse({ kind: "section", conversationId: context.conversationId,
+    turnId: context.turnId, sectionId, part, quote });
+  context.add({ reference, label });
+}
+
+export function QuotePassage({ label, getText, onQuote }: {
+  label: string; getText: () => Promise<string> | string; onQuote: (quote: string) => void;
+}) {
+  const [text, setText] = useState<string>();
+  const [selected, setSelected] = useState("");
+  const [error, setError] = useState("");
+  const field = useRef<HTMLTextAreaElement>(null);
+  const [loading, setLoading] = useState(false);
+  async function load() {
+    if (loading || text !== undefined) return;
+    setLoading(true);
+    try { setText(await getText()); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : "This passage is unavailable."); }
+    finally { setLoading(false); }
+  }
+  return <details className="mt-2 min-w-0 text-xs" onToggle={event => { if (event.currentTarget.open) void load(); }}>
+    <summary className="cursor-pointer text-muted-foreground">Quote {label}</summary>
+    {loading && <p role="status">Loading text…</p>}
+    {text !== undefined && <div className="mt-1 space-y-1">
+      <label>Select a passage<textarea ref={field} readOnly value={text} rows={4} className="adt-field font-mono"
+        onSelect={event => setSelected(text.slice(event.currentTarget.selectionStart, event.currentTarget.selectionEnd))} /></label>
+      <button type="button" className={buttonStyles.subtle} disabled={!selected.trim()} onClick={() => {
+        const range = field.current;
+        const quote = range ? text.slice(range.selectionStart, range.selectionEnd) : selected;
+        if (!quote.trim() || new TextEncoder().encode(quote).length > 4096) { setError("Select up to 4 KiB of exact text."); return; }
+        try { onQuote(quote); setError(""); }
+        catch (failure) { setError(failure instanceof Error ? failure.message : "The quote could not be added."); }
+      }}>Add quote to composer</button>
+    </div>}
+    {error && <p role="alert" className="text-destructive">{error}</p>}
+  </details>;
+}
+
+export function ConversationReferences({ options, add, remove, disabled }: {
+  options: ReferenceOption[]; add: (option: ReferenceOption) => void; remove: (index: number) => void; disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [kind, setKind] = useState<ConversationReference["kind"]>("artifact");
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<ReferenceOption[]>();
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      const params = new URLSearchParams({ kind, q: query });
+      void conversationRequest<ReferenceOption[]>(`/api/conversations/resources?${params}`, { signal: controller.signal })
+        .then(items => { setResults(items); setError(""); }, failure => { if (!controller.signal.aborted) setError(failure.message); });
+    }, query ? 200 : 0);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [open, kind, query]);
+
+  return <div className="space-y-1">
+    {options.length > 0 && <ul className="flex flex-wrap gap-1" aria-label="Selected references">{options.map((item, index) =>
+      <li key={index} className="flex max-w-full items-center gap-1 rounded-md border border-border bg-muted px-2 text-xs">
+        <span className="max-w-[18rem] truncate" title={"quote" in item.reference ? item.reference.quote : item.label}>
+          {"quote" in item.reference && item.reference.quote ? `“${item.reference.quote}”` : item.label}
+        </span>
+        <button type="button" aria-label={`Remove reference to ${item.label}`} className={buttonStyles.subtle}
+          disabled={disabled} onClick={() => remove(index)}>×</button>
+      </li>)}</ul>}
+    <details className="text-sm" onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer text-muted-foreground">Add reference</summary>
+      <fieldset className="mt-2 space-y-2 rounded-md border border-border p-2" disabled={disabled || options.length >= 8}>
+        <div className="flex flex-wrap gap-2">
+          <label className="min-w-32">Resource type<select className="adt-field" value={kind}
+            onChange={event => { setResults(undefined); setKind(event.target.value as ConversationReference["kind"]); }}>
+            {referenceKinds.map(value => <option key={value} value={value}>{labels[value]}</option>)}
+          </select></label>
+          <label className="min-w-36 flex-1">Search resources<input className="adt-field" type="search" maxLength={120}
+            value={query} onChange={event => { setResults(undefined); setQuery(event.target.value); }} /></label>
+        </div>
+        {error ? <p role="alert" className="text-destructive">{error}</p> : !results ? <p role="status">Loading resources…</p> :
+          !results.length && <p className="text-muted-foreground">No matching resources.</p>}
+        <ul className="max-h-40 space-y-1 overflow-auto">{results?.map((item, index) => <li key={index}>
+          <button type="button" className="block w-full rounded px-2 py-1 text-left hover:bg-muted"
+            onClick={() => {
+              const valid = conversationReferenceSchema.safeParse(item.reference);
+              if (valid.success) add({ ...item, reference: valid.data });
+            }}>
+            <span className="block truncate font-medium">{item.label}</span>
+            {item.excerpt && <span className="block truncate text-xs text-muted-foreground">{item.excerpt}</span>}
+          </button>
+        </li>)}</ul>
+      </fieldset>
+    </details>
+  </div>;
+}

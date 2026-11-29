@@ -35,9 +35,12 @@
   "lib/codex-runner-release.ts",
   "lib/codex-runner-workflow-gateway.ts",
   "lib/conversation-context.ts",
+  "lib/conversation-execution.ts",
+  "lib/conversation-reference-admission.ts",
   "lib/conversation-store.ts",
   "lib/conversation-summaries.ts",
   "lib/conversation-types.ts",
+  "lib/execution-notifications.ts",
   "lib/git-workflow-provider-connection-store.ts",
   "lib/github-app.ts",
   "lib/github-content-write.ts",
@@ -93,5 +96,6 @@
   "lib/workflow-run-content.ts",
   "lib/workflow-run-legacy.ts",
   "lib/workflow-storage.ts",
-  "lib/workflow-worker-runtime.ts"
+  "lib/workflow-worker-runtime.ts",
+  "lib/writing-blocks.ts"
 ]

@@ -1,3 +1,5 @@
+import { canonicalAgentJson } from "./agent-journal.ts";
+import { FORM_INTERACTION_VERSION } from "../adt-runtime/src/workflow-form-contract.ts";
 import {
   interactionRequestSchema, interactionResponseSchema, validateInteractionResponse, WORKFLOW_INTERACTION_VERSION,
   type GraphInteraction, type InteractionRequest, type InteractionResponse,
@@ -26,11 +28,14 @@ export type WorkflowInteractionView = {
 };
 
 function decode(row: Row) {
-  if (row.interaction_version !== WORKFLOW_INTERACTION_VERSION) throw new Error("interaction_version_unsupported");
+  if (row.interaction_version !== WORKFLOW_INTERACTION_VERSION && row.interaction_version !== FORM_INTERACTION_VERSION)
+    throw new Error("interaction_version_unsupported");
+  const request = interactionRequestSchema.parse(JSON.parse(row.request_json));
+  if (request.version !== row.interaction_version) throw new Error("interaction_version_unsupported");
   return {
     id: row.request_id, nodeId: row.node_id, activationId: row.activation_id, interruptId: row.interrupt_id,
     sequence: row.interaction_sequence, generation: row.workflow_generation, requestedAt: row.requested_at,
-    request: interactionRequestSchema.parse(JSON.parse(row.request_json)),
+    request,
     response: row.response_json === null ? undefined : interactionResponseSchema.parse(JSON.parse(row.response_json)),
     respondedAt: row.responded_at ?? undefined, consumedAt: row.consumed_at ?? undefined,
     responder: row.responder_login ?? undefined,
@@ -95,7 +100,7 @@ export class WorkflowInteractions extends D1WorkflowApprovalStore {
           ["cancelling", "cancelled", "failed"].includes(run.status)) throw new Error("interaction_not_pending");
       const saved = decode(row);
       if (saved.response) {
-        if (row.responder_id !== actor.githubId || JSON.stringify(saved.response) !== JSON.stringify(validatedResponse))
+        if (row.responder_id !== actor.githubId || canonicalAgentJson(saved.response) !== canonicalAgentJson(validatedResponse))
           throw new Error("interaction_response_conflict");
         return view(row, run);
       }

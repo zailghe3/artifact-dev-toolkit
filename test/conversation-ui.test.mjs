@@ -306,7 +306,7 @@ test('the shared composer applies a Workflow template and retries an uncertain s
     });
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
     assert.equal(view.root.findByType('textarea').props.value, workflow.starter);
-    assert.equal(view.root.findAllByType('select').length, 0);
+    assert.ok(!view.root.findAllByType('option').some(option => option.children.includes('Select a target')));
     const submit = () => view.root.findAllByType('form').at(-1).props.onSubmit({ preventDefault() {} });
     await act(submit);
     assert.equal(requests.length, 1);
@@ -317,4 +317,25 @@ test('the shared composer applies a Workflow template and retries an uncertain s
     assert.deepEqual(requests[0], requests[1]);
     assert.equal(opened, `/advisor?conversation=${requests[0].conversationId}`);
   } finally { if (view) await act(async () => view.unmount()); }
+});
+
+test("structured responses render a sortable table and keep the exact raw source", async () => {
+  const data = JSON.stringify({ version: 1, kind: "table", columns: ["Name", "Count"],
+    rows: [["Zulu", 3], ["Alpha", 0], ["<script>raw()</script>", 2]] });
+  const view = wrap(React.createElement(WorkflowResponse, { runId: "run",
+    sections: [{ id: "table", markdown: data, presentation: { mode: "structured", kind: "table" } }],
+  }));
+  const html = renderToStaticMarkup(view);
+  assert.match(html, /<table/);
+  assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /&lt;script&gt;raw\(\)&lt;\/script&gt;/);
+  let renderer;
+  try {
+    await act(async () => { renderer = create(view); });
+    await act(async () => buttonNamed(renderer, "Count").props.onClick());
+    const table = renderer.root.findByType("tbody");
+    assert.deepEqual(table.findAllByType("tr").map(row => row.findAllByType("td")[1].children[0]), ["0", "2", "3"]);
+    await act(async () => buttonNamed(renderer, "Show raw Markdown").props.onClick());
+    assert.equal(renderer.root.findByType("pre").children[0], data);
+  } finally { if (renderer) await act(async () => renderer.unmount()); }
 });

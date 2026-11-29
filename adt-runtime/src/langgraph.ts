@@ -1,3 +1,4 @@
+import { FORM_INTERACTION_VERSION } from "./workflow-form-contract.js";
 import { Annotation, Command, END, START, StateGraph, interrupt } from "@langchain/langgraph";
 import { BaseCheckpointSaver, type Checkpoint, type CheckpointListOptions, type CheckpointMetadata, type CheckpointTuple, type ChannelVersions, type PendingWrite } from "@langchain/langgraph-checkpoint";
 import type {RunnableConfig} from "@langchain/core/runnables";
@@ -133,6 +134,7 @@ function interactiveRequest(node: InteractiveNode, text: string, rejectTerminate
       return { version, kind: "decision", question: message ?? config.message, options, allowGuidance: config.allowGuidance, routing: "data" };
     }
     case "human-input": {
+      if (node.blockVersion === 2) return { ...node.config, version: FORM_INTERACTION_VERSION, kind: "form" };
       const { questionSource, question, ...config } = node.config;
       return { version, kind: "input", question: questionSource === "incoming" ? text : question!,
         sourceContext: text, ...config };
@@ -153,7 +155,7 @@ function invokeInteraction(node: InteractiveNode, text: string, activity: GraphA
   } catch {
     const message = node.blockType === "human-decision" && node.config.source === "dynamic"
       ? "Human Decision expected valid option JSON from the preceding Agent. Return two to eight uniquely identified options with titles and values, within the decision size limit."
-      : node.blockType === "human-input" && node.config.questionSource === "incoming"
+      : node.blockType === "human-input" && node.blockVersion === 1 && node.config.questionSource === "incoming"
         ? "Human Input expected a nonempty question within 2,000 UTF-8 bytes from the preceding block."
         : "The content sent for human review exceeds the interaction limit or contains invalid text.";
     throw new InvalidInteractionRequest(activity.nodeId, activity.activationId, message);

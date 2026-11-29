@@ -1,3 +1,4 @@
+import { isGitReference, resolveGitReferences } from "./conversation-git-references.ts";
 import { NextResponse } from "next/server";
 import { conversationRunKey, type ConversationSubmission, type ConversationTarget } from "../adt-runtime/src/conversation-contract.ts";
 import type { RepositoryAccessContext } from "./repository-authorization.ts";
@@ -109,7 +110,7 @@ export async function launchWorkflowRun(access: RepositoryAccessContext, body: W
     const storage = await service.getWorkflowRunStorage(access.repositoryId);
     const existing = await storage.findRunByIdempotencyKey(body.idempotencyKey);
     const detail = existing ?? await storage.createRun(await resolveWorkflowRunSnapshot(access, { kind: "workflow", id: body.workflowId },
-      body.initialInput, body.idempotencyKey, dependencies));
+      body.initialInput, body.idempotencyKey, dependencies), access.githubId);
     assertWorkflowReplay(detail.run, access, body);
     return NextResponse.json({ runId: detail.run.id, url: `/workflows/runs/${detail.run.id}`, launchState: "accepted" },
       { status: existing ? 200 : 201, headers: noStoreHeaders });
@@ -126,5 +127,7 @@ export async function launchConversationTurn(access: RepositoryAccessContext, su
   });
   if (existing) return existing;
   const run = await resolveWorkflowRunSnapshot(access, submission.target, submission.message, conversationRunKey(submission), dependencies);
-  return (await service.getWorkflowRunStorage(access.repositoryId)).createConversationRun(run, submission);
+  const references = await resolveGitReferences(access, (submission.references ?? []).filter(isGitReference));
+  return (await service.getWorkflowRunStorage(access.repositoryId)).createConversationRun(run, submission, access.githubId,
+    references.length ? references : undefined);
 }

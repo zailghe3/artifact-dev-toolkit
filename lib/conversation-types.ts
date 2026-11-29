@@ -1,5 +1,6 @@
-import type { ConversationCursor, ConversationHead, ConversationTarget } from "../adt-runtime/src/conversation-contract.ts";
+import type { ConversationCursor, ConversationFork, ConversationHead, ConversationPreferences, ConversationTarget } from "../adt-runtime/src/conversation-contract.ts";
 import type { RunStatus } from "./workflow-storage.ts";
+import type { DisplayPresentation } from "../adt-runtime/src/workflow-presentation-contract.ts";
 import type { RunContentPage } from "./workflow-run-content.ts";
 
 export type ConversationSummary = {
@@ -8,6 +9,10 @@ export type ConversationSummary = {
   target: ConversationTarget;
   createdAt: string;
   updatedAt: string;
+  preferences?: ConversationPreferences;
+  status?: RunStatus;
+  canDelete?: boolean;
+  match?: { turnId?: string; sectionId?: string; kind: string; excerpt: string };
 };
 
 export type ConversationList = { items: ConversationSummary[]; next: ConversationCursor | null };
@@ -21,6 +26,8 @@ export type ResponseSection = {
   contentSource?: "display";
   terminal?: boolean;
   sequence?: number;
+  presentation?: DisplayPresentation;
+  writingBlockId?: string;
   actions?: ResponseAction[];
 };
 
@@ -37,8 +44,12 @@ export type ConversationTurn = {
   summaryUsed: boolean;
   summaryLimited?: boolean;
   omittedHistory: number;
+  references?: import("./conversation-context.ts").ConversationContextMetadata["references"];
+  omittedReferences?: number;
   failureMessage?: string;
   externalUrl?: string;
+  inherited?: boolean;
+  settings?: import("../adt-runtime/src/conversation-execution-contract.ts").ExecutionOverride[];
   sections: ResponseSection[];
   content?: RunContentPage;
 };
@@ -47,7 +58,9 @@ export type ConversationDetail = {
   conversation: ConversationSummary;
   turns: ConversationTurn[];
   earlier: number | null;
-  head: ConversationHead;
+  head: ConversationHead | null;
+  lineage?: ConversationFork & { sourceAvailable: boolean };
+  alternatives?: Array<{ id: string; title: string; sourceTurnId: string; mode: ConversationFork["mode"] }>;
   retryEligible: boolean;
   approval?: { requestId: string; message: string; reviewText: string };
   awaitingToolReview: boolean;

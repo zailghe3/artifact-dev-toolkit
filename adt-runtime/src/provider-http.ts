@@ -1,14 +1,17 @@
 import {RuntimeFailure} from "./provider-execution.js";
 import {Agent,fetch as nodeFetch} from "undici";
 
-export type ProviderHttpDependencies={fetcher?:typeof fetch;timeoutMs?:number;onProviderEntry?:()=>void;uncertainBodyFailure?:boolean;classifyRejection?:(status:number,body:unknown)=>RuntimeFailure|undefined};
+import type { ResponseSink } from "./response-stream-contract.js";
+
+export type ProviderBody = Response | Awaited<ReturnType<typeof nodeFetch>>;
+export type ProviderHttpDependencies={fetcher?:typeof fetch;timeoutMs?:number;onProviderEntry?:()=>void;responseSink?:ResponseSink;uncertainBodyFailure?:boolean;classifyRejection?:(status:number,body:unknown)=>RuntimeFailure|undefined};
 export const record=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==="object"&&!Array.isArray(value);
 const fail=(category:string)=>new RuntimeFailure(category,"Provider execution failed safely.");
 export function providerHttpFailure(status:number){
  return fail(status===401?"authentication_failed":status===403?"permission_denied":status===429?"rate_limited":[400,404,405,413,415,422].includes(status)?"provider_rejected":"provider_start_ambiguous");
 }
 /** One mutation, with no retries. The deadline covers headers and body consumption. */
-export async function providerPost(url:string,headers:Record<string,string>,body:unknown,timeoutMs:number,expectedStatus:number|undefined,dependencies:ProviderHttpDependencies){
+export async function providerPost(url:string,headers:Record<string,string>,body:unknown,timeoutMs:number,expectedStatus:number|undefined,dependencies:ProviderHttpDependencies,consume?:(response:ProviderBody)=>Promise<unknown>){
  // Node fetch's default header deadline is shorter than Anthropic execution.
  const dispatcher=dependencies.fetcher?undefined:new Agent({headersTimeout:timeoutMs+1000,bodyTimeout:timeoutMs+1000});
  const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
@@ -30,7 +33,7 @@ export async function providerPost(url:string,headers:Record<string,string>,body
     throw rejection??httpFailure;
    }
    if(expectedStatus!==undefined&&response.status!==expectedStatus)throw fail("malformed_response");
-   return readProviderJson(response,1_100_000,dependencies.uncertainBodyFailure===true);
+   return consume && !response.headers.get("content-type")?.includes("application/json") ? consume(response) : readProviderJson(response,1_100_000,dependencies.uncertainBodyFailure===true);
   })(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(httpFailure??fail("provider_start_ambiguous"))},dependencies.timeoutMs??timeoutMs)})]);
  }finally{clearTimeout(timer);await dispatcher?.destroy().catch(()=>undefined)}
 }
