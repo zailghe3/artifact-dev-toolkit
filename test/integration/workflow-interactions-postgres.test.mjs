@@ -8,6 +8,7 @@ import { initializeRuntimeDatabase, runtimePostgresPool } from '../../adt-runtim
 import { createRuntimeServer } from '../../adt-runtime/dist/server.js';
 import { createRuntimeApplication } from '../../adt-runtime/dist/workflow-application.js';
 import { recordManagementNonce } from '../../adt-runtime/dist/operational-settings.js';
+import { writingRunKey } from '../../adt-runtime/src/writing-contract.ts';
 import { conversationRunKey } from '../../adt-runtime/src/conversation-contract.ts';
 import { compileWorkflowV2ExecutionPlan } from '../../lib/workflow-definitions.ts';
 import { compareActivityPosition, compareContentPosition, reconcileEvidenceWindow } from '../../lib/workflow-evidence-window.ts';
@@ -105,6 +106,8 @@ test('Interactive Workflows persist real checkpoints, recover responses and publ
       after: previous?.head ?? null, message, target: { kind: 'workflow', id: workflow.id }, exactTurnIds: [],
     });
     const thread = id => command('conversations.detail', { scope: context, id });
+    const quote = (turn, interaction, part, text, itemId) => ({ kind: 'section', conversationId: turn.conversationId,
+      turnId: turn.turnId, sectionId: interaction.id, part, quote: text, itemId });
     const inspect = runId => command('runs.detail', { runId });
     const content = (runId, before) => command('runs.content', { runId, scope: context, before });
     const activity = (runId, before) => command('runs.activity', { runId, scope: context, before });
@@ -229,6 +232,159 @@ test('Interactive Workflows persist real checkpoints, recover responses and publ
     assert.equal((await command('runs.display', { runId: editorialId, scope: context, activationId: terminal.section.id })).markdown, originalDraft);
     assert.equal(editorialDone.content.items.filter(item => item.kind === 'interaction').length, 5);
     assert.deepEqual((await outputs(editorialId)).map(item => item.id), [terminal.section.id]);
+    const writingWorkflow = { ...review, id: 'structured-writing', nodes: [
+      { id: 'brief', blockType: 'human-input', blockVersion: 2, config: { question: 'Describe the draft brief',
+        message: 'Only include the confirmed audience.', fields: [
+        { id: 'name', type: 'text', label: 'Name', required: true },
+        { id: 'count', type: 'number', label: 'Count', description: 'Number of confirmed reviewers', minimum: 0, maximum: 12, required: true },
+        { id: 'send', type: 'boolean', label: 'Send', required: true },
+        { id: 'date', type: 'date', label: 'Date' },
+        { id: 'notes', type: 'multiline', label: 'Notes' },
+        { id: 'topic', type: 'select', label: 'Topic', options: [{ id: 'funding', label: 'Funding recommendation' },
+          { id: 'retention', label: 'Unselected retention topic' }] },
+        { id: 'audience', type: 'multi-select', label: 'Audience', options: [{ id: 'board', label: 'Board' }] },
+      ] } },
+      review.nodes.find(node => node.config.agentId === 'drafter'),
+      { id: 'written-output', blockType: 'display-output', blockVersion: 2, config: {
+        label: 'Editable draft', presentation: { mode: 'writing', format: 'markdown', documentType: 'Note' },
+      } },
+    ], edges: [] };
+    assert.ok(writingWorkflow.nodes[1]);
+    writingWorkflow.edges = writingWorkflow.nodes.slice(1).map((node, index) => ({
+      id: 'draft-edge-' + index, source: writingWorkflow.nodes[index].id, target: node.id,
+    }));
+    const writingTurn = makeTurn(writingWorkflow, 'Collect a structured brief.');
+    const writingRun = await launch(writingWorkflow, writingTurn.message, writingTurn);
+    const form = await request(writingRun, 'form');
+    assert.equal(form.request.version, 2);
+    await assert.rejects(reply(writingRun, form.id, { kind: 'form', values: { name: 'Test', count: -1, send: false } }),
+      { code: 'interaction_response_invalid' });
+    await application.stop();
+    application = createRuntimeApplication(options);
+    assert.deepEqual((await content(writingRun)).active, form);
+    const submittedValues = { name: '', count: 0, send: false, date: '2026-11-29', topic: 'funding', audience: ['board'] };
+    const savedForm = await Promise.all([
+      reply(writingRun, form.id, { kind: 'form', values: submittedValues }),
+      reply(writingRun, form.id, { kind: 'form', values: submittedValues }),
+    ]);
+    assert.deepEqual(savedForm[0].response.values, submittedValues);
+    assert.deepEqual(savedForm[0], savedForm[1]);
+    application.start();
+    const written = await wait(writingRun, detail => detail.run.status === 'succeeded');
+    assert.deepEqual(JSON.parse(inputs.findLast(item => item.instructions === 'drafter').input), submittedValues);
+    const writingBlockId = written.content.items.at(-1).section.writingBlockId;
+    assert.ok(writingBlockId);
+    const writingScope = { id: writingBlockId, scope: context, actorId: actor.githubId };
+    const draft = await command('writing.detail', writingScope);
+    assert.equal(draft.head.content, originalDraft);
+    assert.equal(draft.head.source, 'generated');
+    await assert.rejects(command('writing.detail', { ...writingScope, scope: { ...context, branch: 'other' } }), { code: 'writing_block_not_found' });
+    const saved = await command('writing.change', { ...writingScope, change: {
+      action: 'save', baseRevision: 1, title: 'Edited proposal', content: 'Orchid microscopy finding.  \n',
+    } });
+    await assert.rejects(command('writing.change', { ...writingScope, change: {
+      action: 'save', baseRevision: 1, title: 'Stale', content: 'Stale write',
+    } }), { code: 'writing_revision_conflict' });
+    const searchDraft = await command('conversations.list', { scope: context, query: 'orchid microscopy' });
+    assert.equal(searchDraft.items[0].match.kind, 'draft');
+    const aiWorkflow = { ...review, id: 'draft-revision', nodes: [writingWorkflow.nodes[1]], edges: [] };
+    const proposal = { requestId: crypto.randomUUID(), revision: saved.revision, instructions: 'Improve the finding.',
+      selection: { start: 0, end: 6, text: 'Orchid' }, target: { kind: 'workflow', id: aiWorkflow.id } };
+    const prepared = await command('writing.prepare', { ...writingScope, proposal });
+    assert.match(prepared.initialInput, /Orchid/);
+    const proposalSnapshot = { ...prepare(aiWorkflow, prepared.initialInput), clientIdempotencyKey: writingRunKey(writingBlockId, proposal.requestId) };
+    const proposed = await command('runs.launch', { snapshot: proposalSnapshot, initiatorId: actor.githubId,
+      writing: { id: writingBlockId, proposal } });
+    await wait(proposed.runId, detail => detail.run.status === 'succeeded');
+    const readyDraft = await command('writing.detail', writingScope);
+    assert.equal(readyDraft.head.revision, saved.revision);
+    assert.ok(readyDraft.proposals[0].proposedContent.startsWith(originalDraft));
+    const accepted = await command('writing.change', { ...writingScope, change: {
+      action: 'accept', baseRevision: saved.revision, requestId: proposal.requestId,
+    } });
+    assert.equal(accepted.source, 'assisted');
+    assert.equal(accepted.revision, saved.revision + 1);
+    const restored = await command('writing.change', { ...writingScope, change: {
+      action: 'restore', baseRevision: accepted.revision, revision: 1,
+    } });
+    assert.equal(restored.content, originalDraft);
+    assert.equal((await command('runs.display', { runId: writingRun, scope: context, activationId: written.content.items.at(-1).section.id })).markdown, originalDraft);
+
+    for (const exact of [false, true]) {
+      const askForm = makeTurn(writingWorkflow, 'Summarise the accepted brief.', await thread(writingTurn.conversationId));
+      if (exact) askForm.exactTurnIds = [writingTurn.turnId];
+      const nextId = await launch(writingWorkflow, askForm.message, askForm);
+      const input = (await inspect(nextId)).run.initialInput;
+      assert.match(input, /Workflow question: Describe the draft brief\nWorkflow explanation: Only include the confirmed audience\./);
+      const jsonAfterLabel = label => JSON.parse(input.split('\n').find(line => line.startsWith(label)).split(': ').slice(1).join(': '));
+      const fields = jsonAfterLabel('Workflow issued form fields');
+      assert.deepEqual(fields.find(field => field.id === 'count'), { id: 'count', label: 'Count', type: 'number',
+        description: 'Number of confirmed reviewers', minimum: 0, maximum: 12, required: true });
+      assert.deepEqual(fields.find(field => field.id === 'topic').selectedOptions, [{ id: 'funding', label: 'Funding recommendation' }]);
+      assert.deepEqual(fields.find(field => field.id === 'audience').selectedOptions, [{ id: 'board', label: 'Board' }]);
+      assert.ok(fields.some(field => field.id === 'notes' && field.type === 'multiline'));
+      assert.deepEqual(jsonAfterLabel('Human form response'), submittedValues);
+      assert.doesNotMatch(input, /Unselected retention topic/);
+      await cancel(nextId);
+    }
+    const formSearch = await command('conversations.list', { scope: context, query: 'confirmed reviewers' });
+    assert.equal(formSearch.items.find(item => item.id === writingTurn.conversationId)?.match.kind, 'form-fields');
+
+    const quoteTurn = makeTurn(writingWorkflow, 'Compare these authorised passages.');
+    const quotes = [quote(firstTurn, decision, 'decision-value', 'UNSELECTED-ROUTE', 'story-first'),
+      quote(firstTurn, decision, 'decision-description', 'Lead with measured evidence.', 'evidence-first'),
+      quote(editorialTurn, approval, 'reviewed', confirmed), quote(editorialTurn, approval, 'outcome', 'Revision requested'),
+      quote(editorialTurn, edit, 'reviewed', originalDraft), quote(editorialTurn, edit, 'answer', confirmed),
+      quote(writingTurn, form, 'form-answer', 'Funding recommendation', 'topic'), quote(writingTurn, form, 'form-field-label', 'Count', 'count')];
+    for (const denied of [
+      { ...quotes[0], itemId: 'evidence-first' }, { ...quotes[0], quote: 'Falsified offered value' },
+      quote(editorialTurn, ask, 'reviewed', 'Prepare an internal note.'), quote(writingTurn, form, 'form-answer', 'Fabricated note', 'notes'),
+      { ...quotes[0], conversationId: editorialTurn.conversationId }, { ...quotes[6], itemId: 'count' },
+    ]) await assert.rejects(launch(writingWorkflow, quoteTurn.message, { ...quoteTurn, references: [denied] }), { code: 'conversation_reference_unavailable' });
+    const crossRepository = { ...prepare(writingWorkflow, quoteTurn.message, quoteTurn), repositoryContext: { ...context, repositoryId: 91 } };
+    await assert.rejects(command('runs.launch', { snapshot: crossRepository, conversation: { ...quoteTurn, references: quotes }, interactionVersion: 1 }, 91),
+      { code: 'conversation_reference_unavailable' });
+    const quotedId = await launch(writingWorkflow, quoteTurn.message, { ...quoteTurn, references: quotes });
+    const quotedText = (await inspect(quotedId)).run.initialInput;
+    for (const passage of quotes) assert.ok(quotedText.includes(passage.quote));
+    const storedQuotes = (await thread(quoteTurn.conversationId)).turns[0].references;
+    assert.deepEqual(storedQuotes.map(reference => reference.reference), quotes.map(reference => JSON.parse(JSON.stringify(reference))));
+    assert.equal(storedQuotes.every(reference => reference.included && !reference.shortened), true);
+    await cancel(quotedId);
+
+    const inputWorkflow = { ...review, id: 'visible-input', nodes: [
+      { ...review.nodes[0], config: { ...review.nodes[0].config, showContext: true } }, review.nodes.at(-1),
+    ], edges: [{ id: 'show-response', source: review.nodes[0].id, target: review.nodes.at(-1).id }] };
+    const shown = makeTurn(inputWorkflow, 'Workflow context for the visible input.  \r\n');
+    const shownId = await launch(inputWorkflow, shown.message, shown);
+    const shownInput = await request(shownId, 'input');
+    assert.equal(shownInput.request.sourceContext, shown.message);
+    await reply(shownId, shownInput.id, { kind: 'input', text: 'The confirmed answer.' });
+    await wait(shownId, detail => detail.run.status === 'succeeded');
+    const revisitInput = makeTurn(inputWorkflow, 'Quote the explanation and context.');
+    const inputQuotes = [quote(shown, shownInput, 'reviewed', shown.message),
+      quote(shown, shownInput, 'explanation', shownInput.request.message), quote(shown, shownInput, 'answer', 'The confirmed answer.'),
+      quote(firstTurn, decision, 'guidance', chosen.guidance), quote(editorialTurn, approval, 'guidance', 'Add the date.')];
+    const displayQuoteId = await launch(inputWorkflow, revisitInput.message, { ...revisitInput, references: inputQuotes });
+    const displayedInput = (await inspect(displayQuoteId)).run.initialInput;
+    for (const passage of inputQuotes) assert.ok(displayedInput.includes(passage.quote));
+    await cancel(displayQuoteId);
+
+    const largeForm = structuredClone(writingWorkflow);
+    largeForm.id = 'oversized-structured-form';
+    largeForm.nodes[0].config.fields = Array.from({ length: 16 }, (_, index) => ({ id: `field-${index}`, type: 'multiline',
+      label: `Detailed field number ${index}`, description: `Detailed issued semantics ${index}`.padEnd(500, 'Z') }));
+    const largeTurn = makeTurn(largeForm, 'Collect a large form definition.');
+    const largeId = await launch(largeForm, largeTurn.message, largeTurn);
+    await reply(largeId, (await request(largeId, 'form')).id, { kind: 'form', values: {} });
+    await wait(largeId, detail => detail.run.status === 'succeeded');
+    const later = makeTurn(largeForm, 'Recall the original structured request.', await thread(largeTurn.conversationId));
+    await assert.rejects(launch(largeForm, later.message, { ...later, exactTurnIds: [largeTurn.turnId] }), { code: 'conversation_context_too_large' });
+    const limited = await launch(largeForm, later.message, later);
+    const limitedTurn = (await thread(largeTurn.conversationId)).turns.at(-1);
+    assert.ok(limitedTurn.omittedHistory > 0 || limitedTurn.summaryLimited);
+    await cancel(limited);
+
     const editorialFollowup = makeTurn(review, 'What did we revise?', await thread(editorialTurn.conversationId));
     editorialFollowup.exactTurnIds = [editorialTurn.turnId];
     const editorialFollowupId = await launch(review, editorialFollowup.message, editorialFollowup);

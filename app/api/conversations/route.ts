@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { ADVISOR_WORKFLOW_ID, conversationCursorSchema, conversationSubmissionSchema } from "../../../adt-runtime/src/conversation-contract";
+import { ADVISOR_WORKFLOW_ID, conversationCursorSchema, conversationFiltersSchema,
+  conversationSubmissionSchema, conversationTargetSchema } from "../../../adt-runtime/src/conversation-contract";
 import { requireApiRepositoryAccess } from "@/lib/auth";
 import { noStoreHeaders } from "@/lib/auth-core";
 import type { ConversationList } from "@/lib/conversation-types";
@@ -13,17 +14,23 @@ export async function GET(request: Request) {
   try {
     const params = new URL(request.url).searchParams;
     const query = z.string().trim().max(120).parse(params.get("q") ?? "");
-    const before = params.has("before") ? conversationCursorSchema.parse({ id: params.get("before"), updatedAt: params.get("date") }) : undefined;
-    const target = params.get("view") === "advisor" ? { kind: "workflow" as const, id: ADVISOR_WORKFLOW_ID } : undefined;
+    const before = params.has("before") ? conversationCursorSchema.parse({
+      id: params.get("before"), updatedAt: params.get("date"), pinned: params.get("pinned") === "true",
+    }) : undefined;
+    const target = params.get("view") === "advisor" ? { kind: "workflow" as const, id: ADVISOR_WORKFLOW_ID } :
+      params.has("targetId") ? conversationTargetSchema.parse({ kind: params.get("targetKind"), id: params.get("targetId") }) : undefined;
+    const filters = conversationFiltersSchema.parse({
+      state: params.get("state") ?? undefined, status: params.get("status") ?? undefined, category: params.get("category") ?? undefined,
+    });
     const scope = workflowRepositoryContext(auth.access);
     const list = await workflowRuntimeCommand<ConversationList>({ operation: "conversations.list", repositoryId: scope.repositoryId,
-      scope, query, target, before });
+      scope, query, target, before, filters, actorId: auth.access.githubId });
     return Response.json(list, { headers: noStoreHeaders });
   } catch (error) { return workflowError(error); }
 }
 
 export async function POST(request: Request) {
-  const auth = await requireApiRepositoryAccess(request);
+  const auth = await requireApiRepositoryAccess(request, { fresh: true });
   if (auth instanceof Response) return auth;
   try {
     const input = conversationSubmissionSchema.parse(await readBoundedJson(request, 400_000));

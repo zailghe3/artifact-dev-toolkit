@@ -1,3 +1,5 @@
+import { canonicalAgentJson } from "./agent-journal.ts";
+import { FORM_INTERACTION_VERSION } from "../adt-runtime/src/workflow-form-contract.ts";
 import {
   interactionRequestSchema, interactionResponseSchema, validateInteractionResponse, WORKFLOW_INTERACTION_VERSION,
   type GraphInteraction, type InteractionRequest, type InteractionResponse,
@@ -26,11 +28,14 @@ export type WorkflowInteractionView = {
 };
 
 function decode(row: Row) {
-  if (row.interaction_version !== WORKFLOW_INTERACTION_VERSION) throw new Error("interaction_version_unsupported");
+  if (row.interaction_version !== WORKFLOW_INTERACTION_VERSION && row.interaction_version !== FORM_INTERACTION_VERSION)
+    throw new Error("interaction_version_unsupported");
+  const request = interactionRequestSchema.parse(JSON.parse(row.request_json));
+  if (request.version !== row.interaction_version) throw new Error("interaction_version_unsupported");
   return {
     id: row.request_id, nodeId: row.node_id, activationId: row.activation_id, interruptId: row.interrupt_id,
     sequence: row.interaction_sequence, generation: row.workflow_generation, requestedAt: row.requested_at,
-    request: interactionRequestSchema.parse(JSON.parse(row.request_json)),
+    request,
     response: row.response_json === null ? undefined : interactionResponseSchema.parse(JSON.parse(row.response_json)),
     respondedAt: row.responded_at ?? undefined, consumedAt: row.consumed_at ?? undefined,
     responder: row.responder_login ?? undefined,
@@ -95,7 +100,7 @@ export class WorkflowInteractions extends D1WorkflowApprovalStore {
           ["cancelling", "cancelled", "failed"].includes(run.status)) throw new Error("interaction_not_pending");
       const saved = decode(row);
       if (saved.response) {
-        if (row.responder_id !== actor.githubId || JSON.stringify(saved.response) !== JSON.stringify(validatedResponse))
+        if (row.responder_id !== actor.githubId || canonicalAgentJson(saved.response) !== canonicalAgentJson(validatedResponse))
           throw new Error("interaction_response_conflict");
         return view(row, run);
       }
@@ -124,7 +129,26 @@ export class WorkflowInteractions extends D1WorkflowApprovalStore {
 
   async read(runId: string, requestId: string) {
     const [run, row] = await Promise.all([head(this.database, runId), issued(this.database, runId, requestId)]);
-    if (!run || !row) throw new Error("interaction_not_found");
-    return view(row, run);
+    if (run && row) return view(row, run);
+    const legacy = run && await this.database.prepare(`SELECT a.node_id,a.activation_id,a.workflow_generation,a.message,a.review_text,
+      a.status,a.requested_at,a.approved_at,a.consumed_at,activity.sequence
+      FROM workflow_approvals a JOIN workflow_runs r ON r.id=a.run_id
+      LEFT JOIN LATERAL committed_workflow_activities(r.id) activity ON activity.activation_id=a.activation_id AND activity.node_id=a.node_id
+      WHERE a.run_id=? AND a.request_id=? AND a.interaction_version IS NULL AND r.engine_version='2' AND EXISTS (
+        SELECT 1 FROM json_array_elements(r.execution_plan_json->'nodes') node
+        WHERE node->>'id'=a.node_id AND node->>'blockType'='approval' AND node->>'blockVersion'='1'
+      )`).bind(runId, requestId).first<{ node_id: string; activation_id: string; workflow_generation: number;
+        message: string; review_text: string; status: string; requested_at: string; approved_at: string | null;
+        consumed_at: string | null; sequence: number | null }>();
+    if (!legacy) throw new Error("interaction_not_found");
+    // Expose the recorded review through the shared presentation only. The
+    // original approval path still owns submission and consumption.
+    return { id: requestId, nodeId: legacy.node_id, activationId: legacy.activation_id, sequence: legacy.sequence ?? 0,
+      generation: legacy.workflow_generation, requestedAt: legacy.requested_at, respondedAt: legacy.approved_at ?? undefined,
+      consumedAt: legacy.consumed_at ?? undefined, actionable: false,
+      request: { version: WORKFLOW_INTERACTION_VERSION, kind: "approval", question: legacy.message, reviewed: legacy.review_text,
+        outcomes: ["approve"], requireRevisionFeedback: false, rejectTerminates: false },
+      response: legacy.status === "approved" ? { kind: "approval", outcome: "approve" } : undefined,
+    } satisfies WorkflowInteractionView;
   }
 }

@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { FORM_INTERACTION_VERSION, formValuesSchema, humanInputV2ConfigSchema, validateFormValues } from "./workflow-form-contract.ts";
+
+import { displayOutputV2ConfigSchema } from "./workflow-presentation-contract.ts";
 
 export const WORKFLOW_INTERACTION_VERSION = 1;
 export const WORKFLOW_INTERACTION_CAPABILITY = "workflow:human-interactions";
@@ -59,9 +62,11 @@ export function interactionPlanNodes(id: z.ZodString) {
   return [
     z.object({ id, blockType: z.literal("human-decision"), blockVersion: z.literal(1), config: humanDecisionConfigSchema }).strict(),
     z.object({ id, blockType: z.literal("human-input"), blockVersion: z.literal(1), config: humanInputConfigSchema }).strict(),
+    z.object({ id, blockType: z.literal("human-input"), blockVersion: z.literal(2), config: humanInputV2ConfigSchema }).strict(),
     z.object({ id, blockType: z.literal("human-edit"), blockVersion: z.literal(1), config: humanEditConfigSchema }).strict(),
     z.object({ id, blockType: z.literal("approval"), blockVersion: z.literal(2), config: approvalV2ConfigSchema }).strict(),
     z.object({ id, blockType: z.literal("display-output"), blockVersion: z.literal(1), config: displayOutputConfigSchema }).strict(),
+    z.object({ id, blockType: z.literal("display-output"), blockVersion: z.literal(2), config: displayOutputV2ConfigSchema }).strict(),
   ] as const;
 }
 
@@ -69,8 +74,9 @@ export function isHumanInteractionBlock(type: string) {
   return type === "approval" || type === "human-decision" || type === "human-input" || type === "human-edit";
 }
 
-export function usesInteractiveBlocks(plan: { nodes: readonly { blockType: string; blockVersion: number }[] }) {
+export function usesInteractiveBlocks(plan: { nodes: readonly { blockType: string; blockVersion: number; config?: unknown }[] }) {
   return plan.nodes.some(node => node.blockType === "display-output" ||
+    (node.blockType === "agent" && (node.config as { responseVisibility?: string } | undefined)?.responseVisibility === "visible") ||
     (isHumanInteractionBlock(node.blockType) && (node.blockType !== "approval" || node.blockVersion === 2)));
 }
 
@@ -87,6 +93,9 @@ export function approvalOutcomes(config: z.infer<typeof approvalV2ConfigSchema>)
 export const approvalOutcomeLabels: Record<ApprovalOutcome, string> = {
   approve: "Approve", revise: "Request revision", reject: "Reject",
 };
+export const recordedApprovalOutcomeLabels: Record<ApprovalOutcome, string> = {
+  approve: "Approved", revise: "Revision requested", reject: "Rejected",
+};
 
 const requestBase = { version: z.literal(WORKFLOW_INTERACTION_VERSION), question: prompt };
 export const interactionRequestSchema = z.discriminatedUnion("kind", [
@@ -94,6 +103,7 @@ export const interactionRequestSchema = z.discriminatedUnion("kind", [
     routing: z.enum(["data", "branches"]) }).strict(),
   z.object({ ...requestBase, kind: z.literal("input"), message: prompt.optional(), placeholder: boundedText(240).optional(),
     sourceContext: content, showContext: z.boolean(), includeContext: z.boolean(), required: z.boolean() }).strict(),
+  humanInputV2ConfigSchema.extend({ version: z.literal(FORM_INTERACTION_VERSION), kind: z.literal("form") }).strict(),
   z.object({ ...requestBase, kind: z.literal("edit"), original: content }).strict(),
   z.object({ ...requestBase, kind: z.literal("approval"), reviewed: content,
     outcomes: z.array(outcome).min(1).max(3), requireRevisionFeedback: z.boolean(), rejectTerminates: z.boolean() }).strict(),
@@ -103,6 +113,7 @@ export type InteractionRequest = z.infer<typeof interactionRequestSchema>;
 export const interactionResponseSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("decision"), optionId, guidance: feedback.optional() }).strict(),
   z.object({ kind: z.literal("input"), text: content }).strict(),
+  z.object({ kind: z.literal("form"), values: formValuesSchema }).strict(),
   z.object({ kind: z.literal("edit"), text: content }).strict(),
   z.object({ kind: z.literal("approval"), outcome, feedback: feedback.optional() }).strict(),
 ]);
@@ -130,6 +141,12 @@ export function resolveInteraction(request: InteractionRequest, response: Intera
     if (request.required && !response.text.trim()) throw new Error("interaction_response_invalid");
     return { output: request.includeContext ? JSON.stringify({ humanResponse: response.text, incomingContext: request.sourceContext })
       : response.text, route: undefined };
+  }
+  if (request.kind === "form" && response.kind === "form") {
+    if (!validateFormValues(request.fields, response.values)) throw new Error("interaction_response_invalid");
+    const entries = request.fields.filter(field => Object.hasOwn(response.values, field.id))
+      .map(field => [field.id, response.values[field.id]]);
+    return { output: JSON.stringify(Object.fromEntries(entries)), route: undefined };
   }
   if (request.kind === "edit" && response.kind === "edit") return { output: response.text, route: undefined };
   if (request.kind === "approval" && response.kind === "approval") {

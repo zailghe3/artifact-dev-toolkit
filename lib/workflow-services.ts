@@ -1,3 +1,4 @@
+import type { GitReference, GitReferences } from "../adt-runtime/src/conversation-reference-contract.ts";
 import type {ConversationSubmission} from "../adt-runtime/src/conversation-contract.ts";
 import { usesInteractiveBlocks, WORKFLOW_INTERACTION_VERSION } from "../adt-runtime/src/workflow-interaction-contract.ts";
 import type {ConversationLaunch} from "./conversation-types.ts";
@@ -40,16 +41,21 @@ export async function workflowRuntimeCommand<T>(command:RuntimeControlCommand):P
 }
 export async function getWorkflowRunStorage(repositoryId:number){
  const env=await getWorkflowEnvironment(),config=adtRuntimeConfiguration(env as unknown as Record<string,unknown>);
- const launch=async<T>(run:WorkflowRun,conversation?:ConversationSubmission)=>runtimeControl<T>(config,{operation:"runs.launch",repositoryId,
-  snapshot:run as unknown as Record<string,unknown>,conversation,publicationAuthorities:await signManagedRepositoryAuthorities(run,env.SESSION_SECRET),
+ const launch=async<T>(run:WorkflowRun,conversation?:ConversationSubmission,initiatorId?:number,
+  writing?:{id:string;proposal:import("../adt-runtime/src/writing-contract.ts").WritingProposal},gitReferences?:GitReferences,
+  historicalGitReferences?:GitReference[])=>runtimeControl<T>(config,{operation:"runs.launch",repositoryId,
+  snapshot:run as unknown as Record<string,unknown>,conversation,initiatorId,writing,gitReferences,historicalGitReferences,publicationAuthorities:await signManagedRepositoryAuthorities(run,env.SESSION_SECRET),
   ...(run.executionPlan && "planVersion" in run.executionPlan && usesInteractiveBlocks(run.executionPlan)
     ? { interactionVersion: WORKFLOW_INTERACTION_VERSION } : {})});
  return {
   getRun:async(runId:string)=>await runtimeControl<RunDetail|null>(config,{operation:"runs.detail",runId,repositoryId})??undefined,
   listRuns:async(limit=25)=>await runtimeControl<WorkflowRun[]>(config,{operation:"runs.list",repositoryId,limit}),
   findRunByIdempotencyKey:async(key:string)=>await runtimeControl<RunDetail|null>(config,{operation:"runs.find",repositoryId,key})??undefined,
-  createRun:(run:WorkflowRun)=>launch<RunDetail>(run),
-  createConversationRun:(run:WorkflowRun,submission:ConversationSubmission)=>launch<ConversationLaunch>(run,submission),
+  createRun:(run:WorkflowRun,initiatorId?:number)=>launch<RunDetail>(run,undefined,initiatorId),
+  createConversationRun:(run:WorkflowRun,submission:ConversationSubmission,initiatorId?:number,gitReferences?:GitReferences,
+    historicalGitReferences?:GitReference[])=>launch<ConversationLaunch>(run,submission,initiatorId,undefined,gitReferences,historicalGitReferences),
+  createWritingRun:(run:WorkflowRun,writing:{id:string;proposal:import("../adt-runtime/src/writing-contract.ts").WritingProposal},initiatorId:number)=>
+    launch<{runId:string}>(run,undefined,initiatorId,writing),
  };
 }
 export async function readWorkflowRunHistory(repositoryId: number, limit: number) {

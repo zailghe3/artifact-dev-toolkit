@@ -1,17 +1,22 @@
 "use client";
 
 import { useId, useRef, useState, type FormEvent } from "react";
+import { formDefaults, validateFormValues } from "../adt-runtime/src/workflow-form-contract";
+import { WorkflowForm } from "./WorkflowForm";
 import {
-  approvalOutcomeLabels, decisionOptionValue, interactionResponseSchema, MAX_INTERACTION_FEEDBACK_BYTES, MAX_INTERACTION_TEXT_BYTES,
+  approvalOutcomeLabels, decisionOptionValue, interactionResponseSchema, recordedApprovalOutcomeLabels,
+  MAX_INTERACTION_FEEDBACK_BYTES, MAX_INTERACTION_TEXT_BYTES,
   type ApprovalOutcome, type DecisionOption, type InteractionResponse,
 } from "../adt-runtime/src/workflow-interaction-contract";
 import { buttonStyles } from "@/components/Ui";
 import { WorkflowResponse } from "@/components/WorkflowResponse";
 import { conversationRequest, ConversationRequestError, jsonTurnRequest } from "@/lib/conversation-client";
 import type { WorkflowInteractionView } from "@/lib/workflow-interactions";
+import { workflowInteractionPassages } from "@/lib/workflow-interaction-passages";
+import { QuotePassage, referenceQuote, type ReferenceContext } from "./ConversationReferences";
 
 export const interactionLabels: Record<string, string> = {
-  decision: "Human Decision", input: "Human Input", edit: "Human Edit", approval: "Workflow Approval",
+  decision: "Human Decision", input: "Human Input", edit: "Human Edit", approval: "Workflow Approval", form: "Human form",
 };
 const itemUrl = (runId: string, id: string) => `/api/workflow-runs/${runId}/interactions/${id}`;
 
@@ -57,16 +62,33 @@ function RecordedDecision({ runId, options, response }: {
   </>;
 }
 
+function InteractionQuotes({ item, references }: { item: WorkflowInteractionView; references: ReferenceContext }) {
+  const [selected, setSelected] = useState("");
+  const choices = workflowInteractionPassages(item);
+  const key = (passage: typeof choices[number]) => `${passage.part}:${passage.itemId ?? ""}`;
+  const passage = choices.find(value => key(value) === selected) ?? choices[0];
+  if (!passage) return null;
+  return <details className="min-w-0 space-y-2 text-sm">
+    <summary className="cursor-pointer text-muted-foreground">Quote interaction passage</summary>
+    <label className="block">Passage<select className="adt-field" value={key(passage)} onChange={event => setSelected(event.target.value)}>
+      {choices.map(value => <option key={key(value)} value={key(value)}>{value.label}</option>)}
+    </select></label>
+    <QuotePassage key={key(passage)} label={passage.label} sourceText={passage.text}
+      onQuote={quote => referenceQuote(references, item.id, passage.part, passage.label, quote, passage.itemId)} />
+  </details>;
+}
+
 export function WorkflowInteraction({
-  runId, item, onAccepted, onChanged,
+  runId, item, onAccepted, onChanged, references,
 }: {
   runId: string; item: WorkflowInteractionView;
-  onAccepted: (item: WorkflowInteractionView) => void; onChanged?: () => void;
+  onAccepted: (item: WorkflowInteractionView) => void; onChanged?: () => void; references?: ReferenceContext;
 }) {
   const { id, request, response } = item;
   const fieldId = useId();
   const inFlight = useRef(false);
   const [draft, setDraft] = useState(request.kind === "edit" ? request.original : "");
+  const [values, setValues] = useState(() => request.kind === "form" ? formDefaults(request.fields) : {});
   const [selected, setSelected] = useState("");
   const [feedback, setFeedback] = useState("");
   const [preview, setPreview] = useState(false);
@@ -85,10 +107,14 @@ export function WorkflowInteraction({
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (inFlight.current || !item.actionable || (!uncertain && !valid)) return;
+    if (!uncertain && request.kind === "form" && !validateFormValues(request.fields, values)) {
+      setError("Check the required fields and the limits for each answer.");
+      return;
+    }
     const candidate = uncertain ?? (request.kind === "decision" ? { kind: "decision", optionId: selected,
       ...(feedback ? { guidance: feedback } : {}) }
       : request.kind === "approval" ? { kind: "approval", outcome: selected as ApprovalOutcome, ...(feedback ? { feedback } : {}) }
-        : { kind: request.kind, text: draft });
+        : request.kind === "form" ? { kind: "form", values } : { kind: request.kind, text: draft });
     const parsed = interactionResponseSchema.safeParse(candidate);
     if (!parsed.success) {
       setError(parsed.error.issues[0]?.message ?? "Check your response.");
@@ -131,7 +157,8 @@ export function WorkflowInteraction({
       <span className="text-xs text-muted-foreground">{item.nodeId}</span>
     </header>
     {question}
-    {request.kind === "input" && request.message && <p className="whitespace-pre-wrap text-sm text-muted-foreground">{request.message}</p>}
+    {(request.kind === "input" || request.kind === "form") && request.message &&
+      <p className="whitespace-pre-wrap text-sm text-muted-foreground">{request.message}</p>}
     {reviewed !== undefined && <details open={request.kind === "approval" && item.actionable ? true : undefined}>
       <summary className="cursor-pointer text-sm font-medium">{request.kind === "input" ? "View context" : "View original content"}</summary>
       <ReviewText runId={runId} label={request.kind === "input" ? "Workflow context" : "Original content"} text={reviewed} />
@@ -142,16 +169,17 @@ export function WorkflowInteraction({
       {response.kind === "decision" && request.kind === "decision" &&
         <RecordedDecision runId={runId} options={request.options} response={response} />}
       {response.kind === "approval" && <>
-        <p className="text-sm font-medium">{response.outcome === "revise" ? "Revision requested"
-          : response.outcome === "reject" ? "Rejected" : "Approved"}</p>
+        <p className="text-sm font-medium">{recordedApprovalOutcomeLabels[response.outcome]}</p>
         {response.feedback && <ReviewText runId={runId} label="Human feedback" text={response.feedback} />}
       </>}
       {(response.kind === "input" || response.kind === "edit") && (
         response.kind === "input" && !response.text ? <p className="text-sm text-muted-foreground">Continued without an answer.</p>
           : <ReviewText runId={runId} label={response.kind === "edit" ? "Confirmed text" : "Human answer"} text={response.text} />
       )}
+      {request.kind === "form" && response.kind === "form" && <WorkflowForm fields={request.fields} values={response.values} />}
     </div> : item.actionable ? <form onSubmit={submit} className="space-y-3" aria-busy={pending}>
       <fieldset disabled={pending || Boolean(uncertain)} className="min-w-0 space-y-3">
+        {request.kind === "form" && <WorkflowForm fields={request.fields} values={values} setValues={setValues} />}
         {(request.kind === "decision" || request.kind === "approval") && <>
           <fieldset className="space-y-2">
             <legend className="mb-1 text-sm font-medium">{request.kind === "decision" ? "Choose an option" : "Choose an outcome"}</legend>
@@ -193,8 +221,9 @@ export function WorkflowInteraction({
       <button className={buttonStyles.primary} type="submit" disabled={pending || (!valid && !uncertain)}>
         {pending ? "Submitting…" : uncertain ? "Retry response" : request.kind === "edit" ? "Confirm text"
           : request.kind === "decision" ? "Confirm selection" : request.kind === "approval" ? "Confirm outcome"
-            : draft || request.required ? "Submit answer" : "Continue without an answer"}
+            : request.kind === "form" ? "Submit form" : draft || request.kind === "input" && request.required ? "Submit answer" : "Continue without an answer"}
       </button>
     </form> : <p className="text-sm text-muted-foreground">This request closed without a response.</p>}
+    {references && <InteractionQuotes item={item} references={references} />}
   </section>;
 }

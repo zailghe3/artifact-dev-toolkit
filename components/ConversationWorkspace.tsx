@@ -1,39 +1,66 @@
 "use client";
 
-import { ArrowUp, GitBranch, History, MessageSquarePlus, Pencil, Search } from "lucide-react";
+import { ArrowUp, GitBranch, History, MessageSquarePlus, Pencil, Pin, Search } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ADVISOR_WORKFLOW_ID, conversationSubmissionSchema, MAX_EXACT_TURNS,
-  type ConversationCursor, type ConversationSubmission, type ConversationTarget } from "../adt-runtime/src/conversation-contract";
+  type ConversationCursor, type ConversationFilters, type ConversationFork, type ConversationPreferences,
+  type ConversationSubmission, type ConversationTarget } from "../adt-runtime/src/conversation-contract";
 import { AgentToolInspector } from "@/components/AgentToolInspector";
+import { ConversationExecutionSettings } from "./ConversationExecutionSettings";
+import { ConversationReferences, QuotePassage, referenceQuote, type ReferenceContext } from "./ConversationReferences";
+import { conversationReferenceSchema, MAX_CONVERSATION_REFERENCES, type ReferenceOption } from "../adt-runtime/src/conversation-reference-contract";
+import type { ExecutionOverride } from "../adt-runtime/src/conversation-execution-contract";
 import { ContentLoading } from "@/components/ContentLoading";
 import { buttonStyles } from "@/components/Ui";
 import { WorkflowApprovalAction, WorkflowRunActions } from "@/components/WorkflowRunControls";
 import { WorkflowStatusBadge } from "@/components/WorkflowStatusBadge";
 import { WorkflowRunContentView } from "@/components/WorkflowRunContent";
+import { WorkflowResponseStream } from "./WorkflowResponseStream";
 import { WorkflowRunActivity } from "@/components/WorkflowRunActivity";
 import { WorkflowResponse, safeResponseHref } from "@/components/WorkflowResponse";
 import { conversationHref, conversationRequest, ConversationRequestError, jsonTurnRequest, type ConversationView } from "@/lib/conversation-client";
 import { isTerminalTurn, type ConversationDetail, type ConversationLaunch, type ConversationList, type ConversationSummary,
   type ConversationTargetOption, type ConversationTurn } from "@/lib/conversation-types";
 
-const listUrl = (view: ConversationView, query: string, before?: ConversationCursor) => {
+type Focus = { turnId: string; sectionId?: string };
+type HistoryFilters = ConversationFilters & { target?: string };
+const listUrl = (view: ConversationView, query: string, filters: HistoryFilters, before?: ConversationCursor) => {
   const params = new URLSearchParams({ q: query, view: view.slice(1) });
+  if (filters.state) params.set("state", filters.state);
+  if (filters.status) params.set("status", filters.status);
+  if (filters.category?.trim()) params.set("category", filters.category.trim());
+  if (filters.target) {
+    const [kind, id] = filters.target.split(":");
+    params.set("targetKind", kind);
+    params.set("targetId", id);
+  }
   if (before) {
     params.set("before", before.id);
     params.set("date", before.updatedAt);
+    params.set("pinned", String(before.pinned ?? false));
   }
   return `/api/conversations?${params}`;
 };
 
-const detailUrl = (id: string, before?: number) => `/api/conversations/${id}${before ? `?before=${before}` : ""}`;
+const detailUrl = (id: string, before?: number, focus?: Focus) => {
+  const params = new URLSearchParams();
+  if (before) params.set("before", String(before));
+  if (focus) {
+    params.set("focus", focus.turnId);
+    if (focus.sectionId) params.set("section", focus.sectionId);
+  }
+  return `/api/conversations/${id}${params.size ? `?${params}` : ""}`;
+};
 const targetKey = (target: ConversationTarget) => `${target.kind}:${target.id}`;
 const textError = (error: unknown, fallback: string) => error instanceof ConversationRequestError ? error.message : fallback;
 const activeItem = "bg-accent text-accent-foreground font-medium";
 
 function ConversationHistory({ view, id, refresh }: { view: ConversationView; id?: string; refresh: number }) {
   const [query, setQuery] = useState("");
+  const [filters, setFilters] = useState<HistoryFilters>({});
+  const [targets, setTargets] = useState<ConversationTargetOption[]>([]);
   const [list, setList] = useState<ConversationList>();
   const [error, setError] = useState("");
   const [mobileOpen, setMobileOpen] = useState(!id);
@@ -42,17 +69,25 @@ function ConversationHistory({ view, id, refresh }: { view: ConversationView; id
   const requestRef = useRef<AbortController>(null);
 
   useEffect(() => {
+    if (view === "/advisor") return;
+    const controller = new AbortController();
+    void conversationRequest<{ targets: ConversationTargetOption[] }>("/api/conversations/targets", { signal: controller.signal })
+      .then(result => setTargets(result.targets), () => undefined);
+    return () => controller.abort();
+  }, [view]);
+
+  useEffect(() => {
     const controller = new AbortController();
     requestRef.current = controller;
     const timer = setTimeout(() => {
-      void conversationRequest<ConversationList>(listUrl(view, query), { signal: controller.signal }).then(data => {
+      void conversationRequest<ConversationList>(listUrl(view, query, filters), { signal: controller.signal }).then(data => {
         if (!controller.signal.aborted) { setList(data); setError(""); }
       }, failure => {
         if (!controller.signal.aborted) { setList(undefined); setError(textError(failure, "Conversation history could not be loaded.")); }
       });
     }, query ? 220 : 0);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [view, query, refresh]);
+  }, [view, query, filters, refresh]);
 
   async function loadMore() {
     if (!list?.next || more) return;
@@ -60,7 +95,7 @@ function ConversationHistory({ view, id, refresh }: { view: ConversationView; id
     const submittedQuery = query;
     const signal = requestRef.current?.signal;
     try {
-      const next = await conversationRequest<ConversationList>(listUrl(view, submittedQuery, list.next), { signal });
+      const next = await conversationRequest<ConversationList>(listUrl(view, submittedQuery, filters, list.next), { signal });
       if (!signal?.aborted && queryRef.current === submittedQuery) setList(previous => ({ ...next,
         items: [...(previous?.items ?? []), ...next.items.filter(item => !previous?.items.some(current => current.id === item.id))] }));
     } catch (failure) {
@@ -84,15 +119,43 @@ function ConversationHistory({ view, id, refresh }: { view: ConversationView; id
         <input type="search" className="adt-field pl-8" placeholder="Search conversations" value={query} maxLength={120}
           onChange={event => { queryRef.current = event.target.value; setQuery(event.target.value); }} />
       </label>
+      <details className="mt-2 text-sm">
+        <summary className="cursor-pointer text-muted-foreground">Filters</summary>
+        <div className="mt-2 grid gap-2">
+          <label>History<select className="adt-field" value={filters.state ?? "current"}
+            onChange={event => setFilters({ ...filters, state: event.target.value as HistoryFilters["state"] })}>
+            <option value="current">Current</option><option value="pinned">Pinned</option><option value="archived">Archived</option>
+          </select></label>
+          <label>Run status<select className="adt-field" value={filters.status ?? ""}
+            onChange={event => setFilters({ ...filters, status: (event.target.value || undefined) as HistoryFilters["status"] })}>
+            <option value="">Any status</option><option value="active">Active</option>
+            <option value="waiting">Waiting for input</option><option value="finished">Finished</option>
+          </select></label>
+          {view !== "/advisor" && <label>Target<select className="adt-field" value={filters.target ?? ""}
+            onChange={event => setFilters({ ...filters, target: event.target.value })}>
+            <option value="">Any target</option>{targets.map(item => <option key={targetKey(item)} value={targetKey(item)}>{item.name}</option>)}
+          </select></label>}
+          <label>Category<input className="adt-field" maxLength={48} value={filters.category ?? ""}
+            onChange={event => setFilters({ ...filters, category: event.target.value })} /></label>
+        </div>
+      </details>
       {error ? <p className="mt-3 text-sm text-destructive" role="alert">{error}</p> : !list
         ? <ContentLoading label="Loading conversations" rows={2} />
         : list.items.length === 0 && <p className="px-1 pt-4 text-sm text-muted-foreground">{query ? "No matching conversations." : "No conversations yet."}</p>}
       <nav aria-label="Saved conversations" className="mt-2 max-h-64 overflow-y-auto lg:max-h-[calc(100dvh-19rem)]">
         <ul className="space-y-0.5">
           {list?.items.map(item => <li key={item.id}>
-            <Link href={conversationHref(view, item.id)} onNavigate={() => setMobileOpen(false)}
-              className={`block truncate rounded-md px-2.5 py-2 text-sm hover:bg-accent focus-visible:outline-ring ${id === item.id ? activeItem : ""}`}
-              title={item.title} aria-current={id === item.id ? "page" : undefined}>{item.title}</Link>
+            <Link href={conversationHref(view, item.id, undefined, item.match)} onNavigate={() => setMobileOpen(false)}
+              className={`block rounded-md px-2.5 py-2 text-sm hover:bg-accent focus-visible:outline-ring ${id === item.id ? activeItem : ""}`}
+              title={item.title} aria-current={id === item.id ? "page" : undefined}>
+              <span className="flex min-w-0 items-center gap-1.5">{item.preferences?.pinned &&
+                <Pin className="size-3 shrink-0" aria-label="Pinned" />}<span className="truncate">{item.title}</span></span>
+              {(item.preferences?.category || (item.status && !isTerminalTurn(item.status))) &&
+                <small className="block truncate text-muted-foreground">{[item.preferences?.category,
+                  item.status === "waiting_approval" ? "Waiting for input" : item.status && !isTerminalTurn(item.status) ? "Run active" : null,
+                ].filter(Boolean).join(" · ")}</small>}
+              {item.match && <span className="mt-0.5 block line-clamp-2 wrap-anywhere text-xs text-muted-foreground">{item.match.excerpt}</span>}
+            </Link>
           </li>)}
         </ul>
         {list?.next && <button type="button" className={buttonStyles.subtle} disabled={more}
@@ -102,9 +165,9 @@ function ConversationHistory({ view, id, refresh }: { view: ConversationView; id
   </aside>;
 }
 
-function Turn({ turn, selected, onSelect, showSelection, onChanged, onEvidenceAdvanced, children }: {
+function Turn({ turn, selected, onSelect, showSelection, onChanged, onEvidenceAdvanced, sectionId, references, children }: {
   turn: ConversationTurn; selected: boolean; showSelection: boolean; onSelect: () => void;
-  onChanged?: () => void; onEvidenceAdvanced?: () => void; children?: React.ReactNode;
+  onChanged?: () => void; onEvidenceAdvanced?: () => void; sectionId?: string; references?: ReferenceContext; children?: React.ReactNode;
 }) {
   const external = turn.externalUrl && safeResponseHref(turn.externalUrl);
   return <article className="min-w-0 space-y-4" id={`turn-${turn.id}`} aria-label={`Turn ${turn.ordinal}`}>
@@ -128,6 +191,24 @@ function Turn({ turn, selected, onSelect, showSelection, onChanged, onEvidenceAd
         {turn.summaryLimited && "Some details in the summary were shortened. "}
         {turn.omittedHistory > 0 && `${turn.omittedHistory} earlier ${turn.omittedHistory === 1 ? "exchange was" : "exchanges were"} omitted to fit the context limit.`}
       </p>}
+      {turn.historicalContextIncomplete && <p className="mb-3 text-xs text-muted-foreground">
+        The original turn predates saved context selections. Some historical references or exact selections could not be restored.
+      </p>}
+      {turn.references?.length ? <details className="mb-3 text-xs">
+        <summary className="cursor-pointer text-muted-foreground">{turn.references.length} selected {turn.references.length === 1 ? "reference" : "references"}
+          {turn.omittedReferences ? ` · ${turn.omittedReferences} shortened or omitted` : ""}</summary>
+        <ul className="space-y-1">{turn.references.map((item, index) => <li key={index} className="whitespace-pre-wrap wrap-anywhere">
+          {item.label} · {item.included ? item.shortened ? "Excerpt" : "Included" : "Omitted from Run context"}
+          {"quote" in item.reference && item.reference.quote && <blockquote className="border-l border-border pl-2">{item.reference.quote}</blockquote>}
+        </li>)}</ul>
+      </details> : null}
+      {Boolean(turn.settings?.length) && <details className="mb-3 text-xs text-muted-foreground">
+        <summary className="cursor-pointer">Run settings</summary>
+        <ul className="mt-1 space-y-1">{turn.settings?.map(setting => <li key={setting.nodeId}>
+          {setting.nodeId}{setting.model && ` · ${setting.model}`}{setting.reasoningEffort && ` · Reasoning ${setting.reasoningEffort}`}
+          {setting.verbosity && ` · Verbosity ${setting.verbosity}`}{setting.tools && ` · ${setting.tools.length} available tools`}
+        </li>)}</ul>
+      </details>}
       {turn.status === "failed" && <p role="status" className="mb-3 rounded-md border border-destructive/30 p-3 text-sm">
         {turn.failureMessage || "The Run failed."}
       </p>}
@@ -137,8 +218,10 @@ function Turn({ turn, selected, onSelect, showSelection, onChanged, onEvidenceAd
       </p> : null}
       {turn.status === "rejected" && <p className="text-sm text-muted-foreground">The result was rejected and the Run ended.</p>}
       <WorkflowRunActivity runId={turn.runId} status={turn.status} />
-      <WorkflowRunContentView runId={turn.runId} page={turn.content} sections={turn.sections}
+      <WorkflowRunContentView runId={turn.runId} page={turn.content} sections={turn.sections} focusSection={sectionId} references={references}
         onChanged={onChanged} onEvidenceAdvanced={onEvidenceAdvanced} />
+      <WorkflowResponseStream key={turn.generation} runId={turn.runId} status={turn.status} generation={turn.generation}
+        committed={turn.content?.items.flatMap(item => item.kind === "display" ? [item.section.id] : [])} onAdvanced={onEvidenceAdvanced} />
       {external && <a className={`${buttonStyles.secondary} mt-3`} href={external} target="_blank" rel="noopener noreferrer">Open Run output</a>}
       {showSelection && (turn.status === "succeeded" || turn.status === "rejected") && <button type="button" aria-pressed={selected} className={`${buttonStyles.subtle} mt-2 text-xs`}
         onClick={onSelect}>{selected ? "Exact exchange selected" : "Include exact exchange in next message"}</button>}
@@ -147,8 +230,120 @@ function Turn({ turn, selected, onSelect, showSelection, onChanged, onEvidenceAd
   </article>;
 }
 
-function ConversationThread({ view, id, preselected, draftScope, onChanged }: {
-  view: ConversationView; id?: string; preselected?: ConversationTarget; draftScope: string; onChanged: () => void;
+function AlternativeActions({ conversation, view, turn, earlierTurns, alternatives, onChanged }: {
+  conversation: ConversationSummary; view: ConversationView; turn: ConversationTurn;
+  earlierTurns: ConversationTurn[];
+  alternatives: NonNullable<ConversationDetail["alternatives"]>; onChanged: () => void;
+}) {
+  const router = useRouter();
+  const [edit, setEdit] = useState<string>();
+  const [removedReferences, setRemovedReferences] = useState<number[]>([]);
+  const [addedReferences, setAddedReferences] = useState<ReferenceOption[]>([]);
+  const [removedExactTurns, setRemovedExactTurns] = useState<string[]>([]);
+  const [addedExactTurns, setAddedExactTurns] = useState<string[]>([]);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const request = useRef<{ key: string; id: string; turnId: string }>(undefined);
+  const hasStoredSelections = turn.requestedExactTurnIds !== undefined;
+  const selectedReferences = [
+    ...(hasStoredSelections ? turn.references ?? [] : []).flatMap((option, index) => removedReferences.includes(index) ? [] :
+      [{ option: { ...option, label: `${option.label}${option.included ? "" : " (previously omitted)"}` }, originalIndex: index }]),
+    ...addedReferences.map(option => ({ option, originalIndex: undefined })),
+  ];
+  const selectedExactTurns = [...(turn.requestedExactTurnIds ?? []).filter(id => !removedExactTurns.includes(id)), ...addedExactTurns];
+  const availableExactTurns = earlierTurns.filter(item => item.ordinal < turn.ordinal &&
+    (item.status === "succeeded" || item.status === "rejected") && !selectedExactTurns.includes(item.id));
+  function beginEdit() {
+    setEdit(turn.message);
+    setRemovedReferences([]);
+    setAddedReferences([]);
+    setRemovedExactTurns([]);
+    setAddedExactTurns([]);
+    setError("");
+  }
+  async function create(mode: ConversationFork["mode"]) {
+    const message = mode === "edit" ? edit ?? "" : turn.message;
+    const changes = mode === "edit" ? { removeReferences: removedReferences, removeExactTurns: removedExactTurns } : {};
+    const additions = mode === "edit" ? { exactTurnIds: addedExactTurns, references: addedReferences.map(item => item.reference) } : {};
+    const key = JSON.stringify([mode, message, turn.generation, changes, additions]);
+    if (request.current?.key !== key) request.current = { key, id: crypto.randomUUID(), turnId: crypto.randomUUID() };
+    const { id, turnId } = request.current;
+    const fork = { sourceId: conversation.id, point: { id: turn.id, generation: turn.generation }, mode, ...changes } as const;
+    const submission = mode === "branch" ? undefined : conversationSubmissionSchema.safeParse({
+      conversationId: id, turnId, after: null, message, target: conversation.target, fork, settings: conversation.preferences?.settings,
+      ...additions,
+    }).data;
+    if (!submission && mode !== "branch") { setError("Enter a message within the 64 KiB input limit."); return; }
+    setPending(true);
+    setError("");
+    try {
+      if (mode === "branch") await conversationRequest("/api/conversations/branches", jsonTurnRequest({ id, fork }));
+      else await conversationRequest<ConversationLaunch>("/api/conversations", jsonTurnRequest(submission));
+      onChanged();
+      router.push(conversationHref(view, id));
+    } catch (failure) { setError(textError(failure, "The alternative could not be confirmed. You can retry this action.")); }
+    finally { setPending(false); }
+  }
+  if (turn.status !== "succeeded" && turn.status !== "rejected") return null;
+  return <details className="mt-2 text-xs">
+    <summary className="cursor-pointer text-muted-foreground">Conversation alternatives{alternatives.length > 0 ? ` (${alternatives.length})` : ""}</summary>
+    <div className="mt-2 flex flex-wrap gap-1">
+      <button type="button" className={buttonStyles.subtle} disabled={pending} onClick={() => void create("branch")}>Branch from here</button>
+      <button type="button" className={buttonStyles.subtle} disabled={pending || edit !== undefined} onClick={beginEdit}>Edit message</button>
+      {turn.status === "succeeded" && <button type="button" className={buttonStyles.subtle} disabled={pending}
+        onClick={() => void create("regenerate")}>Regenerate response</button>}
+    </div>
+    {!hasStoredSelections && <p className="mt-2 text-muted-foreground">
+      This turn predates saved context selections. Add references or exact exchanges when editing to include them in the new turn.
+    </p>}
+    {edit !== undefined && <div className="my-2 grid gap-2">
+      <label>Revised message<textarea className="adt-field" rows={3} maxLength={65_536} value={edit} disabled={pending}
+        onChange={event => setEdit(event.target.value)} /></label>
+      <ConversationReferences disabled={pending} options={selectedReferences.map(item => item.option)} add={option => {
+        if (selectedReferences.length >= MAX_CONVERSATION_REFERENCES || selectedReferences.some(item =>
+          JSON.stringify(item.option.reference) === JSON.stringify(option.reference))) return;
+        setAddedReferences(previous => [...previous, option]);
+      }} remove={index => {
+        const originalIndex = selectedReferences[index].originalIndex;
+        if (originalIndex !== undefined) setRemovedReferences(previous => [...previous, originalIndex]);
+        else setAddedReferences(previous => previous.filter(item => item !== selectedReferences[index].option));
+      }} />
+      {!!selectedExactTurns.length && <ul className="flex flex-wrap gap-1" aria-label="Selected exact exchanges">{selectedExactTurns.map((id, index) => {
+        const ordinal = earlierTurns.find(item => item.id === id)?.ordinal;
+        const label = ordinal ? `Exchange ${ordinal}` : `Earlier selection ${index + 1}`;
+        return <li className="flex items-center gap-1 rounded-md border border-border px-2" key={id}>
+          <Link className="underline" href={conversationHref(view, conversation.id, undefined, { turnId: id })}>{label}</Link>
+          <button type="button" className={buttonStyles.subtle} aria-label={`Remove ${label}`} disabled={pending} onClick={() => {
+            if (addedExactTurns.includes(id)) setAddedExactTurns(previous => previous.filter(item => item !== id));
+            else setRemovedExactTurns(previous => [...previous, id]);
+          }}>×</button>
+        </li>;
+      })}</ul>}
+      {availableExactTurns.length > 0 && selectedExactTurns.length < MAX_EXACT_TURNS && <label>Add exact exchange
+        <select className="adt-field" value="" disabled={pending} onChange={event => {
+          const id = event.target.value;
+          if (!id) return;
+          if (removedExactTurns.includes(id)) setRemovedExactTurns(previous => previous.filter(item => item !== id));
+          else setAddedExactTurns(previous => [...previous, id]);
+        }}>
+          <option value="">Choose a loaded earlier exchange</option>
+          {availableExactTurns.map(item => <option key={item.id} value={item.id}>Exchange {item.ordinal} · {item.message.slice(0, 70)}</option>)}
+        </select>
+      </label>}
+      <div className="flex gap-2">
+        <button type="button" className={buttonStyles.primary} onClick={() => void create("edit")} disabled={pending}>Send in new branch</button>
+        <button type="button" className={buttonStyles.subtle} disabled={pending} onClick={() => setEdit(undefined)}>Discard edit</button>
+      </div>
+    </div>}
+    {pending && <p role="status">Creating alternative…</p>}
+    {error && <p role="alert" className="text-destructive">{error}</p>}
+    {alternatives.length > 0 && <ul className="mt-2 space-y-1">{alternatives.map(item =>
+      <li key={item.id}><Link className="underline" href={conversationHref(view, item.id)}>{item.title}</Link></li>)}</ul>}
+  </details>;
+}
+
+function ConversationThread({ view, id, preselected, draftScope, focus, onChanged }: {
+  view: ConversationView; id?: string; preselected?: ConversationTarget; draftScope: string; focus?: Focus; onChanged: () => void;
 }) {
   const router = useRouter();
   const advisor = view === "/advisor";
@@ -158,6 +353,8 @@ function ConversationThread({ view, id, preselected, draftScope, onChanged }: {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [target, setTarget] = useState(preselected ? targetKey(preselected) : "");
   const [draft, setDraft] = useState<string>();
+  const [settings, setSettings] = useState<ExecutionOverride[]>();
+  const [references, setReferences] = useState<ReferenceOption[]>([]);
   const [exactTurns, setExactTurns] = useState<string[]>([]);
   const [pending, setPending] = useState<ConversationSubmission>();
   const [sending, setSending] = useState(false);
@@ -165,9 +362,13 @@ function ConversationThread({ view, id, preselected, draftScope, onChanged }: {
   const [error, setError] = useState("");
   const [rename, setRename] = useState<string>();
   const [renaming, setRenaming] = useState(false);
+  const [organisationBusy, setOrganisationBusy] = useState(false);
+  const [restored, setRestored] = useState(false);
   const sendingRef = useRef(false);
   const pane = useRef<HTMLDivElement>(null);
-  const pinnedToBottom = useRef(true);
+  const pinnedToBottom = useRef(!focus);
+  const didFocus = useRef(false);
+  const observedRunStatus = useRef<ConversationTurn["status"]>(undefined);
   const reads = useRef<AbortController>(null);
   const draftKey = `adt:turn:${draftScope}:${id ?? `${view}:${preselected ? targetKey(preselected) : "new"}`}`;
 
@@ -177,7 +378,7 @@ function ConversationThread({ view, id, preselected, draftScope, onChanged }: {
     const controller = new AbortController();
     reads.current = controller;
     try {
-      const current = await conversationRequest<ConversationDetail>(detailUrl(id), { signal: controller.signal });
+      const current = await conversationRequest<ConversationDetail>(detailUrl(id, undefined, focus), { signal: controller.signal });
       if (!controller.signal.aborted) {
         setData(previous => {
           const pageStart = current.turns[0]?.ordinal;
@@ -193,7 +394,7 @@ function ConversationThread({ view, id, preselected, draftScope, onChanged }: {
         setLoadError(textError(failure, "The conversation could not be loaded."));
       }
     }
-  }, [id]);
+  }, [id, focus]);
 
   useEffect(() => {
     if (id) {
@@ -211,16 +412,37 @@ function ConversationThread({ view, id, preselected, draftScope, onChanged }: {
     const restore = setTimeout(() => {
       try {
         const saved = sessionStorage.getItem(draftKey);
-        if (!saved) return;
-        const submission = conversationSubmissionSchema.safeParse(JSON.parse(saved)).data;
+        const local = JSON.parse(sessionStorage.getItem(`${draftKey}:unsent`) ?? "null") as {
+          message?: string; target?: string; exact?: string[]; references?: ReferenceOption[]; settings?: ExecutionOverride[];
+        } | null;
+        if (typeof local?.message === "string") setDraft(local.message);
+        if (typeof local?.target === "string") setTarget(local.target);
+        if (Array.isArray(local?.exact)) setExactTurns(local.exact);
+        if (Array.isArray(local?.references)) setReferences(local.references.slice(0, 8).filter(item =>
+          typeof item?.label === "string" && conversationReferenceSchema.safeParse(item.reference).success));
+        if (Array.isArray(local?.settings) && !id) setSettings(local.settings);
+        const submission = saved && conversationSubmissionSchema.safeParse(JSON.parse(saved)).data;
         if (submission) { setPending(submission); setDraft(submission.message); setTarget(targetKey(submission.target)); }
       } catch { /* Session storage may be unavailable. */ }
+      finally { setRestored(true); }
     }, 0);
     return () => clearTimeout(restore);
-  }, [draftKey]);
+  }, [draftKey, id]);
 
-  const newest = data?.turns.at(-1);
-  const active = newest && !isTerminalTurn(newest.status);
+  useEffect(() => {
+    if (!restored) return;
+    try { sessionStorage.setItem(`${draftKey}:unsent`, JSON.stringify({ message: draft, target, exact: exactTurns, references, settings })); }
+    catch { /* Keep editing in memory. */ }
+  }, [draft, draftKey, exactTurns, references, restored, settings, target]);
+
+  const newest = data?.turns.find(turn => turn.id === data.head?.id);
+  const status = data?.conversation.status ?? newest?.status;
+  const active = status && !isTerminalTurn(status);
+  useEffect(() => {
+    const previous = observedRunStatus.current;
+    observedRunStatus.current = status;
+    if (previous && status && previous !== status) onChanged();
+  }, [onChanged, status]);
   useEffect(() => {
     if (!id) return;
     const timer = setInterval(() => { if (document.visibilityState !== "hidden") void reload(); }, active ? 2_000 : 12_000);
@@ -231,6 +453,14 @@ function ConversationThread({ view, id, preselected, draftScope, onChanged }: {
     if (pinnedToBottom.current && pane.current) pane.current.scrollTop = pane.current.scrollHeight;
   }, []);
   useEffect(scrollToEndIfPinned, [scrollToEndIfPinned, newest?.id, data?.approval?.requestId]);
+  useEffect(() => {
+    if (!focus || didFocus.current) return;
+    const turn = data?.turns.find(item => item.id === focus.turnId);
+    if (!turn) return;
+    const element = (focus.sectionId && document.getElementById(`section-${turn.runId}-${focus.sectionId}`)) ||
+      document.getElementById(`turn-${turn.id}`);
+    if (element) { didFocus.current = true; element.scrollIntoView({ block: "start" }); }
+  }, [data, focus]);
 
   function remember(submission?: ConversationSubmission) {
     setPending(submission);
@@ -257,7 +487,7 @@ function ConversationThread({ view, id, preselected, draftScope, onChanged }: {
   const selectedTarget = targets?.find(item => targetKey(item) === target);
   const message = draft ?? selectedTarget?.starter ?? "";
   const availableTarget = data?.conversation.target ?? selectedTarget;
-  const waitingForLaunch = Boolean(accepted && (!id || data?.head.id !== accepted));
+  const waitingForLaunch = Boolean(accepted && (!id || data?.head?.id !== accepted));
   const canSend = !active && !waitingForLaunch && !sending && (Boolean(pending) ||
     (Boolean(availableTarget) && Boolean(message.trim()) && (!id || Boolean(data))));
   async function send(event: FormEvent) {
@@ -266,6 +496,8 @@ function ConversationThread({ view, id, preselected, draftScope, onChanged }: {
     const candidate = pending ?? conversationSubmissionSchema.safeParse({
       conversationId: id ?? crypto.randomUUID(), turnId: crypto.randomUUID(),
       after: data?.head ?? null, target: availableTarget && { kind: availableTarget.kind, id: availableTarget.id }, message, exactTurnIds: exactTurns,
+      settings: settings ?? data?.conversation.preferences?.settings,
+      ...(references.length ? { references: references.map(item => item.reference) } : {}),
     }).data;
     if (!candidate) { setError("Enter a message within the 64 KiB input limit."); return; }
     sendingRef.current = true;
@@ -277,10 +509,11 @@ function ConversationThread({ view, id, preselected, draftScope, onChanged }: {
       remember();
       setDraft("");
       setExactTurns([]);
+      setReferences([]);
       setAccepted(result.turnId);
       onChanged();
       pinnedToBottom.current = true;
-      if (!id) router.replace(conversationHref(view, result.conversationId));
+      if (!id || focus) router.replace(conversationHref(view, result.conversationId));
       else { await reload(); setAccepted(undefined); }
     } catch (failure) {
       const rejected = failure instanceof ConversationRequestError && failure.status < 500 && failure.status !== 408 &&
@@ -308,6 +541,47 @@ function ConversationThread({ view, id, preselected, draftScope, onChanged }: {
     finally { setRenaming(false); }
   }
 
+  async function organise(preferences: Partial<ConversationPreferences>) {
+    if (!id || organisationBusy) return;
+    setOrganisationBusy(true);
+    setError("");
+    try {
+      const conversation = await conversationRequest<ConversationSummary>(detailUrl(id), jsonTurnRequest({ preferences }, "PATCH"));
+      setData(previous => previous && { ...previous, conversation: { ...previous.conversation, preferences: conversation.preferences } });
+      onChanged();
+    } catch (failure) { setError(textError(failure, "Conversation preferences could not be saved.")); }
+    finally { setOrganisationBusy(false); }
+  }
+
+  async function remove() {
+    if (!id || organisationBusy || !window.confirm("Delete this conversation? Run records and existing branches will remain available.")) return;
+    setOrganisationBusy(true);
+    setError("");
+    try {
+      await conversationRequest(detailUrl(id), jsonTurnRequest({ confirmed: true }, "DELETE"));
+      onChanged();
+      router.push(view);
+    } catch (failure) { setError(textError(failure, "The conversation could not be deleted.")); }
+    finally { setOrganisationBusy(false); }
+  }
+
+  async function saveSettings(values: ExecutionOverride[]) {
+    if (id) {
+      const saved = await conversationRequest<ConversationSummary>(detailUrl(id),
+        jsonTurnRequest({ preferences: { settings: values } }, "PATCH"));
+      setData(previous => previous && { ...previous, conversation: { ...previous.conversation, preferences: saved.preferences } });
+    }
+    setSettings(values);
+  }
+
+  function addReference(option: ReferenceOption) {
+    if (pending || sending || references.length >= 8) { setError("Finish the current submission or remove a reference before adding another."); return; }
+    if (!conversationReferenceSchema.safeParse(option.reference).success) { setError("Select a valid passage of up to 4 KiB."); return; }
+    setReferences(previous => previous.some(item => JSON.stringify(item.reference) === JSON.stringify(option.reference))
+      ? previous : [...previous, option].slice(0, 8));
+    setError("");
+  }
+
   if (advisor && data && (data.conversation.target.kind !== "workflow" || data.conversation.target.id !== ADVISOR_WORKFLOW_ID)) {
     return <div className="p-5"><Link className={buttonStyles.secondary} href={conversationHref("/conversations", id)}>Open in Conversations</Link></div>;
   }
@@ -317,9 +591,38 @@ function ConversationThread({ view, id, preselected, draftScope, onChanged }: {
   return <section aria-label="Conversation" className="flex h-[max(26rem,calc(100dvh-12rem))] min-w-0 flex-col lg:h-[max(38rem,calc(100dvh-12rem))]">
     {id && data && <header className="flex min-w-0 items-center justify-between gap-2 border-b border-border px-4 py-2.5 sm:px-6">
       {rename === undefined ? <>
-        <h2 className="min-w-0 truncate font-semibold" title={data.conversation.title}>{data.conversation.title}</h2>
+        <div className="min-w-0 flex-1">
+          <h2 className="truncate font-semibold" title={data.conversation.title}>{data.conversation.title}</h2>
+          {data.lineage && <p className="text-xs text-muted-foreground">{data.lineage.mode === "edit" ? "Edited message" :
+            data.lineage.mode === "regenerate" ? "Regenerated response" : "Conversation branch"} · {data.lineage.sourceAvailable ?
+            <Link className="underline" href={conversationHref(view, data.lineage.sourceId, undefined, { turnId: data.lineage.point.id })}>Source exchange</Link> :
+            "Source conversation unavailable"}</p>}
+        </div>
+        {focus && <Link href={conversationHref(view, id)} className={buttonStyles.subtle}>Latest</Link>}
         <button type="button" title="Rename conversation" aria-label="Rename conversation" className={buttonStyles.subtle}
           onClick={() => setRename(data.conversation.title)}><Pencil className="size-4" aria-hidden="true" /></button>
+        <details className="relative text-sm">
+          <summary className="cursor-pointer text-muted-foreground">Organise</summary>
+          <div className="absolute inset-e-0 z-10 mt-2 grid w-56 gap-1 rounded-md border border-border bg-background p-2 shadow-md">
+            <button type="button" className={buttonStyles.subtle} disabled={organisationBusy}
+              onClick={() => void organise({ pinned: !data.conversation.preferences?.pinned })}>
+              {data.conversation.preferences?.pinned ? "Unpin" : "Pin"}</button>
+            <button type="button" className={buttonStyles.subtle} disabled={organisationBusy}
+              onClick={() => void organise({ archived: !data.conversation.preferences?.archived })}>
+              {data.conversation.preferences?.archived ? "Restore from archive" : "Archive"}</button>
+            <form className="grid gap-1" onSubmit={event => {
+              event.preventDefault();
+              const category = String(new FormData(event.currentTarget).get("category") ?? "").trim();
+              void organise({ category: category || null });
+            }}>
+              <label>Category<input className="adt-field" name="category" maxLength={48}
+                defaultValue={data.conversation.preferences?.category ?? ""} /></label>
+              <button className={buttonStyles.subtle} disabled={organisationBusy}>Save category</button>
+            </form>
+            {data.conversation.canDelete && <button type="button" className={`${buttonStyles.subtle} text-destructive`}
+              disabled={organisationBusy || Boolean(active)} onClick={() => void remove()}>Delete conversation</button>}
+          </div>
+        </details>
       </> : <form onSubmit={saveName} className="flex min-w-0 flex-1 flex-wrap items-end gap-2">
         <label className="min-w-44 flex-1 text-sm">Conversation title<input className="adt-field" value={rename} required maxLength={120}
           onChange={event => setRename(event.target.value)} /></label>
@@ -345,16 +648,22 @@ function ConversationThread({ view, id, preselected, draftScope, onChanged }: {
           onClick={() => void loadEarlier()}>{loadingOlder ? "Loading…" : "Load earlier exchanges"}</button>}
         <div className="space-y-9">
           {turns.map(turn => <Turn key={turn.id} turn={turn} onChanged={() => void reload()} selected={exactTurns.includes(turn.id)}
+            sectionId={focus?.turnId === turn.id ? focus.sectionId : undefined}
+            references={id ? { conversationId: id, turnId: turn.id, add: addReference } : undefined}
             onEvidenceAdvanced={turn.id === newest?.id ? scrollToEndIfPinned : undefined}
             showSelection={!exactTurns.length || exactTurns.includes(turn.id) || exactTurns.length < MAX_EXACT_TURNS}
             onSelect={() => setExactTurns(keys => keys.includes(turn.id) ? keys.filter(key => key !== turn.id) : [...keys, turn.id])}>
-            {turn.id === newest?.id && <>
+            {data && <AlternativeActions conversation={data.conversation} turn={turn} view={view} earlierTurns={turns}
+              alternatives={data.alternatives?.filter(item => item.sourceTurnId === turn.id) ?? []} onChanged={onChanged} />}
+            {turn.id === newest?.id && !turn.inherited && <>
               {data?.approval && <div className="mt-3 space-y-2 rounded-md border border-border bg-muted p-3">
                 <h4 className="font-semibold">Workflow approval</h4>
                 <p>{data.approval.message}</p>
                 <details><summary className="cursor-pointer text-sm">Review input</summary>
                   <WorkflowResponse runId={turn.runId} sections={[{ id: data.approval.requestId, markdown: data.approval.reviewText }]} />
                 </details>
+                {id && <QuotePassage label="reviewed content" getText={() => data.approval!.reviewText} onQuote={quote =>
+                  referenceQuote({ conversationId: id, turnId: turn.id, add: addReference }, data.approval!.requestId, "reviewed", "Reviewed content", quote)} />}
                 <WorkflowApprovalAction runId={turn.runId} requestId={data.approval.requestId} onAction={() => void reload()} />
               </div>}
               {data?.awaitingToolReview && <div className="space-y-2">
@@ -371,7 +680,7 @@ function ConversationThread({ view, id, preselected, draftScope, onChanged }: {
       <div className="mx-auto flex max-w-3xl flex-col gap-2">
         {!id && !advisor && <label className="max-w-md text-sm font-medium">Agent or Workflow
           <select className="adt-field" value={target} disabled={Boolean(pending) || !targets}
-            onChange={event => setTarget(event.target.value)}>
+            onChange={event => { setSettings(undefined); setTarget(event.target.value); }}>
             <option value="">{targets ? "Select a target" : "Loading targets…"}</option>
             {(["agent", "workflow"] as const).map(kind => <optgroup key={kind} label={kind === "agent" ? "Agents" : "Workflows"}>
               {targets?.filter(item => item.kind === kind).map(item => <option value={targetKey(item)} key={targetKey(item)}>{item.name}</option>)}
@@ -380,6 +689,10 @@ function ConversationThread({ view, id, preselected, draftScope, onChanged }: {
         </label>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         {pending && !sending && <p className="text-sm text-muted-foreground">Retry uses the same submission so any accepted Run can be recovered.</p>}
+        {availableTarget && <ConversationExecutionSettings key={targetKey(availableTarget)} target={{ kind: availableTarget.kind, id: availableTarget.id }}
+          values={settings ?? data?.conversation.preferences?.settings ?? []} persist={saveSettings} disabled={Boolean(pending)} />}
+        <ConversationReferences options={references} add={addReference} remove={index => setReferences(previous => previous.filter((_, i) => i !== index))}
+          disabled={Boolean(pending) || sending} />
         {exactTurns.length > 0 && <p className="text-xs text-muted-foreground">{exactTurns.length} exact {exactTurns.length === 1 ? "exchange" : "exchanges"} selected for the next message.</p>}
         <div className="flex min-w-0 items-end gap-2 rounded-xl border border-border bg-card px-2 py-1.5 focus-within:ring-2 focus-within:ring-ring">
           <label className="min-w-0 flex-1">
@@ -401,10 +714,11 @@ function ConversationThread({ view, id, preselected, draftScope, onChanged }: {
   </section>;
 }
 
-export function ConversationWorkspace({ view, id, preselected, draftScope }: {
-  view: ConversationView; id?: string; preselected?: ConversationTarget; draftScope: string;
+export function ConversationWorkspace({ view, id, preselected, draftScope, focus }: {
+  view: ConversationView; id?: string; preselected?: ConversationTarget; draftScope: string; focus?: Focus;
 }) {
   const [refresh, setRefresh] = useState(0);
+  const refreshHistory = useCallback(() => setRefresh(value => value + 1), []);
   const advisor = view === "/advisor";
   return <div className="mx-auto max-w-[90rem]">
     <header className="mb-4 flex flex-wrap items-center justify-between gap-2">
@@ -413,8 +727,8 @@ export function ConversationWorkspace({ view, id, preselected, draftScope }: {
     </header>
     <div className="grid min-w-0 overflow-hidden rounded-xl border border-border bg-background lg:grid-cols-[16rem_minmax(0,1fr)] xl:grid-cols-[18rem_minmax(0,1fr)]">
       <ConversationHistory view={view} id={id} refresh={refresh} />
-      <ConversationThread key={id ?? (preselected ? targetKey(preselected) : "new")} view={view} id={id} preselected={preselected}
-        draftScope={draftScope} onChanged={() => setRefresh(value => value + 1)} />
+      <ConversationThread key={id ? `${id}:${focus?.turnId ?? ""}:${focus?.sectionId ?? ""}` : (preselected ? targetKey(preselected) : "new")}
+        view={view} id={id} preselected={preselected} focus={focus} draftScope={draftScope} onChanged={refreshHistory} />
     </div>
   </div>;
 }

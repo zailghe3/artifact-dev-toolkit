@@ -11,22 +11,23 @@ import { compareContentPosition, compareEvidenceId } from "@/lib/workflow-eviden
 import type { ResponseSection } from "@/lib/conversation-types";
 import type { WorkflowInteractionView } from "@/lib/workflow-interactions";
 import type { RunContentCursor, RunContentItem, RunContentPage } from "@/lib/workflow-run-content";
+import { QuotePassage, referenceQuote, type ReferenceContext } from "./ConversationReferences";
 
 const asEvidence = (page: RunContentPage) => ({ ...page, entries: page.items });
 const contentPosition = (item: RunContentItem): RunContentCursor => ({
   sequence: item.sequence, id: item.kind === "display" ? item.section.id : item.id,
 });
 
-function InteractionEntry({ runId, entry, active, onChanged }: {
+function InteractionEntry({ runId, entry, active, onChanged, focused, references }: {
   runId: string; entry: Extract<RunContentItem, { kind: "interaction" }>;
-  active?: WorkflowInteractionView; onChanged?: () => void;
+  active?: WorkflowInteractionView; onChanged?: () => void; focused?: boolean; references?: ReferenceContext;
 }) {
   const [review, setReview] = useState<WorkflowInteractionView>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const item = active?.response ? active : review ?? active;
 
-  async function load() {
+  const load = useCallback(async () => {
     setError("");
     setPending(true);
     try {
@@ -36,10 +37,18 @@ function InteractionEntry({ runId, entry, active, onChanged }: {
     } finally {
       setPending(false);
     }
-  }
+  }, [entry.id, runId]);
+  useEffect(() => {
+    if (focused && !active) {
+      const timer = setTimeout(() => void load(), 0);
+      return () => clearTimeout(timer);
+    }
+  }, [active, focused, load]);
 
+  const quoteQuestion = references && <QuotePassage label="question" getText={() => entry.question}
+    onQuote={quote => referenceQuote(references, entry.id, "question", "Workflow question", quote)} />;
   if (item) return <WorkflowInteraction runId={runId} item={{ ...item, actionable: Boolean(active?.actionable && item.actionable) }}
-    onAccepted={setReview} onChanged={onChanged} />;
+    onAccepted={setReview} onChanged={onChanged} references={references} />;
   return <section className="space-y-2 rounded-lg border border-border p-4">
     <h4 className="text-sm font-semibold">{interactionLabels[entry.interactionKind] ?? "Workflow interaction"}</h4>
     <p className="whitespace-pre-wrap wrap-anywhere">{entry.question}</p>
@@ -49,12 +58,14 @@ function InteractionEntry({ runId, entry, active, onChanged }: {
     <button type="button" className={buttonStyles.subtle} disabled={pending} onClick={() => void load()}>
       {pending ? "Loading…" : "View interaction"}
     </button>
+    {quoteQuestion}
     {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
   </section>;
 }
 
-export function WorkflowRunContentView({ runId, page, sections, onChanged, onEvidenceAdvanced }: {
+export function WorkflowRunContentView({ runId, page, sections, onChanged, onEvidenceAdvanced, focusSection, references }: {
   runId: string; page?: RunContentPage; sections: ResponseSection[]; onChanged?: () => void; onEvidenceAdvanced?: () => void;
+  focusSection?: string; references?: ReferenceContext;
 }) {
   const head = useMemo(() => page && asEvidence(page), [page]);
   const load = useCallback(async (before: RunContentCursor | undefined, signal: AbortSignal) => {
@@ -74,7 +85,7 @@ export function WorkflowRunContentView({ runId, page, sections, onChanged, onEvi
     if (item.kind === "display") visible.set(item.section.id, { id: item.section.id, sequence: item.sequence, section: item.section });
     else visible.set(item.id, { id: item.id, sequence: item.sequence, entry: item });
   }
-  if (!page && !window) return <WorkflowResponse runId={runId} sections={sections} />;
+  if (!page && !window) return <WorkflowResponse runId={runId} sections={sections} references={references} />;
   const hasTerminalDisplay = [...visible.values()].some(item => item.section?.terminal) ||
     page?.items.some(item => item.kind === "display" && item.section.terminal);
   for (const section of sections) {
@@ -96,8 +107,8 @@ export function WorkflowRunContentView({ runId, page, sections, onChanged, onEvi
     {error && <p className="text-sm text-destructive" role="alert">{error}
       <button type="button" className={buttonStyles.subtle} onClick={() => refresh()}>Refresh content</button></p>}
     {ordered.map(item => item.entry
-      ? <InteractionEntry key={item.id} runId={runId} entry={item.entry} onChanged={onChanged}
-          active={window?.head.active?.id === item.id ? window.head.active : undefined} />
-      : item.section && <WorkflowResponse key={item.id} runId={runId} sections={[item.section]} copyLabel="section" />)}
+      ? <div key={item.id} id={`section-${runId}-${item.id}`}><InteractionEntry runId={runId} entry={item.entry} onChanged={onChanged}
+          references={references} focused={focusSection === item.id} active={window?.head.active?.id === item.id ? window.head.active : undefined} /></div>
+      : item.section && <WorkflowResponse key={item.id} runId={runId} sections={[item.section]} copyLabel="section" references={references} />)}
   </div>;
 }

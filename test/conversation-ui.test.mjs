@@ -13,6 +13,7 @@ const { WorkflowResponse } = requireTsx('../components/WorkflowResponse.tsx');
 const { WorkflowInteraction } = requireTsx('../components/WorkflowInteraction.tsx');
 const { WorkflowRunActivity } = requireTsx('../components/WorkflowRunActivity.tsx');
 const { WorkflowRunContentView } = requireTsx('../components/WorkflowRunContent.tsx');
+const { WorkflowResponseStream } = requireTsx('../components/WorkflowResponseStream.tsx');
 const { ConversationWorkspace } = requireTsx('../components/ConversationWorkspace.tsx');
 const wrap = (child, value = {}) => React.createElement(AppRouterContext.Provider,
   { value: { push() {}, replace() {}, refresh() {}, prefetch() {}, ...value } }, child);
@@ -106,6 +107,57 @@ test('option values are inspectable Markdown before selection and in the recorde
 });
 
 const buttonNamed = (view, label) => view.root.findAllByType('button').find(button => button.children.includes(label));
+
+test('the interaction quote picker identifies each offered option and retains exact selected whitespace', async () => {
+  const references = { conversationId: crypto.randomUUID(), turnId: crypto.randomUUID(), add: option => added.push(option.reference) };
+  const added = [];
+  const item = { id: crypto.randomUUID(), nodeId: 'decision', actionable: false, response: { kind: 'decision', optionId: 'selected' },
+    request: { kind: 'decision', question: 'Which route?', options: [
+      { id: 'selected', title: 'Primary', value: 'First approach' },
+      { id: 'other', title: 'Alternative', value: 'prefix\r\nExact  \r\nTail' },
+    ] } };
+  let view;
+  try {
+    await act(async () => { view = create(wrap(React.createElement(WorkflowInteraction, { runId: 'run', item, references, onAccepted() {} }))); });
+    assert.ok(view.root.findAllByType('option').some(option => option.children.join('').includes('Primary (selected)')));
+    await act(async () => view.root.findByType('select').props.onChange({ target: { value: 'decision-value:other' } }));
+    const textarea = view.root.findByType('textarea');
+    assert.equal(textarea.props.value, item.request.options[1].value);
+    await act(async () => textarea.props.onSelect({ currentTarget: { selectionStart: 7, selectionEnd: 15 } }));
+    await act(async () => buttonNamed(view, 'Add selected quote').props.onClick());
+    assert.deepEqual(added, [{ kind: 'section', conversationId: references.conversationId, turnId: references.turnId,
+      sectionId: item.id, part: 'decision-value', itemId: 'other', quote: 'Exact  \r\n' }]);
+  } finally { if (view) await act(async () => view.unmount()); }
+});
+
+test('a connected response view applies state-only snapshots and refuses out-of-order remnants', async () => {
+  const oldDocument = globalThis.document;
+  const oldEventSource = globalThis.EventSource;
+  let receive, view;
+  const urls = [];
+  globalThis.document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} };
+  globalThis.EventSource = class {
+    constructor(url) { receive = event => this.onmessage(event); urls.push(url); }
+    close() {}
+  };
+  const entry = { activationId: 'first', nodeId: 'agent', iteration: 1, attempt: 1, turn: 1, generation: 1, text: 'Only a draft' };
+  const publish = batch => act(async () => receive({ data: JSON.stringify(batch) }));
+  try {
+    await act(async () => { view = create(wrap(React.createElement(WorkflowResponseStream, { runId: 'run', generation: 1, status: 'running' }))); });
+    await publish({ revision: 1, snapshot: true, entries: [{ ...entry, revision: 1, state: 'provisional' }] });
+    assert.equal(view.root.findByType('h4').children[0], 'Response in progress');
+    await publish({ revision: 2, snapshot: true, entries: [{ ...entry, revision: 2, state: 'interrupted' }] });
+    assert.equal(view.root.findByType('h4').children[0], 'Interrupted response');
+    await publish({ revision: 3, snapshot: true, entries: [] });
+    await publish({ revision: 2, snapshot: true, entries: [{ ...entry, revision: 2, state: 'provisional' }] });
+    assert.equal(view.root.findAllByType('section').length, 0);
+    assert.deepEqual(urls, ['/api/workflow-runs/run/response-stream?after=0']);
+  } finally {
+    if (view) await act(async () => view.unmount());
+    if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
+    if (oldEventSource === undefined) delete globalThis.EventSource; else globalThis.EventSource = oldEventSource;
+  }
+});
 const digits = count => Array.from({ length: count }, (_, index) => index + 1);
 const outputId = index => `display-${String(index).padStart(3, '0')}`;
 const displayItem = index => ({ kind: 'display', sequence: index,
@@ -306,7 +358,7 @@ test('the shared composer applies a Workflow template and retries an uncertain s
     });
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
     assert.equal(view.root.findByType('textarea').props.value, workflow.starter);
-    assert.equal(view.root.findAllByType('select').length, 0);
+    assert.ok(!view.root.findAllByType('option').some(option => option.children.includes('Select a target')));
     const submit = () => view.root.findAllByType('form').at(-1).props.onSubmit({ preventDefault() {} });
     await act(submit);
     assert.equal(requests.length, 1);
@@ -317,4 +369,25 @@ test('the shared composer applies a Workflow template and retries an uncertain s
     assert.deepEqual(requests[0], requests[1]);
     assert.equal(opened, `/advisor?conversation=${requests[0].conversationId}`);
   } finally { if (view) await act(async () => view.unmount()); }
+});
+
+test("structured responses render a sortable table and keep the exact raw source", async () => {
+  const data = JSON.stringify({ version: 1, kind: "table", columns: ["Name", "Count"],
+    rows: [["Zulu", 3], ["Alpha", 0], ["<script>raw()</script>", 2]] });
+  const view = wrap(React.createElement(WorkflowResponse, { runId: "run",
+    sections: [{ id: "table", markdown: data, presentation: { mode: "structured", kind: "table" } }],
+  }));
+  const html = renderToStaticMarkup(view);
+  assert.match(html, /<table/);
+  assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /&lt;script&gt;raw\(\)&lt;\/script&gt;/);
+  let renderer;
+  try {
+    await act(async () => { renderer = create(view); });
+    await act(async () => buttonNamed(renderer, "Count").props.onClick());
+    const table = renderer.root.findByType("tbody");
+    assert.deepEqual(table.findAllByType("tr").map(row => row.findAllByType("td")[1].children[0]), ["0", "2", "3"]);
+    await act(async () => buttonNamed(renderer, "Show raw Markdown").props.onClick());
+    assert.equal(renderer.root.findByType("pre").children[0], data);
+  } finally { if (renderer) await act(async () => renderer.unmount()); }
 });

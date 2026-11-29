@@ -1,3 +1,4 @@
+import { ollamaTextStream } from "./provider-stream-frames.js";
 import {Agent,fetch as nodeFetch} from "undici";
 import type {OllamaExecutionRequest} from "./protocol.js";
 import {assertOllamaEndpoint,type OllamaConfiguration} from "./ollama-configuration.js";
@@ -13,7 +14,7 @@ function auth(configuration:OllamaConfiguration,credential:string):Record<string
 }
 export async function executeOllama(request:OllamaExecutionRequest,credential:string,allowed:ReadonlySet<string>,dependencies:ProviderHttpDependencies={}){
  const configuration=approvedOllamaConfiguration(request.configuration,allowed);
- const value=await providerPost(configuration.baseUrl+"/api/chat",{"content-type":"application/json",...auth(configuration,credential)},{model:request.model,messages:[{role:"system",content:request.instructions},{role:"user",content:request.input}],stream:false,options:{num_predict:request.options.maxOutputTokens}},request.options.executionTimeoutSeconds*1000,200,{...dependencies,uncertainBodyFailure:true,classifyRejection:ollamaChatRejection});
+ const value=await providerPost(configuration.baseUrl+"/api/chat",{"content-type":"application/json",...auth(configuration,credential)},{model:request.model,messages:[{role:"system",content:request.instructions},{role:"user",content:request.input}],stream:Boolean(dependencies.responseSink),options:{num_predict:request.options.maxOutputTokens}},request.options.executionTimeoutSeconds*1000,200,{...dependencies,uncertainBodyFailure:true,classifyRejection:ollamaChatRejection},dependencies.responseSink ? ollamaTextStream(dependencies.responseSink) : undefined);
  if(!record(value)||!record(value.message)||typeof value.message.content!=="string")throw fail("malformed_response");
  return boundedProviderOutput(value.message.content);
 }

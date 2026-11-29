@@ -47,6 +47,19 @@ Normal Worker deployment and Runtime image publication are controlled by the tru
 
 For recovery, keep the database and keys together. Use a Runtime build that supports the applied migrations and a Worker that understands the rejected Run status. Restore a matched pre-upgrade backup when the goal is to restore the earlier operational state.
 
+## Deploy the conversation workspace
+
+1. Back up the PostgreSQL database and matching Runtime keys.
+2. Deploy the Runtime image with the conversation workspace migrations. Runtime applies the schema changes, indexes committed conversation content and issued forms, and retains the existing execution ledger.
+3. Verify Runtime readiness and an existing conversation. Deploy the corresponding Worker once Runtime can serve workspace and response updates.
+4. Commission one streaming provider and a Workflow with a structured form and writing block. Check that an open conversation reconciles interrupted responses after a Runtime restart and that reconnecting shows the same state. Check that a form answer can be quoted and retains its field meaning in follow-up context.
+
+Use polling when a browser or proxy cannot keep an event stream open. Runtime prunes provisional response payloads after 24 hours and retains a payload-free revision marker so returning clients can clear expired text. It prunes notifications after 45 days. Historical Runs without a recorded initiator do not generate personal completion notifications.
+
+Current streaming supports eligible OpenAI Agents, Anthropic Messages, and Ollama Runtime requests. Journaled OpenAI Chat Completions can stream before a tool cycle. Completed output remains available on other execution paths, including legacy background OpenAI Responses and Codex Runner.
+
+For recovery, roll back the Worker first. Keep the migrated schema on a compatible Runtime build. An earlier Runtime that cannot recognise the migration ledger requires a matched database and key restore.
+
 ## Diagnose Workflow management
 
 When Workflow history or management operations fail:

@@ -2,6 +2,7 @@ import type { PostgresWorkflowDatabase } from "../adt-runtime/src/workflow-datab
 import { MAX_CONVERSATION_INPUT_BYTES } from "../adt-runtime/src/conversation-contract.ts";
 import type { HistorySection } from "./conversation-context.ts";
 import type { ResponseSection } from "./conversation-types.ts";
+import { displayOutputV2ConfigSchema } from "../adt-runtime/src/workflow-presentation-contract.ts";
 import { WorkflowInteractions, type WorkflowInteractionView } from "./workflow-interactions.ts";
 
 export type RunContentCursor = { sequence: number; id: string };
@@ -15,6 +16,7 @@ type ContentRow = {
   id: string; kind: "display" | "interaction"; node_id: string; sequence: number; label: string | null;
   question: string | null; interaction_kind: string | null; preview: string | null; complete: boolean;
   responded: boolean; active: boolean; terminal: boolean;
+  presentation_json: string | null; writing_id: string | null;
 };
 
 const PAGE_SIZE = 12;
@@ -59,35 +61,46 @@ export class WorkflowRunContent {
     }));
   }
 
-  async page(runId: string, before?: RunContentCursor): Promise<RunContentPage> {
+  async page(runId: string, before?: RunContentCursor, focus?: string): Promise<RunContentPage> {
     const { results } = await this.db.prepare(`WITH events AS (
       SELECT d.activation_id AS id, 'display' AS kind,d.node_id,d.sequence,d.label,
         NULL AS question,NULL AS interaction_kind,
         CASE WHEN octet_length(d.content)<=4096 THEN d.content ELSE left(d.content, 1000) END AS preview,
         octet_length(d.content)<=4096 AS complete,false AS responded,false AS active,
-        r.status='succeeded' AND r.execution_plan_json->>'terminalNodeId'=d.node_id AS terminal
+        r.status='succeeded' AND r.execution_plan_json->>'terminalNodeId'=d.node_id AS terminal,
+        node->'config' AS presentation_json,b.id AS writing_id
       FROM committed_workflow_displays(?) d JOIN workflow_runs r ON r.id=?
+      JOIN LATERAL json_array_elements(r.execution_plan_json->'nodes') node ON node->>'id'=d.node_id
+      LEFT JOIN writing_blocks b ON b.run_id=r.id AND b.activation_id=d.activation_id
       UNION ALL
       SELECT a.request_id,'interaction',a.node_id,a.interaction_sequence,NULL,a.message,a.request_json->>'kind',
         CASE a.response_json->>'kind'
           WHEN 'decision' THEN left(concat_ws(E'\\n',${decisionLabel},NULLIF(a.response_json->>'guidance','')),600)
           WHEN 'approval' THEN left(concat_ws(E'\\n',${outcomeLabel},NULLIF(a.response_json->>'feedback','')),600)
+          WHEN 'form' THEN left(a.response_json->>'values',600)
           ELSE left(a.response_json->>'text',600) END,
         false,a.response_json IS NOT NULL,
         a.workflow_generation=r.workflow_generation AND a.consumed_at IS NULL AND r.status='waiting_approval'
           AND r.cancel_requested_at IS NULL,
-        false
+        false,NULL,NULL
       FROM workflow_approvals a JOIN workflow_runs r ON r.id=a.run_id
       WHERE a.run_id=? AND a.interaction_version IS NOT NULL
+      UNION ALL
+      SELECT a.request_id,'interaction',a.node_id,activity.sequence,NULL,a.message,'approval','Approved',
+        false,true,false,false,NULL,NULL
+      FROM committed_workflow_activities(?) activity JOIN workflow_approvals a ON a.run_id=? AND a.activation_id=activity.activation_id
+        AND a.node_id=activity.node_id
+      WHERE a.interaction_version IS NULL AND a.status='approved' AND a.consumed_at IS NOT NULL
     )
     SELECT page.*,snapshot.revision,
       to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS observed_at FROM (
       SELECT md5(COALESCE(string_agg(row_to_json(e)::text,E'\\n' ORDER BY e.id COLLATE "C"), '')) AS revision FROM events e
     ) snapshot LEFT JOIN LATERAL (
-      SELECT * FROM events ${before ? 'WHERE (sequence,id COLLATE "C") < (?,?)' : ""}
+      SELECT * FROM events ${before ? 'WHERE (sequence,id COLLATE "C") < (?,?)' : focus ? `WHERE sequence <=
+        COALESCE((SELECT max(sequence) FROM events WHERE id=?),2147483647)` : ""}
       ORDER BY sequence DESC,id COLLATE "C" DESC LIMIT ?
     ) page ON true ORDER BY page.sequence DESC,page.id COLLATE "C" DESC`)
-      .bind(runId, runId, runId, ...(before ? [before.sequence, before.id] : []), PAGE_SIZE + 1)
+      .bind(runId, runId, runId, runId, runId, ...(before ? [before.sequence, before.id] : focus ? [focus] : []), PAGE_SIZE + 1)
       .all<ContentRow & { revision: string; observed_at: string }>();
     const rows = results.filter(row => row.id !== null);
     const selected = rows.slice(0, PAGE_SIZE);
@@ -97,6 +110,8 @@ export class WorkflowRunContent {
       items: selected.reverse().map(row => row.kind === "display"
         ? { kind: "display", sequence: row.sequence, section: { id: row.id, label: row.label ?? (row.terminal ? "Final response" : "Displayed output"),
             contentSource: "display", terminal: row.terminal,
+            presentation: row.presentation_json ? displayOutputV2ConfigSchema.safeParse(JSON.parse(row.presentation_json)).data?.presentation : undefined,
+            writingBlockId: row.writing_id ?? undefined,
             ...(row.complete ? { markdown: row.preview ?? "" } : { preview: row.preview ?? "" }) } }
         : { kind: "interaction", id: row.id, sequence: row.sequence, nodeId: row.node_id, question: row.question ?? "",
             interactionKind: row.interaction_kind ?? "", responsePreview: row.preview ?? undefined, responded: row.responded }),
@@ -118,11 +133,13 @@ export class WorkflowRunContent {
       UNION ALL
       SELECT a.run_id,a.request_id,a.interaction_sequence,'Workflow interaction',
         concat_ws(E'\\n',concat('Workflow question: ',a.message),
-          CASE WHEN a.request_json->>'kind'='input' AND a.request_json->>'message' IS NOT NULL
+          CASE WHEN a.request_json->>'kind' IN ('input','form') AND a.request_json->>'message' IS NOT NULL
             THEN concat('Workflow explanation: ',a.request_json->>'message') END,
           CASE a.request_json->>'kind'
             WHEN 'approval' THEN concat('Reviewed Workflow content: ',a.request_json->>'reviewed')
             WHEN 'edit' THEN concat('Original Workflow content: ',a.request_json->>'original')
+            WHEN 'form' THEN concat('Workflow issued form fields (preset defaults and unselected choices omitted): ',
+              conversation_form_fields(a.request_json->'fields',a.response_json->'values'))
             WHEN 'input' THEN CASE WHEN a.request_json->>'showContext'='true'
               THEN concat('Displayed Workflow context: ',a.request_json->>'sourceContext') END END,
           CASE a.response_json->>'kind'
@@ -134,13 +151,18 @@ export class WorkflowRunContent {
               concat('Selected option value (Workflow content): ',COALESCE(selected.choice->>'value',selected.choice->>'title')))
             WHEN 'approval' THEN concat('Human outcome: ',${outcomeLabel})
             WHEN 'edit' THEN concat('Exact text confirmed by human: ',a.response_json->>'text')
+            WHEN 'form' THEN concat('Human form response (only submitted fields are present): ',a.response_json->>'values')
             ELSE concat('Human response: ',a.response_json->>'text') END,
           CASE WHEN a.response_json->>'feedback' IS NOT NULL THEN concat('Human feedback: ',a.response_json->>'feedback')
             WHEN a.response_json->>'guidance' IS NOT NULL THEN concat('Human guidance: ',a.response_json->>'guidance') END,
           CASE WHEN a.request_json->>'kind'='decision' THEN '[Other offered options omitted from conversation context.]' END,
           CASE WHEN a.request_json->>'kind'='input' AND a.request_json->>'showContext'='false' AND a.request_json->>'sourceContext'<>''
             THEN '[Hidden input context omitted from conversation context.]' END),
-        false,'interaction',a.request_json->>'kind'<>'decision' OR selected.choice IS NOT NULL
+        false,'interaction',CASE a.request_json->>'kind'
+          WHEN 'decision' THEN selected.choice IS NOT NULL
+          WHEN 'form' THEN COALESCE(a.response_json->>'kind'='form' AND json_typeof(a.request_json->'fields')='array'
+            AND json_typeof(a.response_json->'values')='object',false)
+          ELSE true END
       FROM workflow_approvals a LEFT JOIN LATERAL (${selectedDecision}) selected ON true
       WHERE a.run_id=ANY(?::text[]) AND a.response_json IS NOT NULL AND a.consumed_at IS NOT NULL
     ), bounded AS (

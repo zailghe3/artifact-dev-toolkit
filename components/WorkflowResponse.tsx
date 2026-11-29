@@ -10,6 +10,10 @@ import { CopyButton } from "@/components/CopyButton";
 import { buttonStyles } from "@/components/Ui";
 import { conversationRequest } from "@/lib/conversation-client";
 import type { ResponseSection } from "@/lib/conversation-types";
+import { parseVisual } from "../adt-runtime/src/workflow-presentation-contract";
+import { WorkflowVisual } from "./WorkflowVisual";
+import { WritingBlockView } from "./WritingBlock";
+import { QuotePassage, referenceQuote, type ReferenceContext } from "./ConversationReferences";
 
 const parser = remark().use(remarkGfm);
 type RenderNode = RootContent | PhrasingContent | ListItem | TableCell | TableRow;
@@ -97,13 +101,16 @@ export async function completeResponseText(runId: string, sections: ResponseSect
   return parts.filter(Boolean).join("\n\n");
 }
 
-function ResponseSectionView({ runId, section, raw, preview }: {
-  runId: string; section: ResponseSection; raw: boolean; preview: (id: string) => Promise<void>;
+function ResponseSectionView({ runId, section, raw, preview, references }: {
+  runId: string; section: ResponseSection; raw: boolean; preview: (id: string) => Promise<void>; references?: ReferenceContext;
 }) {
   const router = useRouter();
   const [pending, setPending] = useState<string>();
   const [error, setError] = useState("");
   const markdown = section.markdown;
+  const presentation = section.presentation;
+  const structured = !raw && markdown !== undefined && presentation?.mode === "structured"
+    ? parseVisual(markdown, presentation.kind) : undefined;
 
   async function invoke(id: string, review: boolean) {
     if (pending) return;
@@ -123,17 +130,27 @@ function ResponseSectionView({ runId, section, raw, preview }: {
     }
   }
 
-  return <div className={section.label ? "mt-4 min-w-0 rounded-lg border border-border p-3 sm:p-4" : "min-w-0"}>
+  return <div id={`section-${runId}-${section.id}`} className={section.label ? "mt-4 min-w-0 rounded-lg border border-border p-3 sm:p-4" : "min-w-0"}>
     {section.label && <h3 className="mb-2 text-sm font-semibold">{section.label}</h3>}
-    {markdown !== undefined && (raw
+    {structured ? structured.visual ? <WorkflowVisual value={structured.visual} /> :
+      <p role="status" className="text-sm text-muted-foreground">{structured.diagnostic} Use the raw view to inspect the source.</p>
+      : markdown !== undefined && (raw || presentation?.mode === "plain" || presentation?.mode === "writing" && presentation.format === "plain"
       ? <pre className="min-w-0 overflow-auto whitespace-pre-wrap wrap-anywhere rounded-lg bg-muted p-3 text-sm">{markdown}</pre>
       : markdown ? <Markdown text={markdown} /> : <p className="text-sm text-muted-foreground">The Workflow returned no text.</p>)}
     {markdown === undefined && section.preview !== undefined && <div className="space-y-2">
       <p className="text-xs text-muted-foreground">Excerpt</p>
-      {raw ? <pre className="whitespace-pre-wrap wrap-anywhere text-sm">{section.preview}</pre> : <Markdown text={section.preview} />}
+      {raw || presentation?.mode === "plain" || presentation?.mode === "structured"
+        ? <pre className="whitespace-pre-wrap wrap-anywhere text-sm">{section.preview}</pre> : <Markdown text={section.preview} />}
       <button type="button" className={buttonStyles.secondary} disabled={Boolean(pending)}
         onClick={() => void invoke(section.id, false)}>{pending ? "Loading…" : "View full output"}</button>
     </div>}
+    {references && <QuotePassage label="response passage" getText={() => loadResponseSection(runId, section)}
+      onQuote={quote => referenceQuote(references, section.id, section.contentSource === "display" ? "display" : "assistant",
+        section.label ?? "Assistant response", quote)} />}
+    {section.writingBlockId && <WritingBlockView id={section.writingBlockId} raw={raw} render={text => <Markdown text={text} />}
+      onQuote={references ? (revision, quote) => references.add({
+        reference: { kind: "writing", id: section.writingBlockId!, revision: revision.revision, quote }, label: revision.title,
+      }) : undefined} />}
     {section.actions?.length ? <div className="mt-3 flex flex-wrap items-center gap-2">
       {markdown === undefined && <button type="button" className={buttonStyles.secondary} disabled={Boolean(pending)}
         onClick={() => void invoke(section.actions![0].id, false)}>{pending === "preview" ? "Loading output…" : "View output"}</button>}
@@ -147,8 +164,8 @@ function ResponseSectionView({ runId, section, raw, preview }: {
   </div>;
 }
 
-export function WorkflowResponse({ runId, sections, copyLabel = "complete response" }: {
-  runId: string; sections: ResponseSection[]; copyLabel?: string;
+export function WorkflowResponse({ runId, sections, copyLabel = "complete response", references }: {
+  runId: string; sections: ResponseSection[]; copyLabel?: string; references?: ReferenceContext;
 }) {
   const [raw, setRaw] = useState(false);
   const [previews, setPreviews] = useState(() => new Map<string, string>());
@@ -173,6 +190,6 @@ export function WorkflowResponse({ runId, sections, copyLabel = "complete respon
         {raw ? "Show rendered" : "Show raw Markdown"}
       </button>
     </div>
-    {visible.map(section => <ResponseSectionView key={section.id} runId={runId} section={section} raw={raw} preview={preview} />)}
+    {visible.map(section => <ResponseSectionView key={section.id} runId={runId} section={section} raw={raw} preview={preview} references={references} />)}
   </div>;
 }

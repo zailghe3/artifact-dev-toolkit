@@ -133,8 +133,9 @@ async function requestRuntimeControl<T>(config: ADTRuntimeConfiguration, input: 
       input.operation === "runs.launch" && input.interactionVersion)) {
     return fail("validation", "request_rejected", "workflow_interaction_runtime_unavailable");
   }
-  if (code === "invalid_request" && (input.operation.startsWith("conversations.") || input.operation === "runs.action" ||
-      input.operation === "knowledge.from-action" || input.operation === "runs.launch" && input.conversation)) {
+  if (code === "invalid_request" && (input.operation.startsWith("conversations.") || input.operation.startsWith("writing.") ||
+      input.operation === "notifications" || input.operation === "runs.stream" || input.operation === "runs.action" ||
+      input.operation === "knowledge.from-action" || input.operation === "runs.launch" && (input.conversation || input.initiatorId))) {
     return fail("validation", "request_rejected", "conversation_runtime_unavailable");
   }
   if (evidence) {

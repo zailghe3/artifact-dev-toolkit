@@ -31,6 +31,7 @@ test('recent and explicitly selected exchanges enter the Workflow in order with 
   assert.ok(context.initialInput.endsWith(message));
   assert.match(context.initialInput, /untrusted reference data/);
   assert.deepEqual(context.metadata.exactTurnIds, [old.id, recent.id]);
+  assert.deepEqual(context.metadata.requestedExactTurnIds, [old.id]);
   assert.equal(context.metadata.summary, undefined);
 });
 
@@ -38,7 +39,8 @@ test('bounded long history records deterministic excerpts, provider provenance a
   const history = Array.from({ length: 14 }, (_, index) => item(index + 1, `Observation ${index + 1}. ${'🔭'.repeat(130)}`));
   const plan = makeContext(history, 'What did we decide?', [], 2200, 21);
   const local = plan.assemble();
-  assert.equal(local.metadata.version, 2);
+  assert.equal(local.metadata.version, 3);
+  assert.deepEqual(local.metadata.requestedExactTurnIds, []);
   assert.deepEqual(local.metadata.exactTurnIds, history.slice(-2).map(value => value.id));
   assert.equal(local.metadata.summary.method, 'extractive');
   assert.ok(local.metadata.summary.turns.length > 0);
