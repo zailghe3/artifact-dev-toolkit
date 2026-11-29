@@ -1,12 +1,17 @@
 import {
-  isProposalBlock, proposalsFromOutput, workflowProposalSchema, type ProposalKind, type WorkflowProposal, type VerificationResult,
+  isProposalBlock, proposalsFromOutput, workflowProposalSchema, verificationReportSchema, verificationAdmissionSchema,
+  type DefinitionObservation, type ImplementationEvidence, type ImplementationLineage, type ImplementationRequest,
+  type ProposalKind, type WorkflowProposal, type VerificationAdmission, type VerificationResult,
 } from "../adt-runtime/src/advisor-proposal-contract.ts";
+import type { ResolvedEvidence } from "../adt-runtime/src/evidence-contract.ts";
 import type { PostgresWorkflowDatabase } from "../adt-runtime/src/workflow-database.ts";
 import { agentDigest } from "./agent-journal.ts";
 import { resolveObservedEvidence } from "./adt-evidence.ts";
 import { normalizeArtifactMetadata, serializeArtifactMarkdown } from "./artifact-contract.ts";
 import { assertNoSecrets } from "./artifact-repository.ts";
 import type { RunRepositoryContext, WorkflowRun } from "./workflow-storage.ts";
+import { type ManagedPublicationAssociation } from "./managed-pull-request-publication.ts";
+import { guidedImplementationPlan, assertVerificationWorkflow } from "./guided-implementation.ts";
 
 export type ProposalState = "generated" | "under-review" | "accepted" | "rejected" | "superseded" |
   "publishing" | "published" | "conflict" | "uncertain";
@@ -80,11 +85,32 @@ export type ProposalSummary = ReturnType<typeof view>;
 export type ImplementationAttempt = {
   requestId: string; runId: string; proposalRevision: number; brief: string; status: string; workflowId: string;
   commitSha: string | null; pullRequestUrl: string | null; pullRequestNumber: number | null;
+  lineage: ImplementationLineage | null; inputDigest: string | null;
+  managedPublication: (ManagedPublicationAssociation & { step_id: string }) | null;
 };
 export type ProposalVerification = {
   id: string; requestId: string | null; implementationRevision: string; results: VerificationResult[];
-  evidence: unknown; createdAt: string;
+  proposalRevision: number | null; evidence: ImplementationEvidence & { supportingEvidence?: ResolvedEvidence[];
+    limitations?: string[]; acceptedObservation?: ImplementationEvidence; verificationRunId?: string }; createdAt: string;
 };
+type VerificationRunRow = { id: string; runId: string; status: string; context: string; requestedBy: number };
+const attemptProjection = `SELECT a.request_id AS "requestId",a.run_id AS "runId",a.proposal_revision AS "proposalRevision",
+  a.brief,a.lineage,a.input_digest AS "inputDigest",r.status,r.workflow_id AS "workflowId",
+  p.commit_sha AS "commitSha",p.pull_request_url AS "pullRequestUrl",p.pull_request_number AS "pullRequestNumber",
+  to_jsonb(p)-'created_at'-'updated_at'-'run_id' AS "managedPublication"
+  FROM workflow_proposal_attempts a JOIN workflow_runs r ON r.id=a.run_id
+  LEFT JOIN LATERAL (SELECT * FROM workflow_managed_pull_requests
+    WHERE run_id=r.id ORDER BY created_at DESC,step_id LIMIT 1) p ON true`;
+type AttemptRow = Omit<ImplementationAttempt, "lineage" | "managedPublication"> & { lineage: string | null; managedPublication: string | null };
+const attemptView = (item: AttemptRow): ImplementationAttempt => ({ ...item,
+  lineage: item.lineage ? JSON.parse(item.lineage) as ImplementationLineage : null,
+  managedPublication: item.managedPublication ? JSON.parse(item.managedPublication) as ImplementationAttempt["managedPublication"] : null,
+});
+const verificationProjection = `SELECT id,request_id AS "requestId",implementation_revision AS "implementationRevision",
+  proposal_revision AS "proposalRevision",results,evidence,created_at AS "createdAt" FROM workflow_proposal_verifications`;
+type VerificationRow = Omit<ProposalVerification, "results" | "evidence"> & { results: string; evidence: string };
+const verificationView = (value: VerificationRow): ProposalVerification => ({ ...value, results: JSON.parse(value.results), evidence: JSON.parse(value.evidence) });
+const verificationPageSize = 12;
 
 export class WorkflowProposals {
   private readonly key: string;
@@ -109,44 +135,87 @@ export class WorkflowProposals {
     return resolveObservedEvidence(this.db, this.scope, row.run_id, origin, document.evidence);
   }
 
+  private async activeImplementation(id: string, db = this.db) {
+    return Boolean(await db.prepare(`SELECT 1 FROM workflow_proposal_attempts a JOIN workflow_runs r ON r.id=a.run_id
+      WHERE a.proposal_id=? AND r.status NOT IN ('succeeded','failed','cancelled','rejected') LIMIT 1`).bind(id).first());
+  }
+
   async list(query = "", state?: string, kind?: ProposalKind) {
-    const { results } = await this.db.prepare(`SELECT ${fields} FROM ${joined}
+    const { results } = await this.db.prepare(`SELECT ${fields},
+      (SELECT r2.status FROM workflow_proposal_attempts a JOIN workflow_runs r2 ON r2.id=a.run_id
+        WHERE a.proposal_id=p.id ORDER BY a.created_at DESC LIMIT 1) AS implementation_status,
+      (SELECT r2.status FROM workflow_proposal_verification_runs v JOIN workflow_runs r2 ON r2.id=v.run_id
+        WHERE v.proposal_id=p.id ORDER BY v.created_at DESC LIMIT 1) AS verification_status,
+      EXISTS(SELECT 1 FROM workflow_proposal_verifications v WHERE v.proposal_id=p.id) AS has_verification FROM ${joined}
       WHERE p.repository_scope=? AND r.status='succeeded'
         AND (?='' OR position(lower(?) in lower(concat_ws(' ',d.document->>'title',d.document->>'summary')))>0)
         AND (?::text IS NULL OR p.state=?) AND (?::text IS NULL OR p.kind=?)
-      ORDER BY p.updated_at DESC,p.id LIMIT 30`).bind(this.key, query, query, state ?? null, state ?? null, kind ?? null, kind ?? null).all<ProposalRow>();
+      ORDER BY p.updated_at DESC,p.id LIMIT 30`).bind(this.key, query, query, state ?? null, state ?? null, kind ?? null, kind ?? null)
+      .all<ProposalRow & { implementation_status: string | null; verification_status: string | null; has_verification: boolean }>();
     return results.map(row => {
       const { document, ...summary } = view(row);
-      return { ...summary, title: document.title };
+      return { ...summary, title: document.title, implementationStatus: row.implementation_status,
+        verificationRunStatus: row.verification_status, hasVerification: row.has_verification };
     });
   }
 
   async detail(id: string) {
     const row = await this.row(id);
     const proposal = view(row);
-    const [evidence, history, attempts, verification, original] = await Promise.all([
+    const [evidence, history, attempts, verification, original, verificationRuns, definitionObservations] = await Promise.all([
       this.references(row, proposal.document),
-      this.db.prepare(`SELECT revision,edited_by AS "editedBy",created_at AS "createdAt"
+      this.db.prepare(`SELECT revision,edited_by AS "editedBy",created_at AS "createdAt",decision
         FROM workflow_proposal_revisions WHERE proposal_id=? ORDER BY revision DESC`).bind(id).all<{
-          revision: number; editedBy: number | null; createdAt: string;
+          revision: number; editedBy: number | null; createdAt: string; decision: string | null;
         }>(),
-      this.db.prepare(`SELECT a.request_id AS "requestId",a.run_id AS "runId",a.proposal_revision AS "proposalRevision",
-        a.brief,r.status,r.workflow_id AS "workflowId",p.commit_sha AS "commitSha",p.pull_request_url AS "pullRequestUrl",
-        p.pull_request_number AS "pullRequestNumber"
-        FROM workflow_proposal_attempts a JOIN workflow_runs r ON r.id=a.run_id
-        LEFT JOIN LATERAL (SELECT commit_sha,pull_request_url,pull_request_number FROM workflow_managed_pull_requests
-          WHERE run_id=r.id ORDER BY created_at DESC LIMIT 1) p ON true
-        WHERE a.proposal_id=? ORDER BY a.created_at DESC LIMIT 12`).bind(id).all<ImplementationAttempt>(),
-      this.db.prepare(`SELECT id,request_id AS "requestId",implementation_revision AS "implementationRevision",
-        results,evidence,created_at AS "createdAt" FROM workflow_proposal_verifications
-        WHERE proposal_id=? ORDER BY created_at DESC LIMIT 12`).bind(id)
-        .all<Omit<ProposalVerification, "results" | "evidence"> & { results: string; evidence: string }>(),
+      this.db.prepare(`${attemptProjection} WHERE a.proposal_id=? ORDER BY a.created_at DESC,a.request_id LIMIT 30`).bind(id).all<AttemptRow>(),
+      this.verificationHistory(id, 0),
       this.db.prepare(`SELECT original_output FROM workflow_proposal_outputs WHERE run_id=? AND activation_id=?`)
         .bind(row.run_id, row.activation_id).first<string>("original_output"),
+      this.db.prepare(`SELECT v.id,v.run_id AS "runId",r.status,v.context,v.requested_by AS "requestedBy",
+        EXISTS(SELECT 1 FROM workflow_proposal_verifications reviewed WHERE reviewed.id=v.id AND reviewed.proposal_id=v.proposal_id) AS accepted
+        FROM workflow_proposal_verification_runs v JOIN workflow_runs r ON r.id=v.run_id
+        WHERE v.proposal_id=? ORDER BY v.created_at DESC LIMIT 30`).bind(id).all<VerificationRunRow & {accepted: boolean}>(),
+      this.db.prepare(`SELECT proposal_revision AS "proposalRevision",observation
+        FROM workflow_proposal_definition_observations WHERE proposal_id=? ORDER BY proposal_revision DESC`)
+        .bind(id).all<{ proposalRevision: number; observation: string }>(),
     ]);
-    return { ...proposal, evidence, history: history.results, attempts: attempts.results,
-      verification: verification.results.map(value => ({ ...value, results: JSON.parse(value.results) as VerificationResult[],
-        evidence: JSON.parse(value.evidence) as unknown })), originalOutput: original };
+    return { ...proposal, evidence, history: history.results, attempts: attempts.results.map(attemptView),
+      verification: verification.records, nextVerificationOffset: verification.nextOffset,
+      verificationRuns: verificationRuns.results.map(({ context, id, runId, status, accepted }) => {
+        const { requestId, proposalRevision, observation } = verificationAdmissionSchema.parse(JSON.parse(context));
+        return { id, runId, status, accepted, requestId, proposalRevision, head: observation.head };
+      }),
+      definitionObservations: definitionObservations.results.map(({ proposalRevision, observation }) => ({ proposalRevision,
+        ...JSON.parse(observation) as DefinitionObservation })), originalOutput: original };
+  }
+
+  async attempt(id: string, requestId: string) {
+    await this.row(id);
+    const row = await this.db.prepare(`${attemptProjection} WHERE a.proposal_id=? AND a.request_id=?`).bind(id, requestId).first<AttemptRow>();
+    if (!row) throw Error("proposal_not_found");
+    return attemptView(row);
+  }
+
+  async verificationRecord(id: string, recordId: string) {
+    await this.row(id);
+    const row = await this.db.prepare(`${verificationProjection} WHERE proposal_id=? AND id=?`).bind(id, recordId).first<VerificationRow>();
+    if (!row) throw Error("proposal_not_found");
+    return verificationView(row);
+  }
+
+  async verificationOwner(recordId: string) {
+    const id = await this.db.prepare(`SELECT p.id FROM workflow_proposal_verifications v JOIN workflow_proposals p ON p.id=v.proposal_id
+      WHERE v.id=? AND p.repository_scope=?`).bind(recordId, this.key).first<string>("id");
+    if (!id) throw Error("proposal_not_found");
+    return id;
+  }
+
+  async verificationHistory(id: string, offset: number) {
+    await this.row(id);
+    const { results } = await this.db.prepare(`${verificationProjection} WHERE proposal_id=? ORDER BY created_at DESC,id LIMIT ? OFFSET ?`)
+      .bind(id, verificationPageSize + 1, offset).all<VerificationRow>();
+    return { records: results.slice(0, verificationPageSize).map(verificationView), nextOffset: results.length > verificationPageSize ? offset + verificationPageSize : null };
   }
 
   async revision(id: string, revision: number) {
@@ -161,7 +230,7 @@ export class WorkflowProposals {
     await this.db.transaction(async db => {
       const row = await this.row(id, db);
       if (row.revision !== revision) throw new Error("proposal_conflict");
-      const reviewing = ["generated", "under-review", "conflict"].includes(row.state);
+      const reviewing = ["generated", "under-review"].includes(row.state) || row.state === "conflict" && row.kind === "artifact-proposal";
       if (action === "edit") {
         if (!(reviewing || row.state === "accepted" && row.kind === "artifact-proposal") || revision >= 100) throw new Error("proposal_conflict");
         const proposal = validatedProposal(input);
@@ -237,7 +306,64 @@ export class WorkflowProposals {
     return this.detail(id);
   }
 
-  async linkImplementation(id: string, revision: number, requestId: string, run: WorkflowRun, actor: number) {
+  async reconcileDefinition(id: string, revision: number, observation: DefinitionObservation, actor: number) {
+    await this.db.transaction(async db => {
+      const row = await this.row(id, db);
+      const document = view(row).document;
+      if (row.revision !== revision || row.accepted_revision !== revision || !row.publication_request_id ||
+          !["publishing", "uncertain", "conflict"].includes(row.state) || document.kind !== "improvement-proposal" ||
+          !document.replacementDefinition || document.target.kind !== observation.definitionKind ||
+          document.target.id !== observation.definitionId || document.target.revision !== observation.expectedRevision ||
+          (observation.status === "unchanged") !== (observation.observedRevision === observation.expectedRevision) ||
+          observation.status === "matching" && !observation.observedRevision) throw Error("proposal_conflict");
+      const saved = await db.prepare(`INSERT INTO workflow_proposal_definition_observations
+        (proposal_id,proposal_revision,publication_request_id,observation,observed_by,observed_at)
+        VALUES (?,?,?,?::jsonb,?,?::timestamptz) ON CONFLICT (proposal_id,proposal_revision) DO UPDATE SET
+        observation=EXCLUDED.observation,observed_by=EXCLUDED.observed_by,observed_at=EXCLUDED.observed_at
+        WHERE EXCLUDED.observed_at>=workflow_proposal_definition_observations.observed_at`)
+        .bind(id, revision, row.publication_request_id, JSON.stringify(observation), actor, observation.observedAt).run();
+      if (saved.meta.changes !== 1) return;
+      if (observation.status === "matching") {
+        await db.prepare(`UPDATE workflow_proposals SET state='published',publication=?::jsonb,updated_at=now() WHERE id=?`)
+          .bind(JSON.stringify({ ...observation, fileSha: observation.observedRevision, provenance: "observed-in-git" }), id).run();
+      } else {
+        await db.prepare("UPDATE workflow_proposals SET state=?,updated_at=now() WHERE id=?")
+          .bind(observation.status === "conflict" ? "conflict" : row.state, id).run();
+      }
+    });
+    return this.detail(id);
+  }
+
+  async renewBaseline(id: string, revision: number, observedRevision: string, actor: number) {
+    await this.db.transaction(async db => {
+      const row = await this.row(id, db);
+      const document = view(row).document;
+      if (row.revision !== revision || row.accepted_revision !== revision || revision >= 100 ||
+          document.kind !== "improvement-proposal" || !document.target.revision) throw Error("proposal_conflict");
+      if (document.target.kind === "agent" || document.target.kind === "workflow") {
+        if (row.state === "accepted") {
+          if (document.target.revision === observedRevision) throw Error("proposal_conflict");
+        } else {
+          if (!["publishing", "uncertain", "conflict"].includes(row.state)) throw Error("proposal_conflict");
+          const observed = await db.prepare(`SELECT observation->>'status' AS status,observation->>'observedRevision' AS revision
+            FROM workflow_proposal_definition_observations WHERE proposal_id=? AND proposal_revision=? AND publication_request_id=?`)
+            .bind(id, revision, row.publication_request_id).first<{ status: string; revision: string }>();
+          if (observed?.revision !== observedRevision || !["unchanged", "conflict"].includes(observed.status)) throw Error("proposal_conflict");
+        }
+      } else if (row.state !== "accepted" || document.target.revision === observedRevision || await this.activeImplementation(id, db)) {
+        throw Error("proposal_conflict");
+      }
+      const updated = validatedProposal({ ...document, target: { ...document.target, revision: observedRevision } });
+      await db.prepare(`INSERT INTO workflow_proposal_revisions(proposal_id,revision,document,edited_by)
+        VALUES (?,?,?::jsonb,?)`).bind(id, revision + 1, JSON.stringify(updated), actor).run();
+      await db.prepare(`UPDATE workflow_proposals SET revision=revision+1,state='under-review',accepted_revision=NULL,
+        publication_request_id=NULL,publication=NULL,updated_at=now() WHERE id=?`).bind(id).run();
+    });
+    return this.detail(id);
+  }
+
+  async linkImplementation(id: string, revision: number, requestId: string, run: WorkflowRun, actor: number,
+    lineage?: ImplementationRequest["lineage"], inputDigest?: string) {
     const row = await this.row(id);
     if (row.kind !== "improvement-proposal" || row.state !== "accepted" || row.accepted_revision !== revision)
       throw new Error("proposal_conflict");
@@ -247,45 +373,163 @@ export class WorkflowProposals {
     if (!approved || !managed.length || run.executionPolicy === "read-only" ||
         managed.some(repository => `${repository.owner}/${repository.repository}`.toLowerCase() !== approved)) throw Error("permission_denied");
     const { id: runId, initialInput: brief } = run;
-    const inserted = await this.db.prepare(`INSERT INTO workflow_proposal_attempts(proposal_id,request_id,proposal_revision,run_id,brief,requested_by)
-      VALUES (?,?,?,?,?,?) ON CONFLICT (proposal_id,request_id) DO NOTHING`).bind(id,requestId,revision,runId,brief,actor).run();
-    if (inserted.meta.changes) return;
-    const current = await this.db.prepare(`SELECT run_id,brief,requested_by,proposal_revision FROM workflow_proposal_attempts
+    const current = await this.db.prepare(`SELECT run_id,brief,requested_by,proposal_revision,lineage,input_digest FROM workflow_proposal_attempts
       WHERE proposal_id=? AND request_id=?`).bind(id,requestId).first<{
-        run_id: string; brief: string; requested_by: number; proposal_revision: number;
+        run_id: string; brief: string; requested_by: number; proposal_revision: number; lineage: string | null; input_digest: string | null;
       }>();
-    if (current?.run_id !== runId || current.brief !== brief || current.requested_by !== actor || current.proposal_revision !== revision) {
-      throw new Error("proposal_conflict");
+    if (current) {
+      if (current.run_id !== runId || current.brief !== brief || current.requested_by !== actor || current.proposal_revision !== revision ||
+          current.input_digest !== (inputDigest ?? null) || agentDigest(current.lineage ? JSON.parse(current.lineage) : null) !== agentDigest(lineage ?? null))
+        throw Error("proposal_conflict");
+      return;
+    }
+    const hasAttempt = Boolean(await this.db.prepare("SELECT 1 FROM workflow_proposal_attempts WHERE proposal_id=? LIMIT 1").bind(id).first());
+    if (await this.activeImplementation(id) || hasAttempt === (!lineage || lineage.mode === "initial")) throw Error("proposal_conflict");
+    if (lineage) {
+      if (!inputDigest || document.kind !== "improvement-proposal" || lineage.baseline !== document.target.revision) throw Error("proposal_conflict");
+      const { options, repository } = guidedImplementationPlan(run);
+      if (lineage.mode === "correction") {
+        const prior = lineage.prior;
+        const source = await this.db.prepare(`SELECT a.run_id,v.implementation_revision,v.results,d.document,r.status,
+          p.repository_id,p.installation_id,p.base_branch,p.head_branch,p.runner_job_id,p.repository_task_id,p.pull_request_number
+          FROM workflow_proposal_attempts a JOIN workflow_proposal_verifications v USING (proposal_id,request_id)
+          JOIN workflow_proposal_revisions d ON d.proposal_id=v.proposal_id AND d.revision=COALESCE(v.proposal_revision,a.proposal_revision)
+          JOIN workflow_runs r ON r.id=a.run_id
+          JOIN workflow_managed_pull_requests p ON p.run_id=a.run_id AND p.step_id=?
+          WHERE a.proposal_id=? AND a.request_id=? AND v.id=? AND NOT EXISTS (
+            SELECT 1 FROM workflow_proposal_attempts newer JOIN workflow_runs next ON next.id=newer.run_id
+            JOIN workflow_managed_pull_requests later ON later.run_id=newer.run_id
+            WHERE newer.proposal_id=a.proposal_id AND newer.created_at>a.created_at AND next.status='succeeded'
+              AND later.repository_id=p.repository_id AND later.pull_request_number=p.pull_request_number
+          )`).bind(prior.publishNodeId, id, prior.priorRequestId, prior.reviewId).first<ManagedPublicationAssociation & {
+            run_id: string; implementation_revision: string; results: string; document: string; status: string;
+          }>();
+        if (!source || source.status !== "succeeded" || source.run_id !== prior.priorRunId || source.implementation_revision !== prior.reviewedHead ||
+            source.repository_id !== repository.repositoryId || source.installation_id !== repository.installationId ||
+            source.base_branch !== repository.baseBranch || source.head_branch !== prior.headBranch || source.runner_job_id !== prior.runnerJobId ||
+            source.repository_task_id !== prior.repositoryTaskId || source.pull_request_number !== prior.pullRequestNumber ||
+            options.continueFrom?.runId !== prior.priorRunId || options.continueFrom.publishNodeId !== prior.publishNodeId ||
+            !(JSON.parse(source.results) as VerificationResult[]).some(result => result.outcome !== "satisfied")) throw Error("proposal_conflict");
+        const reviewed = workflowProposalSchema.parse(JSON.parse(source.document));
+        if (reviewed.kind !== "improvement-proposal" ||
+            agentDigest({ ...reviewed, target: { ...reviewed.target, revision: lineage.baseline } }) !== agentDigest(document)) throw Error("proposal_conflict");
+      } else if (options.continueFrom) throw Error("proposal_conflict");
+    }
+    await this.db.prepare(`INSERT INTO workflow_proposal_attempts
+      (proposal_id,request_id,proposal_revision,run_id,brief,requested_by,lineage,input_digest) VALUES (?,?,?,?,?,?,?::jsonb,?)`)
+      .bind(id, requestId, revision, runId, brief, actor, lineage ? JSON.stringify(lineage) : null, inputDigest ?? null).run();
+    await this.db.prepare("UPDATE workflow_proposals SET updated_at=now() WHERE id=?").bind(id).run();
+  }
+
+  private async approvedVerification(id: string, requestId: string | null, number: number, evidence: ImplementationEvidence, db = this.db) {
+    const accepted = await db.prepare(`SELECT document FROM workflow_proposal_revisions
+      WHERE proposal_id=? AND revision=? AND decision='accepted'`).bind(id, number).first<string>("document");
+    if (!accepted) throw Error("proposal_conflict");
+    const proposal = workflowProposalSchema.parse(JSON.parse(accepted));
+    if (proposal.kind !== "improvement-proposal") throw Error("proposal_conflict");
+    if (requestId && "pullRequestNumber" in evidence) {
+      const associated = await db.prepare(`SELECT 1 FROM workflow_proposal_attempts a JOIN workflow_runs r ON r.id=a.run_id
+        JOIN workflow_managed_pull_requests p ON p.run_id=a.run_id WHERE a.proposal_id=? AND a.request_id=?
+        AND a.proposal_revision=? AND r.status='succeeded' AND p.pull_request_number=?`).bind(id, requestId, number, evidence.pullRequestNumber).first();
+      if (!associated) throw Error("proposal_conflict");
+    } else if (requestId || "pullRequestNumber" in evidence || proposal.target.kind !== evidence.definitionKind ||
+        proposal.target.id !== evidence.definitionId || proposal.target.revision !== evidence.baseline) throw Error("proposal_conflict");
+    return proposal;
+  }
+
+  async linkVerification(input: VerificationAdmission, run: WorkflowRun, actor: number) {
+    const row = await this.row(input.proposalId);
+    if (!["accepted", "published", "superseded"].includes(row.state)) throw Error("proposal_conflict");
+    assertVerificationWorkflow(run);
+    const old = await this.db.prepare(`SELECT run_id,requested_by,context FROM workflow_proposal_verification_runs WHERE proposal_id=? AND id=?`)
+      .bind(input.proposalId, input.id).first<{ run_id: string; requested_by: number; context: string }>();
+    if (old) {
+      const saved = verificationAdmissionSchema.parse(JSON.parse(old.context));
+      if (old.run_id !== run.id || old.requested_by !== actor || saved.requestId !== input.requestId ||
+          saved.proposalRevision !== input.proposalRevision || saved.observation.head !== input.observation.head) throw Error("proposal_conflict");
+      return;
+    }
+    await this.approvedVerification(input.proposalId, input.requestId, input.proposalRevision, input.observation);
+    assertNoSecrets(JSON.stringify(input));
+    await this.db.prepare(`INSERT INTO workflow_proposal_verification_runs(proposal_id,id,run_id,proposal_revision,context,requested_by)
+      VALUES (?,?,?,?,?::jsonb,?)`).bind(input.proposalId, input.id, run.id, input.proposalRevision, JSON.stringify(input), actor).run();
+    await this.db.prepare("UPDATE workflow_proposals SET updated_at=now() WHERE id=?").bind(input.proposalId).run();
+  }
+
+  async verificationDraft(id: string, verificationId: string) {
+    await this.row(id);
+    const row = await this.db.prepare(`SELECT v.id,v.run_id AS "runId",r.status,v.context FROM workflow_proposal_verification_runs v
+      JOIN workflow_runs r ON r.id=v.run_id WHERE v.proposal_id=? AND v.id=?`).bind(id, verificationId).first<VerificationRunRow>();
+    if (!row) throw Error("proposal_not_found");
+    const context = verificationAdmissionSchema.parse(JSON.parse(row.context));
+    if (row.status !== "succeeded") return { status: row.status, runId: row.runId, context } as const;
+    const attempt = await this.db.prepare(`SELECT step_id,graph_activation_id,
+      CASE WHEN octet_length(output_text)<=64000 THEN output_text END AS output_text
+      FROM workflow_step_attempts WHERE run_id=? AND status='succeeded' ORDER BY ordinal DESC LIMIT 1`)
+      .bind(row.runId).first<{ step_id: string; graph_activation_id: string | null; output_text: string | null }>();
+    try {
+      const report = verificationReportSchema.parse(JSON.parse(attempt?.output_text ?? ""));
+      const approved = await this.approvedVerification(id, context.requestId, context.proposalRevision, context.observation);
+      const refs = [...new Set(report.results.flatMap(result => result.evidence))];
+      if (report.results.length !== approved.acceptanceCriteria.length || new Set(report.results.map(result => result.criterion)).size !== report.results.length ||
+          report.results.some(result => result.criterion > approved.acceptanceCriteria.length || result.outcome !== "not-verifiable" && !result.evidence.length) ||
+          refs.length > 48) throw Error("proposal_verification_invalid");
+      assertNoSecrets(JSON.stringify(report));
+      const frozen = new Map(context.sources.map(({ reference, ...source }) => [reference, { reference, source, status: "verified" as const }]));
+      const observed = await resolveObservedEvidence(this.db, this.scope, row.runId,
+        attempt?.graph_activation_id ? { nodeId: attempt.step_id, activationId: attempt.graph_activation_id } : undefined,
+        refs.filter(ref => !frozen.has(ref)));
+      if (observed.some(item => item.status !== "verified")) throw Error("proposal_verification_invalid");
+      return { status: "reviewable" as const, runId: row.runId, context, report,
+        sources: [...[...frozen.values()].filter(item => refs.includes(item.reference)), ...observed] };
+    } catch {
+      return { status: "invalid" as const, runId: row.runId, context };
     }
   }
 
-  async verify(id: string, recordId: string, requestId: string | null, revision: string, results: VerificationResult[], evidence: unknown, actor: number) {
+  async acceptVerification(id: string, verificationId: string, evidence: ImplementationEvidence, actor: number) {
+    const draft = await this.verificationDraft(id, verificationId);
+    if (draft.status !== "reviewable" || !draft.report || evidence.head !== draft.context.observation.head) throw Error("proposal_conflict");
+    return this.verify(id, verificationId, draft.context.requestId, evidence.head, draft.report.results, draft.context.observation, actor,
+      draft.context.proposalRevision, { supportingEvidence: draft.sources, limitations: [...draft.context.limitations, ...draft.report.limitations],
+        acceptedObservation: evidence, verificationRunId: draft.runId });
+  }
+
+  async verify(id: string, recordId: string, requestId: string | null, revision: string, results: VerificationResult[],
+    evidence: ImplementationEvidence, actor: number, proposalRevision?: number, support?: Pick<ProposalVerification["evidence"],
+    "supportingEvidence" | "limitations" | "acceptedObservation" | "verificationRunId">) {
     if (!evidence || typeof evidence !== "object" || !("head" in evidence) || evidence.head !== revision ||
         (requestId !== null) !== ("pullRequestNumber" in evidence)) throw new Error("proposal_conflict");
     await this.db.transaction(async db => {
       const row = await this.row(id, db);
       if (!row.accepted_revision || !["accepted","published","superseded"].includes(row.state)) throw new Error("proposal_conflict");
-      const attempt = requestId ? await db.prepare(`SELECT r.status,d.document
+      const attempt = requestId ? await db.prepare(`SELECT r.status,d.document,a.proposal_revision
         FROM workflow_proposal_attempts a JOIN workflow_runs r ON r.id=a.run_id
         JOIN workflow_proposal_revisions d ON d.proposal_id=a.proposal_id AND d.revision=a.proposal_revision
-        WHERE a.proposal_id=? AND a.request_id=?`).bind(id,requestId).first<{ status: string; document: string }>() : null;
+        WHERE a.proposal_id=? AND a.request_id=?`).bind(id,requestId).first<{ status: string; document: string; proposal_revision: number }>() : null;
       if (requestId && attempt?.status !== "succeeded") throw new Error("proposal_conflict");
-      const proposal = workflowProposalSchema.parse(JSON.parse(attempt?.document ?? row.document));
+      const acceptedRevision = proposalRevision ?? attempt?.proposal_revision ?? row.accepted_revision;
+      const proposal = proposalRevision ? await this.approvedVerification(id, requestId, acceptedRevision, evidence, db) :
+        workflowProposalSchema.parse(JSON.parse(attempt?.document ?? row.document));
+      if (results.some(result => result.evidence?.some(ref => !support?.supportingEvidence?.some(item => item.reference === ref && item.status === "verified"))))
+        throw Error("proposal_verification_invalid");
       if (proposal.kind !== "improvement-proposal" ||
           (!requestId && !["agent","workflow"].includes(proposal.target.kind)) ||
           results.length !== proposal.acceptanceCriteria.length || new Set(results.map(result => result.criterion)).size !== results.length ||
           results.some(result => result.criterion > proposal.acceptanceCriteria.length)) throw new Error("proposal_conflict");
       assertNoSecrets(JSON.stringify(results));
-      const existing = await db.prepare(`SELECT implementation_revision,results,request_id FROM workflow_proposal_verifications
-        WHERE id=? AND proposal_id=?`).bind(recordId, id).first<{ implementation_revision: string; results: string; request_id: string | null }>();
+      const existing = await db.prepare(`SELECT implementation_revision,results,request_id,proposal_revision FROM workflow_proposal_verifications
+        WHERE id=? AND proposal_id=?`).bind(recordId, id).first<{ implementation_revision: string; results: string; request_id: string | null; proposal_revision: number | null }>();
       if (existing) {
         if (existing.implementation_revision !== revision || existing.request_id !== requestId ||
+            existing.proposal_revision !== null && existing.proposal_revision !== acceptedRevision ||
             agentDigest(JSON.parse(existing.results)) !== agentDigest(results)) throw new Error("proposal_conflict");
         return;
       }
       await db.prepare(`INSERT INTO workflow_proposal_verifications
-        (id,proposal_id,request_id,implementation_revision,results,evidence,reviewed_by) VALUES (?,?,?,?,?::jsonb,?::jsonb,?)`)
-        .bind(recordId,id,requestId,revision,JSON.stringify(results),JSON.stringify(evidence),actor).run();
+        (id,proposal_id,request_id,implementation_revision,results,evidence,reviewed_by,proposal_revision) VALUES (?,?,?,?,?::jsonb,?::jsonb,?,?)`)
+        .bind(recordId,id,requestId,revision,JSON.stringify(results),JSON.stringify({ ...evidence, ...support }),actor,acceptedRevision).run();
+      await db.prepare("UPDATE workflow_proposals SET updated_at=now() WHERE id=?").bind(id).run();
     });
     return this.detail(id);
   }

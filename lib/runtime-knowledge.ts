@@ -7,6 +7,7 @@ import { GitHubWorkflowConnectionDefinitionRepository } from "./workflow-connect
 import { providerConnectionDescriptor, resolveApiKeySnapshotCredential } from "./git-workflow-provider-connection-store.ts";
 import { KnowledgeSearchIndex } from "./knowledge-search-index.ts";
 import { embeddingSettings, knowledgeEmbedder } from "./knowledge-embeddings.ts";
+import { assertNoSecrets } from "./artifact-repository.ts";
 
 export function createRuntimeKnowledgeIndex(
   db: PostgresWorkflowDatabase, context: RunRepositoryContext, credential: RepositoryCredential,
@@ -28,5 +29,11 @@ export function createRuntimeKnowledgeIndex(
     if (!descriptor.capabilities.embeddings) throw new Error("embedding_connection_unsupported");
     const resolved = await resolveApiKeySnapshotCredential(settings.connectionId, descriptor, vault);
     return knowledgeEmbedder(settings, resolved, env, fetcher);
+  }, () => {
+    const settings = embeddingSettings(env);
+    if (!settings) return null;
+    const { connectionId, model, dimensions, batchSize, protocol } = settings;
+    assertNoSecrets(`${connectionId}\n${model}`);
+    return { connectionId, model, dimensions, batchSize, protocol };
   });
 }

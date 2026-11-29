@@ -1,6 +1,6 @@
 import {z} from "zod";
 import {readBoundedJson} from "./bounded-json.ts";
-import {KNOWLEDGE_ROOT,MAX_KNOWLEDGE_BYTES,knowledgePath,isKnowledgePath,parseKnowledge,serializeKnowledge,searchKnowledge,type KnowledgeEntry,type KnowledgeQuery,type KnowledgeDocument} from "./advisor-knowledge.ts";
+import {KNOWLEDGE_ROOT,MAX_KNOWLEDGE_BYTES,knowledgePath,isKnowledgePath,parseKnowledge,serializeKnowledge,searchKnowledge,projectKnowledge,knowledgeApplicability,type KnowledgeEntry,type KnowledgeQuery,type KnowledgeDocument} from "./advisor-knowledge.ts";
 import {writeGitHubContents,GitContentWriteError} from "./github-content-write.ts";
 import {assertNoSecrets,ArtifactSecretRejectedError} from "./artifact-repository.ts";
 import type {RunRepositoryContext} from "./workflow-storage.ts";
@@ -17,13 +17,17 @@ export class GitHubKnowledgeRepository implements KnowledgeReader{
  private url(path:string){return `https://api.github.com/repos/${encodeURIComponent(this.context.owner)}/${encodeURIComponent(this.context.repository)}${path}`}
  private async get(path:string):Promise<unknown>{
   const credential=await this.credential("read");if(!["read","write"].includes(credential.permissions.contents??""))throw Error("permission_denied");
-  let response:Response;try{response=await this.fetchImpl(this.url(path),{headers:{accept:"application/vnd.github+json",authorization:`Bearer ${credential.token}`,"user-agent":"artifact-dev-toolkit"},redirect:"error",cache:"no-store"})}catch{throw Error("knowledge_unavailable")}
+  let response:Response;try{response=await this.fetchImpl(this.url(path),{headers:{accept:"application/vnd.github+json",authorization:`Bearer ${credential.token}`,"user-agent":"artifact-dev-toolkit"},redirect:"error",cache:"no-store",signal:AbortSignal.timeout(5_000)})}catch{throw Error("knowledge_unavailable")}
   if(!response.ok)throw Error("knowledge_unavailable");
   try{return await readBoundedJson(response,2_000_000)}catch{throw Error("knowledge_unavailable")}
  }
  private async tree(revision:string){const value=treeSchema.parse(await this.get(`/git/trees/${sha.parse(revision)}`));if(value.truncated)throw Error("knowledge_library_limit");if(new Set(value.tree.map(e=>e.path)).size!==value.tree.length)throw Error("knowledge_invalid");return value.tree}
+ async revision(){
+  const ref=z.object({object:z.object({sha})}).parse(await this.get(`/git/ref/heads/${encodeURIComponent(this.context.branch)}`));
+  return ref.object.sha;
+ }
  private async namespace(){
-  const ref=z.object({object:z.object({sha})}).parse(await this.get(`/git/ref/heads/${encodeURIComponent(this.context.branch)}`)),revision=ref.object.sha;
+  const revision=await this.revision();
   let entries=await this.tree(revision);
   for(const name of KNOWLEDGE_ROOT.split("/")){
    const entry=entries.find(e=>e.path===name);if(!entry)return {revision,entries:[]};
@@ -58,9 +62,18 @@ export class GitHubKnowledgeRepository implements KnowledgeReader{
   return {documents,revision,invalidCount};
  }
  async search(query:KnowledgeQuery){
-  if(query.id){const entry=await this.read(query.id);return entry?{available:true,...entry,untrusted:true}:{available:false,reason:"not_found"}}
-  const {documents,revision,invalidCount}=await this.snapshot();
-  return {...searchKnowledge(documents,query),revision,invalidCount};
+  try {
+   const {documents,revision,invalidCount}=await this.snapshot();
+   if(!query.id)return {...searchKnowledge(documents,query),revision,invalidCount};
+   const entry=projectKnowledge(documents).find(item=>item.metadata.id===query.id);
+   return entry?{available:true,...entry,applicability:knowledgeApplicability(entry.metadata,query),untrusted:true}:{available:false,reason:"not_found"};
+  } catch (error) {
+   if(!query.id)throw error;
+   const entry=await this.read(query.id);
+   return entry?{available:true,...entry,applicability:knowledgeApplicability(entry.metadata,query),untrusted:true,
+    lifecycle:{effectiveStatus:"unchecked",supersededBy:[],warnings:["Relationships could not be checked against the current knowledge library."]}}
+    :{available:false,reason:"not_found"};
+  }
  }
  /** Trusted application operation only; never registered as an Agent tool. */
  async publish(document:KnowledgeDocument,expectedSha:string|null,actor:string){

@@ -41,10 +41,15 @@ export async function executionAnalytics(
     runWhere += " AND r.workflow_revision=?";
     runValues.push(filters.workflowRevision);
   }
-  // The newest journal supplies the effective configuration of this physical attempt.
-  // For providers without a journal, the frozen connection is the available evidence.
-  const provider = "COALESCE(c.provider,r.connection_snapshots_json->a.connection_key->>'adapter')";
-  const model = "COALESCE(c.model,r.connection_snapshots_json->a.connection_key->>'defaultModel')";
+  // Match executionSettings by physical node ID. A Runner uses its Agent's optional model.
+  const connection = "(r.connection_snapshots_json->a.connection_key)";
+  const options = "(r.agent_snapshots_json->a.agent_id->'adapterOptions')";
+  const adapter = `${connection}->>'adapter'`;
+  const provider = `COALESCE(c.provider,${adapter})`;
+  const model = `COALESCE(c.model,CASE WHEN ${adapter}='codex-runner' THEN ${options}->>'model'
+    WHEN ${adapter} IS NOT NULL THEN COALESCE(o.settings->>'model',${connection}->>'defaultModel') END)`;
+  const reasoning = `COALESCE(o.settings->>'reasoningEffort',${options}->>'reasoningEffort')`;
+  const verbosity = `COALESCE(o.settings->>'verbosity',${options}->>'verbosity')`;
   const attemptFields = [
     ["agentId", "a.agent_id"], ["agentRevision", "r.agent_revisions_json->>a.agent_id"],
     ["activationId", "a.graph_activation_id"], ["attempt", "a.attempt"], ["provider", provider], ["model", model],
@@ -65,7 +70,10 @@ export async function executionAnalytics(
       SELECT provider,model,model_turns,tool_executions,tokens_used,usage_reports
       FROM agent_continuations c WHERE c.run_id=a.run_id AND c.node_id=a.step_id
         AND c.iteration=a.iteration AND c.attempt=a.attempt ORDER BY c.generation DESC LIMIT 1
-    ) c ON true`;
+    ) c ON true LEFT JOIN LATERAL (
+      SELECT settings FROM json_array_elements(r.execution_overrides) AS overrides(settings)
+      WHERE settings->>'nodeId'=a.step_id LIMIT 1
+    ) o ON true`;
   let matchRuns = "";
   const matchValues: unknown[] = [];
   if (attemptsRequired || filters.failureCategory) {
@@ -80,7 +88,7 @@ export async function executionAnalytics(
 
   const row = await db.prepare(`WITH candidates AS MATERIALIZED (
     SELECT r.id,r.workflow_id,r.workflow_revision,r.status,r.created_at,r.started_at,r.completed_at,
-      r.failure_code,r.agent_revisions_json,r.connection_snapshots_json
+      r.failure_code,r.agent_revisions_json,r.agent_snapshots_json,r.connection_snapshots_json,r.execution_overrides
     FROM workflow_runs r WHERE ${runWhere}${matchRuns}
     ORDER BY r.created_at DESC,r.id DESC LIMIT ${maximumRuns + 1}
   ), cohort AS MATERIALIZED (
@@ -88,6 +96,8 @@ export async function executionAnalytics(
   ), attempts AS MATERIALIZED (
     SELECT r.id AS run_id,a.step_id,a.iteration,a.attempt,a.agent_id,r.agent_revisions_json->>a.agent_id AS agent_revision,
       a.status,a.failure_category,a.started_at,a.completed_at,${provider} AS provider,${model} AS model,
+      ${reasoning} AS reasoning_effort,${verbosity} AS verbosity,
+      CASE WHEN c.model IS NOT NULL THEN 'provider-journal' WHEN ${model} IS NOT NULL THEN 'frozen-settings' ELSE 'unavailable' END AS model_source,
       c.model_turns,c.tool_executions,c.tokens_used,c.usage_reports
     FROM cohort r JOIN workflow_step_attempts a ON a.run_id=r.id
     ${observedAttempt} WHERE ${match}
@@ -120,9 +130,11 @@ export async function executionAnalytics(
       WHERE failure_category IS NOT NULL GROUP BY failure_category ORDER BY total DESC,failure_category LIMIT 12) s) AS failures,
     (SELECT json_agg(s) FROM (SELECT workflow_id AS "workflowId",workflow_revision AS "workflowRevision",count(*) AS runs
       FROM cohort GROUP BY workflow_id,workflow_revision ORDER BY runs DESC,workflow_id,workflow_revision LIMIT 12) s) AS workflows,
-    (SELECT json_agg(s) FROM (SELECT agent_id AS "agentId",agent_revision AS "agentRevision",provider,model,count(*) AS attempts,
-      sum(tool_executions) AS "recordedToolExecutions" FROM attempts GROUP BY agent_id,agent_revision,provider,model
-      ORDER BY attempts DESC,agent_id,agent_revision,provider,model LIMIT 12) s) AS configurations,
+    (SELECT json_agg(s) FROM (SELECT agent_id AS "agentId",agent_revision AS "agentRevision",provider,model,
+      model_source AS "modelSource",reasoning_effort AS "configuredReasoningEffort",verbosity AS "configuredVerbosity",count(*) AS attempts,
+      sum(tool_executions) AS "recordedToolExecutions" FROM attempts
+      GROUP BY agent_id,agent_revision,provider,model,model_source,reasoning_effort,verbosity
+      ORDER BY attempts DESC,agent_id,agent_revision,provider,model,model_source,reasoning_effort,verbosity LIMIT 12) s) AS configurations,
     (SELECT count(*) FROM attempts WHERE model_turns IS NOT NULL) AS journaled_attempts,
     (SELECT count(*) FROM attempts WHERE usage_reports>0 OR tokens_used>0) AS attempts_with_usage,
     (SELECT sum(tokens_used) FROM attempts WHERE usage_reports>0 OR tokens_used>0) AS recorded_tokens,
@@ -163,7 +175,7 @@ export async function executionAnalytics(
     cost: { available: false, reason: "pricing_not_configured" },
     limitations: [
       "Durations cover Runs with recorded start and completion. Human wait covers recorded Workflow interactions and tool approvals; other pauses may remain.",
-      "Provider and model use the frozen connection when no execution journal exists. Usage may be partial.",
+      "Models come from the provider journal when available, or from frozen Agent and Connection settings with recorded per-node overrides. Reasoning effort and verbosity are configured values. Missing settings are shown as null. Usage may be partial.",
       "The twelve most frequent configuration and failure groups are shown. Cohorts can differ in inputs, configuration and Workflow composition.",
     ],
   };

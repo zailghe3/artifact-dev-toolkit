@@ -1,6 +1,7 @@
 import { freezeKnowledgeContext, workflowKnowledgeContext } from "./workflow-knowledge-context.ts";
 import { usesAdvisorBlocks, ADVISOR_WORKFLOW_VERSION } from "../adt-runtime/src/advisor-proposal-contract.ts";
 import { WorkflowProposals, workflowProposalActions } from "./workflow-proposals.ts";
+import { verificationRunKey, assertVerificationWorkflow } from "./guided-implementation.ts";
 import { admitHistoricalReferences, admitReferences, historicalGitReferences } from "./conversation-reference-admission.ts";
 import { agentDigest } from "./agent-journal.ts";
 import { validateConversationExecution } from "./conversation-execution.ts";
@@ -250,25 +251,33 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         switch (request.action) {
           case "list": return proposals.list(request.query, request.state, request.kind);
           case "get": return proposals.detail(request.id);
+          case "attempt": return proposals.attempt(request.id, request.requestId);
+          case "verification-record": return proposals.verificationRecord(request.id, request.recordId);
+          case "verification-owner": return proposals.verificationOwner(request.recordId);
+          case "verification-history": return proposals.verificationHistory(request.id, request.offset);
           case "revision": return proposals.revision(request.id, request.revision);
           case "claim-artifact":
           case "claim-definition": return proposals.claimArtifact(request.id, request.revision, request.requestId, command.actorId,
             request.action === "claim-artifact" ? "artifact" : "definition");
           case "reconcile-artifact": return proposals.reconcileArtifact(request.id, request.revision, request.artifact);
+          case "reconcile-definition": return proposals.reconcileDefinition(request.id, request.revision, request.observation, command.actorId);
+          case "renew-baseline": return proposals.renewBaseline(request.id, request.revision, request.observedRevision, command.actorId);
+          case "verification-draft": return proposals.verificationDraft(request.id, request.verificationId);
+          case "accept-verification": return proposals.acceptVerification(request.id, request.verificationId, request.evidence, command.actorId);
           case "finish-artifact": return proposals.finishArtifact(request.id, request.requestId, command.actorId, request.state, request.publication);
           case "verify": return proposals.verify(request.id, request.recordId, request.requestId,
-            request.implementationRevision, request.results, request.evidence, command.actorId);
+            request.implementationRevision, request.results, request.evidence, command.actorId, request.proposalRevision);
           default: return proposals.update(request.id, request.revision, request.action, command.actorId,
             request.action === "edit" ? request.document : undefined);
         }
       }
       case "knowledge.search":
       case "knowledge.index": {
-        if (command.scope.repositoryId !== command.repositoryId ||
-            command.operation === "knowledge.index" && !hasToolRole(command.actor, "policy_admin", env))
-          throw Error("permission_denied");
+        if (command.scope.repositoryId !== command.repositoryId) throw Error("permission_denied");
+        const canMaintain = command.operation === "knowledge.index" && hasToolRole(command.actor, "policy_admin", env);
+        if (command.operation === "knowledge.index" && command.action !== "status" && !canMaintain) throw Error("permission_denied");
         const index = knowledgeIndex(db, command.scope, await credential(command.scope));
-        return command.operation === "knowledge.search" ? index.search(command.query) : index.manage(command.action);
+        return command.operation === "knowledge.search" ? index.search(command.query) : { ...await index.manage(command.action), canMaintain };
       }
       case "knowledge": {
         if(command.scope.repositoryId!==command.repositoryId)throw Error("permission_denied");
@@ -360,9 +369,15 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         const submission = command.conversation;
         const writing = command.writing;
         const implementation = command.implementation;
+        const verification = command.verification;
         if (implementation && (submission || writing || !command.initiatorId ||
             run.clientIdempotencyKey !== `improvement:${implementation.proposalId.slice(0,32)}:${implementation.requestId}`) ||
             !implementation && run.clientIdempotencyKey?.startsWith("improvement:")) throw Error("proposal_conflict");
+        if (verification) {
+          if (submission || writing || implementation || !command.initiatorId ||
+              run.clientIdempotencyKey !== verificationRunKey(verification.proposalId, verification.id)) throw Error("proposal_conflict");
+          assertVerificationWorkflow(run);
+        } else if (run.clientIdempotencyKey?.startsWith("improvement-verification:")) throw Error("proposal_conflict");
         if (writing && (submission || !command.initiatorId || run.clientIdempotencyKey !== writingRunKey(writing.id, writing.proposal.requestId)) ||
             !writing && run.clientIdempotencyKey?.startsWith("writing:"))
           throw new Error("invalid_run_snapshot");
@@ -432,7 +447,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
           }
           const saved = await scoped.createRun(run);
           if (!sameRepositoryContext(saved.run.repositoryContext, context) || saved.run.workflowId !== run.workflowId ||
-              saved.run.initialInput !== run.initialInput || Boolean(saved.run.advisorContext) !== Boolean(run.advisorContext) ||
+              !verification && saved.run.initialInput !== run.initialInput || Boolean(saved.run.advisorContext) !== Boolean(run.advisorContext) ||
               saved.run.executionPolicy !== run.executionPolicy || submission && saved.run.id !== run.id) {
             throw new Error("workflow_idempotency_conflict");
           }
@@ -449,8 +464,9 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
           }
           if (implementation) {
             await new WorkflowProposals(database, context).linkImplementation(implementation.proposalId, implementation.revision,
-              implementation.requestId, saved.run, command.initiatorId!);
+              implementation.requestId, saved.run, command.initiatorId!, implementation.lineage, implementation.inputDigest);
           }
+          if (verification) await new WorkflowProposals(database, context).linkVerification(verification, saved.run, command.initiatorId!);
           if (writing && proposal) {
             if (saved.run.id !== run.id) throw new Error("workflow_idempotency_conflict");
             await writingStore!.attach(writing.id, writing.proposal, saved.run.id, proposal.digest);

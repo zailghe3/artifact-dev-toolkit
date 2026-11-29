@@ -7,6 +7,8 @@ const projection = z.object({
     metadata: z.object({ id: z.string().max(80), title: z.string().max(160), status: z.string().max(20) }),
     revision: z.string().regex(/^[a-f0-9]{40,64}$/i), fileSha: z.string().regex(/^[a-f0-9]{40,64}$/i),
     excerpt: z.string().max(480),
+    lifecycle: z.object({ effectiveStatus: z.string() }).optional(),
+    applicability: z.string().optional(),
   })).max(4),
   nextOffset: z.number().int().nonnegative().nullable(),
   retrieval: z.object({ mode: z.enum(["lexical","hybrid"]) }).optional(),
@@ -29,7 +31,8 @@ export async function freezeKnowledgeContext(read: () => Promise<unknown>): Prom
     const included: FrozenKnowledgeContext["included"] = [];
     const parts: string[] = [];
     for (const entry of results) {
-      if (entry.metadata.status === "superseded") continue;
+      const status = entry.lifecycle?.effectiveStatus ?? entry.metadata.status;
+      if ((status !== "active" && status !== "resolved") || entry.applicability === "review_revision") continue;
       const content = `### ${entry.metadata.title} (${entry.metadata.id}, Git revision ${entry.revision})\n${entry.excerpt}`;
       try { assertNoSecrets(content); } catch { continue; }
       if (Buffer.byteLength([...parts, content].join("\n\n")) > 4_096) break;

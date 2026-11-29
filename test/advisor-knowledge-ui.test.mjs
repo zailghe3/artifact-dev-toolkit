@@ -40,7 +40,7 @@ test('knowledge browsing/editing keeps review and each explicit publication sepa
   await act(async()=>button(view,'Review publication').props.onClick());assert.equal(reviewing,1);assert.equal(writes,0);assert.equal(button(view,'Approve and publish to Git').props.disabled,true);
   const checkbox=view.root.findByProps({type:'checkbox'});await act(async()=>checkbox.props.onChange({target:{checked:true}}));assert.equal(button(view,'Approve and publish to Git').props.disabled,false);
   await act(async()=>button(view,'Approve and publish to Git').props.onClick());assert.equal(writes,1);assert.match(text(view),/Knowledge published to Git/);assert.equal(button(view,'Approve and publish to Git'),undefined);
-  await act(async()=>button(view,'Open published knowledge').props.onClick());assert.match(text(view),/Prepare update/);await act(async()=>button(view,'Prepare update').props.onClick());await act(async()=>button(view,'Review publication').props.onClick());fail=true;await act(async()=>view.root.findByProps({type:'checkbox'}).props.onChange({target:{checked:true}}));await act(async()=>button(view,'Approve and publish to Git').props.onClick());assert.match(text(view),/Publication outcome is uncertain/);assert.equal(view.root.findByType('fieldset').props.disabled,true);assert.equal(writes,2);
+  await act(async()=>button(view,'Open published knowledge').props.onClick());assert.match(text(view),/Prepare update/);await act(async()=>button(view,'Prepare update').props.onClick());await act(async()=>button(view,'Review publication').props.onClick());fail=true;await act(async()=>view.root.findByProps({type:'checkbox'}).props.onChange({target:{checked:true}}));await act(async()=>button(view,'Approve and publish to Git').props.onClick());assert.match(text(view),/Publication outcome is uncertain/);assert.equal(view.root.findAllByType('fieldset')[0].props.disabled,true);assert.equal(writes,2);
  }finally{if(view)await act(async()=>view.unmount());globalThis.fetch=old}
 });
 
@@ -51,6 +51,7 @@ test('Advisor Workflow A investigating B preserves A only as provenance; edited 
  async function settle(action){await act(async()=>{action();for(;;){await Promise.all([...pendingRequests]);await new Promise(resolve=>setImmediate(resolve));if(!pendingRequests.size)break}})}
  const dispatch=async(url,init)=>{
   const body=init?.body?JSON.parse(init.body):undefined;
+  if(url==='/api/advisor/knowledge/index')return Response.json({semantic:'pgvector_binaries_missing',documents:0,chunks:0,embedded:0,failed:0,indexing:0});
   if(url==='/api/advisor/knowledge/proposals'&&!body){const values=initialList??await store.list();initialList=undefined;return Response.json({proposals:values})}
   if(url===`/api/workflow-runs/${runId}/actions/${actionId}`){
    const candidate=knowledgeFromWorkflowAction({id:runId,workflowRevision:'advisor-a-revision'},{id:actionId,label:'Advisor finding',source_node_id:'analyse',source_activation_id:'source-activation',content:'Workflow B needs review. Model also mentions workflow-c.'});
@@ -71,7 +72,7 @@ test('Advisor Workflow A investigating B preserves A only as provenance; edited 
   assert.equal(git.writes.length,0);
   initialList=await store.list();
   await act(async()=>{editor=create(React.createElement(AdvisorKnowledge,{initialProposalId:proposal.id}))});
-  assert.equal(editor.root.findAllByType('fieldset').length,1,'Persisted proposal loads for subject review');
+  assert.match(text(editor),/Investigated Workflow IDs/,'Persisted proposal loads for subject review');
   const field=prefix=>editor.root.findAllByType('label').find(label=>label.children.some(child=>typeof child==='string'&&child.startsWith(prefix))).findByType('input');
   await act(async()=>field('Investigated Workflow IDs').props.onChange({target:{value:'workflow-b'}}));
   await act(async()=>field('Investigated Agent IDs').props.onChange({target:{value:'agent-b'}}));
@@ -80,4 +81,34 @@ test('Advisor Workflow A investigating B preserves A only as provenance; edited 
   const actual=(await git.repository.search({workflowId:'workflow-b',agentId:'agent-b'})).results;assert.equal(actual.length,1);assert.deepEqual(actual[0].metadata.workflowIds,['workflow-b']);assert.deepEqual(actual[0].metadata.agentIds,['agent-b']);assert.deepEqual(actual[0].metadata.runIds,[runId]);assert.equal(actual[0].metadata.evidence[0].revision,'advisor-a-revision');
   for(const filter of [{workflowId:'advisor-a'},{workflowId:'workflow-c'},{agentId:'advisor-agent'}])assert.deepEqual((await git.repository.search(filter)).results,[]);
  }finally{if(saveView)await act(async()=>saveView.unmount());if(editor)await act(async()=>editor.unmount());globalThis.fetch=previous}
+});
+
+test('knowledge readiness explains unavailable pgvector and limits maintenance controls to the current operator', async () => {
+ const {KnowledgeIndexStatusPanel}=requireTsx('../components/KnowledgeIndexStatus.tsx');
+ const previous=fetch;let view,semantic='pgvector_binaries_missing',canMaintain=false;
+ const actions=[];
+ globalThis.fetch=async(url,init={})=>{
+  assert.equal(url,'/api/advisor/knowledge/index');
+  if(init.method==='POST')actions.push(JSON.parse(init.body).action);
+  return Response.json({revision:'a'.repeat(40),indexedRevision:'a'.repeat(40),semantic,canMaintain,
+   documents:2,chunks:8,embedded:3,failed:1,indexing:0,configuration:{connectionId:'embedding',model:'fixture',dimensions:3,batchSize:1}});
+ };
+ try {
+  await act(async()=>{view=create(React.createElement(KnowledgeIndexStatusPanel));});
+  assert.match(text(view),/pgvector-enabled PostgreSQL image/);
+  assert.match(text(view),/lexical knowledge search are available/);
+  assert.doesNotMatch(text(view),/CREATE EXTENSION/);
+  assert.ok(!button(view,'Refresh index'));
+  semantic='pgvector_disabled';canMaintain=true;
+  await act(async()=>button(view,'Check readiness').props.onClick());
+  assert.match(text(view),/CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public/);
+  semantic='index_incomplete';
+  await act(async()=>button(view,'Refresh index').props.onClick());
+  assert.ok(view.root.findAllByType('p').some(line=>/3 embedded.*1 failed.*4 pending/.test(line.children.join(''))));
+  await act(async()=>button(view,'Refresh index').props.onClick());
+  await act(async()=>button(view,'Rebuild index').props.onClick());
+  assert.deepEqual(actions,['refresh','refresh']);
+  await act(async()=>button(view,'Confirm rebuild').props.onClick());
+  assert.deepEqual(actions,['refresh','refresh','rebuild']);
+ } finally {if(view)await act(async()=>view.unmount());globalThis.fetch=previous;}
 });

@@ -130,7 +130,7 @@ async function requestRuntimeControl<T>(config: ADTRuntimeConfiguration, input: 
   const code = runtimeControlErrorCodeSchema.safeParse(wire.code ?? wire.error?.code).data;
   if (!code) return fail("response", "malformed_response");
   if (code === "invalid_request" && (input.operation === "proposals" || input.operation.startsWith("knowledge.") &&
-      input.operation !== "knowledge.from-action" || input.operation === "runs.launch" && (input.advisorVersion || input.implementation))) {
+      input.operation !== "knowledge.from-action" || input.operation === "runs.launch" && (input.advisorVersion || input.implementation || input.verification))) {
     return fail("validation", "request_rejected", "advisor_runtime_unavailable");
   }
   if (code === "invalid_request" && (["runs.interaction", "runs.activity", "runs.content", "runs.display", "runs.outputs"].includes(input.operation) ||

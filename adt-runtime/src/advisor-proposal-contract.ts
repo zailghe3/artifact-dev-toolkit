@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { evidenceIdSchema } from "./evidence-contract.ts";
+import { evidenceIdSchema, evidenceReferenceSchema } from "./evidence-contract.ts";
 
 export const proposalKinds = ["improvement-proposal", "artifact-proposal"] as const;
 export type ProposalKind = typeof proposalKinds[number];
@@ -76,17 +76,79 @@ export const verificationResultSchema = z.object({
   criterion: z.number().int().min(1).max(12),
   outcome: z.enum(["satisfied", "not-satisfied", "partially-satisfied", "not-verifiable"]),
   findings: text,
+  evidence: z.array(evidenceIdSchema).max(12).optional(),
 }).strict();
 export type VerificationResult = z.infer<typeof verificationResultSchema>;
 
-const proposalStateSchema = z.enum(["generated","under-review","accepted","rejected","superseded","publishing","published","conflict","uncertain"]);
-export const implementationRequestSchema = z.object({
-  proposalId: proposalIdSchema, revision: proposalRevisionSchema, requestId: z.uuid(),
+export const verificationReportSchema = z.object({ version: z.literal(1),
+  results: z.array(verificationResultSchema.extend({ evidence: z.array(evidenceIdSchema).max(12) })).min(1).max(12),
+  limitations: z.array(z.string().trim().min(1).max(500)).max(8),
 }).strict();
+
+export const implementationEvidenceSchema = z.union([
+  z.object({ pullRequestNumber: z.number().int().positive(), head: revision, observedAt: z.iso.datetime(),
+    state: z.enum(["open","closed"]), merged: z.boolean(),
+    checks: z.array(z.object({ name: line, status: line, conclusion: line.nullable() }).strict()).max(25).nullable(),
+    checkCoverage: z.enum(["complete", "truncated", "unavailable"]).optional(),
+    totalChecks: z.number().int().nonnegative().nullable().optional(), base: revision.optional(),
+    changedFiles: z.array(z.object({ path: z.string().min(1).max(512), status: line,
+      additions: z.number().int().nonnegative(), deletions: z.number().int().nonnegative() }).strict()).max(30).optional(),
+    fileCoverage: z.enum(["complete", "truncated", "unavailable"]).optional(), codeRunStatus: z.literal("succeeded"),
+  }).strict(),
+  z.object({ head: revision, observedAt: z.iso.datetime(), definitionKind: z.enum(["agent","workflow"]),
+    definitionId: slug, baseline: revision }).strict(),
+]);
+export type ImplementationEvidence = z.infer<typeof implementationEvidenceSchema>;
+
+export function implementationEvidenceChanged(previous: ImplementationEvidence, current: ImplementationEvidence) {
+  if (previous.head !== current.head) return true;
+  if (!("pullRequestNumber" in previous)) return !("definitionId" in current) || previous.definitionId !== current.definitionId || previous.definitionKind !== current.definitionKind;
+  if (!("pullRequestNumber" in current) || previous.pullRequestNumber !== current.pullRequestNumber ||
+      previous.state !== current.state || previous.merged !== current.merged || previous.base && previous.base !== current.base) return true;
+  const checks = (items: typeof current.checks) => items?.map(item => JSON.stringify([item.name, item.status, item.conclusion])).sort().join("\n");
+  return Boolean(previous.checks && (checks(previous.checks) !== checks(current.checks) ||
+    previous.checkCoverage && previous.checkCoverage !== current.checkCoverage || previous.totalChecks != null && previous.totalChecks !== current.totalChecks));
+}
+
+export const definitionObservationSchema = z.object({
+  status: z.enum(["matching", "unchanged", "conflict", "unavailable"]),
+  definitionKind: z.enum(["agent","workflow"]), definitionId: slug,
+  expectedRevision: revision, observedRevision: revision.nullable(), observedAt: z.iso.datetime(),
+}).strict();
+export type DefinitionObservation = z.infer<typeof definitionObservationSchema>;
+
+const proposalStateSchema = z.enum(["generated","under-review","accepted","rejected","superseded","publishing","published","conflict","uncertain"]);
+export const implementationCorrectionSchema = z.object({
+  reviewId: z.uuid(), priorRequestId: z.uuid(), priorRunId: z.uuid(), publishNodeId: slug,
+  runnerJobId: z.string().regex(/^[a-f0-9]{48}$/), repositoryTaskId: slug,
+  headBranch: z.string().regex(/^adt\/codex\/[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/),
+  pullRequestNumber: z.number().int().positive(), reviewedHead: revision,
+}).strict();
+export const implementationLineageSchema = z.discriminatedUnion("mode", [
+  z.object({ mode: z.enum(["initial", "replacement"]), baseline: revision }).strict(),
+  z.object({ mode: z.literal("correction"), baseline: revision, prior: implementationCorrectionSchema }).strict(),
+]);
+export type ImplementationLineage = z.infer<typeof implementationLineageSchema>;
+export const implementationRequestSchema = z.object({
+  proposalId: proposalIdSchema, revision: proposalRevisionSchema, requestId: z.uuid(), lineage: implementationLineageSchema.optional(),
+  inputDigest: evidenceIdSchema.optional(),
+}).strict();
+export type ImplementationRequest = z.infer<typeof implementationRequestSchema>;
+
+export const verificationAdmissionSchema = z.object({
+  proposalId: proposalIdSchema, proposalRevision: proposalRevisionSchema, id: z.uuid(), requestId: z.uuid().nullable(),
+  observation: implementationEvidenceSchema, sources: z.array(evidenceReferenceSchema).min(1).max(24),
+  limitations: z.array(z.string().max(500)).max(12),
+}).strict();
+export type VerificationAdmission = z.infer<typeof verificationAdmissionSchema>;
 export const proposalOperationSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("list"), query: z.string().max(120).optional(), state: proposalStateSchema.optional(),
     kind: z.enum(proposalKinds).optional() }).strict(),
   z.object({ action: z.literal("get"), id: proposalIdSchema }).strict(),
+  z.object({ action: z.literal("attempt"), id: proposalIdSchema, requestId: z.uuid() }).strict(),
+  z.object({ action: z.literal("verification-record"), id: proposalIdSchema, recordId: z.uuid() }).strict(),
+  z.object({ action: z.literal("verification-owner"), recordId: z.uuid() }).strict(),
+  z.object({ action: z.literal("verification-history"), id: proposalIdSchema, offset: z.number().int().min(0).max(10_000) }).strict(),
   z.object({ action: z.literal("revision"), id: proposalIdSchema, revision: proposalRevisionSchema }).strict(),
   ...(["review", "accept", "reject", "supersede"] as const).map(action =>
     z.object({ action: z.literal(action), id: proposalIdSchema, revision: proposalRevisionSchema }).strict()),
@@ -102,14 +164,15 @@ export const proposalOperationSchema = z.discriminatedUnion("action", [
   }).strict(),
   z.object({ action: z.literal("reconcile-artifact"), id: proposalIdSchema, revision: proposalRevisionSchema,
     artifact: z.object({ artifactId: slug, fileSha: revision, observedGitRevision: revision }).strict() }).strict(),
+  z.object({ action: z.literal("reconcile-definition"), id: proposalIdSchema, revision: proposalRevisionSchema,
+    observation: definitionObservationSchema }).strict(),
+  z.object({ action: z.literal("renew-baseline"), id: proposalIdSchema, revision: proposalRevisionSchema,
+    observedRevision: revision }).strict(),
+  z.object({ action: z.literal("verification-draft"), id: proposalIdSchema, verificationId: z.uuid() }).strict(),
+  z.object({ action: z.literal("accept-verification"), id: proposalIdSchema, verificationId: z.uuid(),
+    evidence: implementationEvidenceSchema }).strict(),
   z.object({ action: z.literal("verify"), id: proposalIdSchema, recordId: z.uuid(), requestId: z.uuid().nullable(),
     implementationRevision: revision, results: z.array(verificationResultSchema).min(1).max(12),
-    evidence: z.union([z.object({
-      pullRequestNumber: z.number().int().positive(),
-      head: revision, observedAt: z.iso.datetime(), state: z.enum(["open","closed"]), merged: z.boolean(),
-      checks: z.array(z.object({ name: line, status: line, conclusion: line.nullable() }).strict()).max(25).nullable(),
-      codeRunStatus: z.literal("succeeded"),
-    }).strict(), z.object({ head: revision, observedAt: z.iso.datetime(), definitionKind: z.enum(["agent","workflow"]),
-      definitionId: slug, baseline: revision }).strict()]),
+    evidence: implementationEvidenceSchema, proposalRevision: proposalRevisionSchema.optional(),
   }).strict(),
 ]);

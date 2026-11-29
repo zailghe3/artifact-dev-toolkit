@@ -8,7 +8,7 @@ export async function GET(request:Request){
  const auth=await requireApiRepositoryAccess(request);if(auth instanceof Response)return auth;
  try{
   const p=new URL(request.url).searchParams;
-  const query=adtDataArgumentSchemas.adt_advisor_knowledge_search.parse(Object.fromEntries([...p.entries()].map(([key,value])=>[key,key==="offset"||key==="limit"?Number(value):key==="tags"?value.split(","):value])));
+  const query=adtDataArgumentSchemas.adt_advisor_knowledge_search.parse(Object.fromEntries([...p.entries()].map(([key,value])=>[key,key==="offset"||key==="limit"?Number(value):key==="tags"?value.split(","):key==="includeHistorical"&&["true","false"].includes(value)?value==="true":value])));
   const scope=knowledgeRepositoryContext(auth.access);
   let result;
   try {

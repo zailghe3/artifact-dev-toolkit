@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 2,
+  "id": "verification-agent",
+  "name": "Advisor verification Agent",
+  "description": "Draft criterion findings for human review",
+  "status": "draft",
+  "executionPolicy": "read-only",
+  "connectionKey": "advisor-openai",
+  "prompt": {
+    "source": "custom",
+    "text": "Assess the supplied acceptance criteria against the specified implementation revision. Cite observed evidence references for each assessment and explain material limits. Inspect authorised Run metadata and comparable operational metrics when relevant. Return the JSON report described in the verification request."
+  },
+  "tools": ["adt_executions_list", "adt_execution_read", "adt_execution_metrics", "adt_resource_evidence"]
+}

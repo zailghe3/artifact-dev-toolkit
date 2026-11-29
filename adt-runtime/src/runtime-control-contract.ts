@@ -1,4 +1,4 @@
-import { implementationRequestSchema, proposalOperationSchema } from "./advisor-proposal-contract.ts";
+import { implementationRequestSchema, proposalOperationSchema, verificationAdmissionSchema } from "./advisor-proposal-contract.ts";
 import { z } from "zod";
 import { knowledgeQuerySchema } from "./knowledge-search-contract.ts";
 import { conversationCursorSchema, conversationFiltersSchema, conversationForkSchema, conversationIdSchema,
@@ -157,6 +157,7 @@ export const runtimeControlErrorCodeSchema = z.enum([
   "knowledge_conflict", "knowledge_invalid", "knowledge_library_limit", "knowledge_proposal_not_found",
   "knowledge_publish_uncertain", "knowledge_review_required", "knowledge_secret_rejected", "knowledge_too_large",
   "knowledge_unavailable", "proposal_not_found", "proposal_conflict", "proposal_invalid", "advisor_runtime_unavailable",
+  "proposal_continuation_unavailable", "proposal_verifier_incompatible", "proposal_verification_invalid",
   ...Object.keys(runtimeControlOperationErrors) as RuntimeControlOperationError[],
 ]);
 const repositoryId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -267,6 +268,7 @@ export const runtimeControlSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("runs.detail"), repositoryId, runId }).strict(),
   z.object({ operation: z.literal("runs.find"), repositoryId, key: z.string().min(1).max(128) }).strict(),
   z.object({ operation: z.literal("runs.launch"), repositoryId, snapshot: z.record(z.string(), z.unknown()), implementation: implementationRequestSchema.optional(), advisorVersion: z.literal(1).optional(),
+    verification: verificationAdmissionSchema.optional(),
     conversation: conversationSubmissionSchema.optional(),
     gitReferences: resolvedGitReferencesSchema.optional(),
     historicalGitReferences: historicalGitReferencesSchema.optional(),

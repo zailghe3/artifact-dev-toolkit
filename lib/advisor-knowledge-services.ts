@@ -25,17 +25,23 @@ export async function createKnowledgeProposalStore(access:RepositoryAccessContex
  return {...store,publish};
 }
 
-const overlapSchema=z.object({
- results:z.array(z.object({metadata:z.object({id:z.string(),title:z.string(),status:z.string(),stage:z.string().optional(),verifiedAt:z.string().optional()}),
- fileSha:z.string(),revision:z.string(),excerpt:z.string(),applicability:z.string().optional()})).max(8),
-});
+const overlapEntry=z.object({metadata:z.object({id:z.string(),title:z.string(),status:z.string(),stage:z.string().optional(),verifiedAt:z.string().optional()}),
+ fileSha:z.string(),revision:z.string(),excerpt:z.string(),applicability:z.string().optional(),
+ lifecycle:z.object({effectiveStatus:z.string(),warnings:z.array(z.string())}).optional()});
+const overlapSchema=z.object({results:z.array(overlapEntry).max(8)});
 export type KnowledgeOverlap=z.infer<typeof overlapSchema>["results"][number];
 
 export async function knowledgeOverlap(access:RepositoryAccessContext,document:KnowledgeDocument):Promise<KnowledgeOverlap[]>{
  const scope=knowledgeRepositoryContext(access);
- const query={query:document.metadata.title.slice(0,120),limit:8};
+ const source=createKnowledgeRepository(access);
+ const exact=await source.search({id:document.metadata.id});
+ const query={query:document.metadata.title.slice(0,120),limit:8,includeHistorical:true};
  let result:unknown;
  try {result=await workflowRuntimeCommand({operation:"knowledge.search",repositoryId:scope.repositoryId,scope,query});}
- catch {result=await createKnowledgeRepository(access).search(query);}
- return overlapSchema.parse(result).results;
+ catch {result=await source.search(query).catch(error=>{if("available" in exact&&exact.available)return {results:[]};throw error;});}
+ const matches=overlapSchema.parse(result).results.filter(entry=>entry.metadata.id!==document.metadata.id);
+ if("available" in exact&&exact.available&&"body" in exact){
+  matches.unshift(overlapEntry.parse({...exact,excerpt:exact.body.replace(/\s+/g," ").slice(0,240)}));
+ }
+ return matches.slice(0,8);
 }

@@ -13,6 +13,8 @@ import { WorkflowProposals } from "../../lib/workflow-proposals.ts";
 import { knowledgeDocumentSchema, searchKnowledge } from "../../lib/advisor-knowledge.ts";
 import { AgentJournal } from "../../lib/agent-journal.ts";
 import { context, run } from "../support/advisor-fixtures.mjs";
+import { freezeKnowledgeContext } from "../../lib/workflow-knowledge-context.ts";
+import { knowledgeFixture, document } from "../support/knowledge-fixture.mjs";
 
 async function database(t, url) {
   const directory = await mkdtemp(join(tmpdir(), "adt-advisor-"));
@@ -24,6 +26,7 @@ async function database(t, url) {
 
 const plain = process.env.ADT_TEST_ADVISOR_POSTGRES_URL;
 const semantic = process.env.ADT_TEST_ADVISOR_PGVECTOR_URL;
+const semanticLifecycle = process.env.ADT_TEST_ADVISOR_PGVECTOR_LIFECYCLE_URL;
 const main = "a".repeat(40);
 const next = "b".repeat(40);
 
@@ -39,6 +42,7 @@ function knowledgeSource() {
     knowledgeEntry("model-selection", "# Provider\n\nUpgrade from the obsolete chat model.", "active", next),
   ];
   return {
+    async revision() { return revision; },
     async snapshot() { return { revision, documents: documents.map(value => ({ ...value, revision })), invalidCount: 0 }; },
     async read(id) { return documents.find(value => value.metadata.id === id); },
     async search(query) { return searchKnowledge(documents, query); },
@@ -53,7 +57,7 @@ test("ordinary PostgreSQL starts with lexical search and excludes another reposi
   const index = new KnowledgeSearchIndex(db, context, source, async () => { providerCalls++; throw Error("unexpected"); });
   const result = await index.search({ query: "timeout", tags: ["tools"] });
   assert.equal(result.retrieval.mode, "lexical");
-  assert.equal(result.retrieval.semantic, "pgvector_unavailable");
+  assert.equal(result.retrieval.semantic, "pgvector_binaries_missing");
   assert.equal(result.results[0].metadata.id, "time-budget");
   assert.equal(providerCalls, 0);
 
@@ -64,6 +68,19 @@ test("ordinary PostgreSQL starts with lexical search and excludes another reposi
   assert.equal((await index.manage("status")).documents, 2);
 });
 
+for (const [variable, expected] of [["ADT_TEST_ADVISOR_PGVECTOR_DISABLED_URL", "pgvector_disabled"],
+  ["ADT_TEST_ADVISOR_PGVECTOR_PRIVATE_URL", "pgvector_inaccessible"]]) {
+  test(`real PostgreSQL reports ${expected} with lexical retrieval available`, { skip: !process.env[variable] }, async t => {
+    const db = await database(t, process.env[variable]);
+    const index = new KnowledgeSearchIndex(db, context, knowledgeSource(), async () => assert.fail("Unavailable pgvector must not call the provider"));
+    const status = await index.manage("status");
+    assert.equal(status.semantic, expected);
+    assert.equal(status.lexical, "available");
+    assert.equal(status.indexedRevision, null);
+    assert.equal((await index.search({ query: "timeout" })).results[0].metadata.id, "time-budget");
+  });
+}
+
 test("pgvector uses published chunks, reuses unchanged embeddings, rebuilds by configuration and handles Git removal", { skip: !semantic }, async t => {
   const db = await database(t, semantic);
   const source = knowledgeSource();
@@ -71,25 +88,37 @@ test("pgvector uses published chunks, reuses unchanged embeddings, rebuilds by c
   let fail = false;
   const calls = [];
   const index = new KnowledgeSearchIndex(db, context, source, async () => ({
-    key, provider: "openai", model: "fixture", dimensions: 3, batchSize: 8,
+    key, provider: "openai", model: "fixture", dimensions: 3, batchSize: 1,
     async embed(inputs) {
       calls.push(inputs);
       if (fail) throw Error("fixture unavailable");
       return inputs.map(input => /credentials|latency|Runtime/i.test(input) ? [1, 0, 0] : [0, 1, 0]);
     },
-  }));
+  }), () => ({ connectionId: "fixtures", model: "fixture", dimensions: 3, batchSize: 1, protocol: "native" }));
+  assert.equal((await new KnowledgeSearchIndex(db, context, source, async () => undefined).manage("status")).semantic, "embedding_not_configured");
+  assert.equal((await index.manage("status")).semantic, "index_incomplete");
+  assert.equal(calls.length, 0);
+  const partial = await index.manage("refresh");
+  assert.equal(partial.embedded, 1);
+  assert.ok(partial.chunks > partial.embedded);
+  assert.equal(partial.configuration.connectionId, "fixtures");
+  for (let i = partial.embedded; i < partial.chunks; i++) await index.manage("refresh");
   const first = await index.search({ query: "latency" });
   assert.equal(first.retrieval.mode, "hybrid", JSON.stringify(first.retrieval));
   assert.equal(first.results[0].metadata.id, "time-budget");
-  assert.equal(calls.length, 2);
-  assert.deepEqual(calls[1], ["latency"]);
+  assert.equal(calls.length, partial.chunks + 1);
+  assert.deepEqual(calls.at(-1), ["latency"]);
+  assert.equal(new Set(calls.slice(0,-1).flat()).size, partial.chunks);
 
   await index.search({ query: "latency" });
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, partial.chunks + 2);
   const stored = await index.manage("status");
   assert.equal(stored.embedded, stored.chunks);
   key = "fixture-v2";
   fail = true;
+  const failure = await index.manage("refresh");
+  assert.equal(failure.failed, 1);
+  assert.ok(failure.retryAt);
   const fallback = await index.search({ query: "timeout" });
   assert.equal(fallback.retrieval.mode, "lexical");
   assert.equal(fallback.retrieval.semantic, "embedding_unavailable");
@@ -99,6 +128,40 @@ test("pgvector uses published chunks, reuses unchanged embeddings, rebuilds by c
   source.change([knowledgeEntry("model-selection", "New verified evidence.", "superseded", next)]);
   assert.deepEqual((await index.search({ query: "latency" })).results, []);
   assert.equal((await index.manage("status")).documents, 1);
+});
+
+test("Git supersession controls indexed and fallback retrieval before paging and Workflow context freezing", { skip: !semanticLifecycle }, async t => {
+  const db = await database(t, semanticLifecycle);
+  const git = knowledgeFixture();
+  for (const id of ["a-prior", "b-ordinary", "c-ordinary", "z-applicable"]) git.add(document(id, {
+    applicableRevisions: id === "z-applicable" ? [{ kind: "workflow", id: "review", revision: next }] : [],
+  }));
+  const search = { query: "retry", workflowId: "review", workflowRevision: next, limit: 1 };
+  const scope = { ...context, installationId: 9 };
+  const make = provider => new KnowledgeSearchIndex(db, scope, git.repository, provider);
+  const lexical = make(async () => undefined);
+  assert.equal((await lexical.search(search)).results[0].metadata.id, "z-applicable");
+  assert.equal((await git.repository.search(search)).results[0].metadata.id, "z-applicable");
+  assert.equal((await lexical.search({ ...search, offset: 1 })).results[0].metadata.id, "a-prior");
+  await git.repository.publish(document("replacement", { relationships: [{ kind: "supersedes", id: "a-prior" }] }), null, "reviewer");
+  const hybrid = make(async () => ({ key: "authority-test", provider: "openai", model: "fixture", dimensions: 3, batchSize: 8,
+    embed: async inputs => inputs.map(() => [1, 0, 0]) }));
+  assert.equal((await hybrid.manage("status")).semantic, "index_incomplete");
+  assert.equal((await hybrid.manage("refresh")).semantic, "ready");
+  const read = { ...search, limit: 4 };
+  const retrievers = [lexical, hybrid, git.repository];
+  for (const retriever of retrievers) {
+    const page = await retriever.search(read);
+    assert.equal(page.results[0].metadata.id, "z-applicable");
+    assert.ok(!page.results.some(item => item.metadata.id === "a-prior"));
+    assert.equal((await retriever.search({ id: "a-prior" })).lifecycle.supersededBy[0].id, "replacement");
+    assert.equal((await retriever.search({ status: "superseded" })).results[0].metadata.id, "a-prior");
+  }
+  assert.equal((await hybrid.search(read)).retrieval.mode, "hybrid");
+  const frozen = await freezeKnowledgeContext(() => hybrid.search(read));
+  assert.equal(frozen.retrieval, "hybrid");
+  assert.ok(frozen.included.some(item => item.id === "replacement"));
+  assert.ok(!frozen.included.some(item => item.id === "a-prior"));
 });
 
 test("cross-run analytics count retries, collapse overlapping waits and retain missing usage", { skip: !plain }, async t => {
@@ -121,7 +184,8 @@ test("cross-run analytics count retries, collapse overlapping waits and retain m
   await storage.completeStep(value.id, "analyse", 1, 2, "PRIVATE OUTPUT");
   await storage.completeRun(value.id, "analyse", "PRIVATE OUTPUT");
   await db.prepare(`UPDATE workflow_runs SET created_at='2026-11-01T10:00:00Z',started_at='2026-11-01T10:00:00Z',
-    completed_at='2026-11-01T10:00:10Z' WHERE id=?`).bind(value.id).run();
+    completed_at='2026-11-01T10:00:10Z',execution_overrides=?::json WHERE id=?`)
+    .bind(JSON.stringify([{ nodeId: "analyse", model: "per-node-model", reasoningEffort: "high", verbosity: "low" }]), value.id).run();
   await db.prepare(`INSERT INTO workflow_approvals
     (request_id,run_id,workflow_generation,node_id,activation_id,interrupt_id,message,review_text,status,requested_at,approved_at,consumed_at)
     VALUES (?,?,1,'review','first','a','PRIVATE','PRIVATE','approved','2026-11-01T10:00:01Z','2026-11-01T10:00:04Z','2026-11-01T10:00:04Z'),
@@ -142,6 +206,13 @@ test("cross-run analytics count retries, collapse overlapping waits and retain m
   const exact = await executionAnalytics(db, scope, { ...window, model: "effective-model", attempt: 2 });
   assert.equal(exact.attempts, 1);
   assert.equal(exact.retries, 1);
+  assert.equal(exact.effectiveConfigurations[0].modelSource, "provider-journal");
+  const reconstructed = await executionAnalytics(db, scope, { ...window, model: "per-node-model" });
+  assert.equal(reconstructed.attempts, 1);
+  assert.equal(reconstructed.effectiveConfigurations[0].modelSource, "frozen-settings");
+  assert.equal(reconstructed.effectiveConfigurations[0].configuredReasoningEffort, "high");
+  assert.equal(reconstructed.effectiveConfigurations[0].configuredVerbosity, "low");
+  assert.equal((await executionAnalytics(db, scope, { ...window, model: "gpt-5" })).attempts, 0);
   assert.equal((await executionAnalytics(db, { ...scope, installationId: 12 }, window)).sampleSize, 0);
 });
 

@@ -17,7 +17,7 @@ const settingsSchema = z.object({
 const EMBEDDING_VERSION = 1;
 
 export function embeddingSettings(env: Record<string, string | undefined>) {
-  if (!env.ADT_RUNTIME_EMBEDDING_CONNECTION && !env.ADT_RUNTIME_EMBEDDING_MODEL && !env.ADT_RUNTIME_EMBEDDING_DIMENSIONS) return undefined;
+  if (!env.ADT_RUNTIME_EMBEDDING_CONNECTION?.trim() || !env.ADT_RUNTIME_EMBEDDING_MODEL?.trim()) return undefined;
   return settingsSchema.parse({
     connectionId: env.ADT_RUNTIME_EMBEDDING_CONNECTION, model: env.ADT_RUNTIME_EMBEDDING_MODEL,
     dimensions: env.ADT_RUNTIME_EMBEDDING_DIMENSIONS, batchSize: env.ADT_RUNTIME_EMBEDDING_BATCH_SIZE,

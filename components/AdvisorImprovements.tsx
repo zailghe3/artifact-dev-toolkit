@@ -7,20 +7,52 @@ import { conversationRequest } from "@/lib/conversation-client";
 import { buttonStyles } from "@/components/Ui";
 import { CopyButton } from "@/components/CopyButton";
 import { implementationBrief } from "@/lib/proposal-brief";
-import type { ProposalDetail, ProposalSummary } from "@/lib/workflow-proposals";
-import type { WorkflowProposal, VerificationResult } from "../adt-runtime/src/advisor-proposal-contract";
+import type { ProposalDetail, WorkflowProposals } from "@/lib/workflow-proposals";
+import { implementationEvidenceChanged, type WorkflowProposal, type VerificationResult, type ImplementationEvidence, type ImplementationLineage } from "../adt-runtime/src/advisor-proposal-contract";
+import type { ResolvedEvidence } from "../adt-runtime/src/evidence-contract";
 
 const endpoint = "/api/advisor/improvements";
 type Artifact = { id: string; title: string; type: string; description: string; tags: string[]; aliases: string[]; body: string; revision: string };
 type Detail = ProposalDetail & { artifact?: Artifact | null; definition?: { revision: string; definition: unknown } | null };
-type Item = Omit<ProposalSummary, "document"> & { title: string };
-type Observation = { head: string; observedAt: string } & (
-  { state: string; merged: boolean; checks: { name: string; status: string; conclusion: string | null }[] | null } |
-  { definitionId: string; definitionKind: string; baseline: string }
-);
-const states = ["generated", "under-review", "accepted", "rejected", "superseded", "published", "conflict", "uncertain"];
+type Item = Awaited<ReturnType<WorkflowProposals["list"]>>[number];
+type VerificationDraft = Awaited<ReturnType<WorkflowProposals["verificationDraft"]>>;
+type AttemptMode = ImplementationLineage["mode"];
+const states = ["generated", "under-review", "accepted", "rejected", "superseded", "publishing", "published", "conflict", "uncertain"];
 const action = <T,>(body: object) => conversationRequest<T>(endpoint, { method: "POST", body: JSON.stringify(body) });
 const detailAt = (id: string) => `${endpoint}?id=${encodeURIComponent(id)}`;
+
+function EvidenceObservation({ evidence }: { evidence: ImplementationEvidence }) {
+  const pull = "pullRequestNumber" in evidence ? evidence : undefined;
+  return <div className="space-y-1 break-words text-sm">
+    <p>Git revision <code>{evidence.head}</code></p>
+    <p>Observed <time dateTime={evidence.observedAt}>{new Date(evidence.observedAt).toLocaleString()}</time></p>
+    {pull && <>
+      <p>Implementation Run {pull.codeRunStatus} · Pull request #{pull.pullRequestNumber} {pull.merged ? "merged" : pull.state}</p>
+      <p>{pull.checks === null ? "GitHub checks unavailable." : `Observed ${pull.checks.length}${pull.totalChecks == null ? "" : ` of ${pull.totalChecks}`} GitHub checks. ${pull.checkCoverage === "truncated" ? "Coverage is incomplete." : pull.checkCoverage === "complete" ? "Reported check runs covered." : "Coverage was unrecorded."}`}</p>
+      {Boolean(pull.checks?.length) && <ul className="list-disc ps-5">{pull.checks?.map((check, index) => <li key={`${check.name}-${index}`}>{check.name} · {check.conclusion ?? check.status}</li>)}</ul>}
+      {pull.fileCoverage && <details><summary>Changed files · {pull.fileCoverage}</summary>
+        <ul className="list-disc ps-5">{pull.changedFiles?.map(file => <li key={file.path}>{file.path} · {file.status} · +{file.additions} −{file.deletions}</li>)}</ul>
+      </details>}
+    </>}
+  </div>;
+}
+
+function CriterionFindings({ results, sources = [], limitations }: { results: VerificationResult[]; sources?: ResolvedEvidence[]; limitations?: string[] }) {
+  return <>
+    <ul className="list-disc space-y-2 ps-5">{results.map(result => <li key={result.criterion}>
+      <p>Criterion {result.criterion} · {result.outcome.replaceAll("-", " ")} · {result.findings}</p>
+      {sources.filter(item => item.status === "verified" && result.evidence?.includes(item.reference)).flatMap(item => item.status === "verified" ? [
+        <p key={item.reference} className="break-all text-muted-foreground">
+          {item.href ? <a className="underline" href={item.href}>{item.source.label}</a> : item.source.label}
+          {item.source.gitRevision || item.source.revision ? ` · ${item.source.gitRevision ?? item.source.revision}` : ""}
+          {item.source.runId && <> · <Link className="underline" href={`/workflows/runs/${item.source.runId}`}>Run evidence</Link></>}
+          {` · ${new Date(item.source.observedAt).toLocaleString()}`}
+        </p>,
+      ] : [])}
+    </li>)}</ul>
+    {Boolean(limitations?.length) && <details><summary>Evidence limitations</summary><ul className="list-disc ps-5">{limitations?.map((item, index) => <li key={index}>{item}</li>)}</ul></details>}
+  </>;
+}
 
 function ArtifactComparison({ current, proposal }: { current: Artifact; proposal: Extract<WorkflowProposal, { kind: "artifact-proposal" }> }) {
   const fields = ["title", "description", "type", "tags", "aliases", "body"] as const;
@@ -55,8 +87,11 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
   const [workflow, setWorkflow] = useState("");
   const [instructions, setInstructions] = useState("");
   const [correction, setCorrection] = useState<string>();
-  const [currentHead, setCurrentHead] = useState<{ key: string; head: string | null }>();
-  const [observed, setObserved] = useState<{ attempt: string | null; data: Observation }>();
+  const [mode, setMode] = useState<AttemptMode>();
+  const [freshness, setFreshness] = useState<Record<string, ImplementationEvidence | null>>({});
+  const [observed, setObserved] = useState<{ attempt: string | null; revision: number; criteria: string[]; data: ImplementationEvidence }>();
+  const [verifier, setVerifier] = useState("advisor-verification");
+  const [verificationDraft, setVerificationDraft] = useState<{ id: string; value: VerificationDraft }>();
   const [results, setResults] = useState<VerificationResult[]>([]);
   const [history, setHistory] = useState<{ revision: number; document: WorkflowProposal }>();
   const [query, setQuery] = useState("");
@@ -66,6 +101,7 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
   const implementationKey = useRef<string>(undefined);
   const publicationKey = useRef<string>(undefined);
   const verificationKey = useRef<string>(undefined);
+  const verificationRunId = useRef<string>(undefined);
 
   function show(value: Detail) {
     setDetail(value);
@@ -87,19 +123,6 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
     return () => { active = false; };
   }, [selected]);
 
-  const latestReview = detail?.verification[0];
-  const proposalId = detail?.id;
-  const reviewedAttempt = latestReview?.requestId;
-  const latestReviewId = latestReview?.id;
-  useEffect(() => {
-    if (!proposalId || !latestReviewId || !reviewedAttempt) return;
-    let active = true;
-    void conversationRequest<Observation>(`${detailAt(proposalId)}&attempt=${reviewedAttempt}`).then(
-      value => { if (active) setCurrentHead({ key: latestReviewId, head: value.head }); },
-      () => { if (active) setCurrentHead({ key: latestReviewId, head: null }); });
-    return () => { active = false; };
-  }, [proposalId, reviewedAttempt, latestReviewId]);
-
   async function operate(work: () => Promise<void>) {
     if (pending) return;
     setPending(true);
@@ -111,7 +134,10 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
     setSelected(id);
     setObserved(undefined);
     setCorrection(undefined);
-    implementationKey.current = publicationKey.current = verificationKey.current = undefined;
+    setMode(undefined);
+    setFreshness({});
+    setVerificationDraft(undefined);
+    implementationKey.current = publicationKey.current = verificationKey.current = verificationRunId.current = undefined;
   }
   function filter(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -124,11 +150,38 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
     setItems(await conversationRequest<Item[]>(`${endpoint}?${filters}`));
   }
 
+  async function inspect(requestId: string | null, revision: number) {
+    if (!detail) return;
+    const url = detailAt(detail.id);
+    const [data, accepted] = await Promise.all([
+      conversationRequest<ImplementationEvidence>(`${url}&${requestId ? `attempt=${requestId}` : "definitionEvidence=1"}`),
+      conversationRequest<WorkflowProposal>(`${url}&revision=${revision}`),
+    ]);
+    if (accepted.kind !== "improvement-proposal") return;
+    setObserved({ attempt: requestId, revision, criteria: accepted.acceptanceCriteria, data });
+    setResults(accepted.acceptanceCriteria.map((_, index) => ({ criterion: index + 1, outcome: "not-verifiable", findings: "" })));
+    verificationKey.current = verificationRunId.current = undefined;
+  }
+
   const proposal = detail?.document;
-  const editing = detail && ["generated", "under-review", "conflict"].includes(detail.state);
+  const editing = detail && (["generated", "under-review"].includes(detail.state) || detail.kind === "artifact-proposal" && detail.state === "conflict");
+  const activeAttempt = detail?.attempts.some(attempt => !["succeeded", "failed", "cancelled", "rejected"].includes(attempt.status));
+  const attemptMode = mode ?? (detail?.attempts.length ? "replacement" : "initial");
+  const selectedReview = detail?.verification.find(item => item.id === correction);
+  const priorAttempt = detail?.attempts.find(item => item.requestId === selectedReview?.requestId);
+  const managed = priorAttempt?.managedPublication;
+  const definitionRecovery = detail?.definitionObservations.find(item => item.proposalRevision === detail.revision);
+  const baseline = proposal?.kind === "improvement-proposal" ? proposal.target.revision : undefined;
+  const lineage = baseline && attemptMode !== "correction" ? { mode: attemptMode, baseline } as const
+    : baseline && attemptMode === "correction" && managed && priorAttempt && selectedReview ? { mode: "correction", baseline, prior: {
+      reviewId: selectedReview.id, priorRunId: priorAttempt.runId, priorRequestId: priorAttempt.requestId, publishNodeId: managed.step_id,
+      runnerJobId: managed.runner_job_id, repositoryTaskId: managed.repository_task_id, headBranch: managed.head_branch,
+      pullRequestNumber: managed.pull_request_number, reviewedHead: selectedReview.implementationRevision,
+    } } as const : undefined;
   const brief = detail && proposal?.kind === "improvement-proposal" ? implementationBrief(
     detail.id, detail.acceptedRevision ?? detail.revision, proposal, detail.evidence, instructions,
-    detail.verification.find(item => item.id === correction)?.results,
+    attemptMode === "correction" ? selectedReview?.results : undefined, lineage,
+    attemptMode === "correction" ? selectedReview?.evidence.supportingEvidence : undefined,
   ) : undefined;
 
   return <div className="grid gap-6 lg:grid-cols-[minmax(14rem,1fr)_minmax(0,2.5fr)]">
@@ -148,6 +201,9 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
           aria-pressed={selected === item.id} onClick={() => select(item.id)}>
           <span className="block font-medium break-words">{item.title}</span>
           <span className="text-sm text-muted-foreground">{item.state.replaceAll("-", " ")} · {item.workflowId}</span>
+          {item.implementationStatus && <span className="block text-sm">Implementation {item.implementationStatus.replaceAll("_", " ")}</span>}
+          {item.verificationRunStatus && <span className="block text-sm">Verification Run {item.verificationRunStatus.replaceAll("_", " ")}</span>}
+          {item.hasVerification && <span className="block text-sm">Reviewed findings on record</span>}
         </button></li>)}
       </ul> : <p className="text-sm text-muted-foreground">No proposals match these filters.</p>}
     </section>
@@ -192,7 +248,7 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
             disabled={pending} className={buttonStyles.secondary} onClick={() => void operate(async () => {
               const document = await conversationRequest<WorkflowProposal>(`${detailAt(detail.id)}&revision=${item.revision}`);
               setHistory({ revision: item.revision, document });
-            })}>Revision {item.revision}</button>)}</div>
+            })}>Revision {item.revision}{item.decision ? ` · ${item.decision}` : ""}</button>)}</div>
           {history && <pre className="mt-2 whitespace-pre-wrap break-words text-sm">{JSON.stringify(history.document, null, 2)}</pre>}
           {detail.originalOutput && <details className="mt-3"><summary className="cursor-pointer">Original generated text</summary>
             <CopyButton text={detail.originalOutput} label="original output" compact />
@@ -239,6 +295,22 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
             Publish accepted definition
           </button>}
         </details>}
+        {proposal.kind === "improvement-proposal" && ["agent", "workflow"].includes(proposal.target.kind) && <>
+          {definitionRecovery && <div className="rounded-md border border-border p-3 text-sm" role="status">
+            <p>{({ matching: "The accepted replacement was observed in Git. Publication authorship is unconfirmed.",
+              unchanged: "The target still matches the expected baseline.", conflict: "Git shows a different target definition.",
+              unavailable: "The current target could not be confirmed." })[definitionRecovery.status]}</p>
+            <p className="break-all">Expected {definitionRecovery.expectedRevision} · Observed {definitionRecovery.observedRevision ?? "unavailable"}</p>
+            <p>Checked {new Date(definitionRecovery.observedAt).toLocaleString()}</p>
+          </div>}
+          <div className="flex flex-wrap gap-2">
+            {["publishing", "uncertain", "conflict"].includes(detail.state) && <button type="button" className={buttonStyles.secondary} disabled={pending}
+              onClick={() => void operate(() => update({ action: "reconcile" }))}>Reconcile definition publication</button>}
+            {(definitionRecovery?.observedRevision && ["unchanged", "conflict"].includes(definitionRecovery.status) ||
+              detail.state === "accepted" && detail.definition && detail.definition.revision !== baseline) && <button type="button" className={buttonStyles.secondary}
+              disabled={pending} onClick={() => void operate(() => update({ action: "renew-baseline" }))}>Prepare a new reviewed definition revision</button>}
+          </div>
+        </>}
         {detail.state === "accepted" && proposal.kind === "improvement-proposal" && brief && <>
           <h3 className="font-semibold">Implementation brief</h3>
           <label className="block">Implementation guidance<textarea className="adt-field" rows={3} maxLength={12_000} value={instructions}
@@ -249,47 +321,67 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
             href={`/workflows/${proposal.target.kind === "agent" ? "agents" : "definitions"}/${encodeURIComponent(proposal.target.id)}/edit`}>Open definition editor</Link> : <>
             <label className="block">Managed implementation Workflow ID<input className="adt-field" maxLength={80} value={workflow}
               onChange={event => { setWorkflow(event.target.value); implementationKey.current = undefined; }} /></label>
-            <button type="button" className={buttonStyles.primary} disabled={pending || !workflow || !proposal.target.revision || !proposal.target.repository}
+            <label className="block">Attempt type<select className="adt-field" value={attemptMode} disabled={!detail.attempts.length}
+              onChange={event => { setMode(event.target.value as AttemptMode); implementationKey.current = undefined; }}>
+              {!detail.attempts.length && <option value="initial">Initial implementation</option>}
+              {detail.attempts.length > 0 && <option value="replacement">Replacement implementation on a new branch</option>}
+              {selectedReview && <option value="correction">Continue the reviewed managed pull request</option>}
+            </select></label>
+            {activeAttempt && <p role="status">An implementation attempt is active.</p>}
+            <button type="button" className={buttonStyles.primary} disabled={pending || activeAttempt || !workflow || !proposal.target.revision || !proposal.target.repository || attemptMode === "correction" && !lineage}
               onClick={() => void operate(async () => {
                 const result = await action<{ runId: string }>({ action: "implement", id: detail.id, revision: detail.revision,
-                  workflowId: workflow, instructions, correctionId: correction, requestId: implementationKey.current ??= crypto.randomUUID() });
-                if (result.runId) show(await conversationRequest<Detail>(detailAt(detail.id)));
+                  workflowId: workflow, instructions, mode: attemptMode,
+                  correctionId: attemptMode === "correction" ? correction : undefined, requestId: implementationKey.current ??= crypto.randomUUID() });
+                if (result.runId) {
+                  show(await conversationRequest<Detail>(detailAt(detail.id)));
+                  setItems(await conversationRequest<Item[]>(`${endpoint}?${filters}`));
+                  setMode(undefined);
+                  setCorrection(undefined);
+                }
                 implementationKey.current = undefined;
-              })}>Authorise implementation Run</button>
+              })}>{attemptMode === "replacement" ? "Authorise replacement Run" : attemptMode === "correction" ? "Authorise correction Run" : "Authorise implementation Run"}</button>
+            <button type="button" className={buttonStyles.secondary} disabled={pending || activeAttempt || !workflow || !baseline}
+              onClick={() => void operate(() => update({ action: "renew-baseline", workflowId: workflow }))}>Prepare review of the current base revision</button>
           </>}
         </>}
         {proposal.kind === "improvement-proposal" && detail.acceptedRevision &&
           ["agent","workflow"].includes(proposal.target.kind) && <button type="button" className={buttonStyles.secondary}
-            disabled={pending || !detail.definition || detail.definition.revision === proposal.target.revision} onClick={() => void operate(async () => {
-              const data = await conversationRequest<Observation>(`${detailAt(detail.id)}&definitionEvidence=1`);
-              setObserved({ attempt: null, data });
-              setResults(proposal.acceptanceCriteria.map((_, i) => ({ criterion: i + 1, outcome: "not-verifiable", findings: "" })));
-              verificationKey.current = undefined;
-            })}>Inspect current definition revision</button>}
+            disabled={pending || !detail.definition || detail.definition.revision === proposal.target.revision}
+            onClick={() => void operate(() => inspect(null, detail.acceptedRevision!))}>Inspect current definition revision</button>}
         {detail.attempts.length > 0 && <section className="space-y-3">
           <h3 className="font-semibold">Implementation attempts</h3>
+          <button type="button" className={buttonStyles.secondary} disabled={pending} onClick={() => void operate(async () => {
+            show(await conversationRequest<Detail>(detailAt(detail.id)));
+            setItems(await conversationRequest<Item[]>(`${endpoint}?${filters}`));
+          })}>Refresh Run statuses</button>
           {detail.attempts.map(attempt => <article key={attempt.requestId} className="space-y-2 rounded-md border border-border p-3 text-sm">
             <p><Link className="underline" href={`/workflows/runs/${attempt.runId}`}>{attempt.workflowId} Run</Link> · {attempt.status}</p>
+            <p>Proposal revision {attempt.proposalRevision}{attempt.lineage ? ` · ${attempt.lineage.mode}` : ""}</p>
+            {attempt.lineage?.mode === "correction" && <p className="break-all">Continues PR #{attempt.lineage.prior.pullRequestNumber} from reviewed head {attempt.lineage.prior.reviewedHead}</p>}
             {attempt.pullRequestUrl && <a className="block underline" href={attempt.pullRequestUrl}>Open pull request</a>}
             {attempt.pullRequestNumber && attempt.status === "succeeded" && <button type="button" className={buttonStyles.secondary}
-              disabled={pending} onClick={() => void operate(async () => {
-                setObserved({ attempt: attempt.requestId, data: await conversationRequest<Observation>(`${detailAt(detail.id)}&attempt=${attempt.requestId}`) });
-                setResults(proposal.kind === "improvement-proposal" ? proposal.acceptanceCriteria.map((_, i) =>
-                  ({ criterion: i + 1, outcome: "not-verifiable", findings: "" })) : []);
-                verificationKey.current = undefined;
-              })}>Inspect current head and checks</button>}
+              disabled={pending} onClick={() => void operate(() => inspect(attempt.requestId, attempt.proposalRevision))}>Inspect current head and checks</button>}
             <details><summary className="cursor-pointer">Approved brief</summary><pre className="whitespace-pre-wrap break-words">{attempt.brief}</pre></details>
           </article>)}
         </section>}
         {observed && proposal.kind === "improvement-proposal" && <section className="space-y-3 rounded-md border border-border p-3">
           <h3 className="font-semibold">Verify {observed.attempt ? "pull request head" : "definition revision"}</h3>
-          <p className="break-words text-sm">Git revision <code>{observed.data.head}</code>
-            {"state" in observed.data && ` · ${observed.data.merged ? "merged" : observed.data.state}`}</p>
-          <p className="text-sm">Observed {new Date(observed.data.observedAt).toLocaleString()}</p>
-          {"checks" in observed.data && <ul className="list-disc ps-5 text-sm">{observed.data.checks?.length ? observed.data.checks.map((check, i) =>
-            <li key={i}>{check.name} · {check.conclusion ?? check.status}</li>) : <li>Check results unavailable.</li>}</ul>}
+          <p className="text-sm">Approved proposal revision {observed.revision}</p>
+          <EvidenceObservation evidence={observed.data} />
+          <p className="text-sm">Deployment and behavioural improvement require separate evidence.</p>
+          <label className="block">Read-only verification Workflow ID<input className="adt-field" maxLength={80} value={verifier}
+            onChange={event => { setVerifier(event.target.value); verificationRunId.current = undefined; }} /></label>
+          <button type="button" className={buttonStyles.primary} disabled={pending || !verifier} onClick={() => void operate(async () => {
+            await action({ action: "launch-verification", id: detail.id, requestId: observed.attempt, verificationId: verificationRunId.current ??= crypto.randomUUID(),
+              implementationRevision: observed.data.head, proposalRevision: observed.revision, workflowId: verifier });
+            show(await conversationRequest<Detail>(detailAt(detail.id)));
+            setItems(await conversationRequest<Item[]>(`${endpoint}?${filters}`));
+            verificationRunId.current = undefined;
+          })}>Launch read-only verification</button>
+          <details className="space-y-3"><summary className="cursor-pointer font-medium">Record manual findings</summary>
           {results.map((result, i) => <fieldset key={result.criterion} className="space-y-1">
-            <legend className="font-medium">{proposal.acceptanceCriteria[i]}</legend>
+            <legend className="font-medium">{observed.criteria[i]}</legend>
             <label>Outcome<select className="adt-field" value={result.outcome} onChange={event => setResults(previous => previous.map((item, index) =>
               index === i ? { ...item, outcome: event.target.value as VerificationResult["outcome"] } : item))}>
               {["satisfied","not-satisfied","partially-satisfied","not-verifiable"].map(outcome => <option key={outcome} value={outcome}>{outcome.replaceAll("-", " ")}</option>)}
@@ -304,32 +396,70 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
               show(await conversationRequest<Detail>(detailAt(detail.id)));
               setObserved(undefined);
             })}>Record criterion results</button>
+          </details>
+        </section>}
+        {Boolean(detail.verificationRuns.length) && <section className="space-y-3">
+          <h3 className="font-semibold">Read-only verification Runs</h3>
+          {detail.verificationRuns.map(run => <article key={run.id} className="space-y-2 rounded-md border border-border p-3 text-sm">
+            <p><Link className="underline" href={`/workflows/runs/${run.runId}`}>Verification Run</Link> · {run.status.replaceAll("_", " ")}{run.accepted ? " · Findings reviewed" : ""}</p>
+            <p className="break-all">Proposal revision {run.proposalRevision} · Implementation {run.head}</p>
+            <button type="button" className={buttonStyles.secondary} disabled={pending} onClick={() => void operate(async () => {
+              const value = await conversationRequest<VerificationDraft>(`${detailAt(detail.id)}&verificationDraft=${run.id}`);
+              setVerificationDraft({ id: run.id, value });
+              show(await conversationRequest<Detail>(detailAt(detail.id)));
+            })}>{run.status === "succeeded" ? "Inspect generated findings" : "Check verification Run"}</button>
+            {verificationDraft?.id === run.id && <>
+              {verificationDraft.value.status === "invalid" && <p role="status">The Run did not return a complete assessment with valid evidence references.</p>}
+              {verificationDraft.value.report && <div className="grid gap-2">
+                <EvidenceObservation evidence={verificationDraft.value.context.observation} />
+                <CriterionFindings results={verificationDraft.value.report.results} sources={verificationDraft.value.sources}
+                  limitations={[...verificationDraft.value.context.limitations, ...verificationDraft.value.report.limitations]} />
+                {!run.accepted && <button type="button" className={buttonStyles.primary} disabled={pending} onClick={() => void operate(async () => {
+                  await update({ action: "accept-verification", verificationId: run.id });
+                  setVerificationDraft(undefined);
+                })}>Accept reviewed findings</button>}
+              </div>}
+            </>}
+          </article>)}
         </section>}
         {detail.verification.map(record => {
-          const head = observed?.attempt === record.requestId ? observed.data.head
-            : record.requestId === null ? detail.definition?.revision
-            : currentHead?.key === record.id ? currentHead.head : undefined;
+          const current = freshness[record.id];
+          const outdated = Boolean(current && implementationEvidenceChanged(record.evidence.acceptedObservation ?? record.evidence, current));
           const satisfied = record.results.filter(result => result.outcome === "satisfied").length;
           return <article key={record.id} className="space-y-2 rounded-md border border-border p-3 text-sm">
           <h3 className="font-semibold">Verification at <code>{record.implementationRevision.slice(0, 12)}</code></h3>
-          <p>{satisfied} of {record.results.length} criteria satisfied</p>
-          {head && head !== record.implementationRevision && <p role="status">Outdated. The implementation revision changed.</p>}
-          {head === null && <p role="status">Current revision evidence is unavailable.</p>}
-          <ul className="list-disc space-y-1 ps-5">{record.results.map(result => <li key={result.criterion}>
-            Criterion {result.criterion} · {result.outcome.replaceAll("-", " ")} · {result.findings}</li>)}</ul>
+          <p>Reviewed {new Date(record.createdAt).toLocaleString()} · {record.proposalRevision ? `Proposal revision ${record.proposalRevision}` : "Proposal revision unrecorded"}</p>
+          <p>{satisfied} of {record.results.length} criteria satisfied in the recorded review</p>
+          <p role="status">{current === undefined ? "Historical verification. Current revision unchecked." : current === null ? "Current revision evidence unavailable." :
+            outdated ? `Outdated. ${current.head !== record.implementationRevision ? "The implementation revision changed." : "The checks or repository state changed."}` :
+            `Current at the observed revision, checked ${new Date(current.observedAt).toLocaleString()}.`}</p>
+          <details><summary>Recorded implementation evidence</summary><EvidenceObservation evidence={record.evidence} /></details>
+          <CriterionFindings results={record.results} sources={record.evidence.supportingEvidence} limitations={record.evidence.limitations} />
           <div className="flex flex-wrap gap-2">
-            {record.results.some(result => result.outcome !== "satisfied") && detail.state === "accepted" &&
-              <button type="button" className={buttonStyles.secondary} onClick={() => {
+            <button type="button" className={buttonStyles.secondary} disabled={pending} onClick={() => void operate(async () => {
+              const evidence = await conversationRequest<ImplementationEvidence>(`${detailAt(detail.id)}&verificationHead=${record.id}`).catch(() => null);
+              setFreshness(previous => ({ ...previous, [record.id]: evidence }));
+            })}>Check current revision</button>
+            {record.requestId && record.results.some(result => result.outcome !== "satisfied") && detail.state === "accepted" &&
+              <button type="button" className={buttonStyles.secondary} disabled={pending || !current || outdated} onClick={() => {
                 setCorrection(record.id);
+                setMode("correction");
                 implementationKey.current = undefined;
-              }}>Include findings in correction brief</button>}
-            <button type="button" disabled={pending || Boolean(head && head !== record.implementationRevision)}
+              }}>Prepare correction for this pull request</button>}
+            <button type="button" disabled={pending || !current || outdated}
               className={buttonStyles.secondary} onClick={() => void operate(async () => {
               const knowledge = await action<{ id: string }>({ action: "retain", id: detail.id, recordId: record.id });
               router.push(`/advisor/knowledge?proposal=${encodeURIComponent(knowledge.id)}`);
             })}>Review findings as knowledge</button>
           </div>
         </article>})}
+        {detail.nextVerificationOffset !== null && <button type="button" className={buttonStyles.secondary} disabled={pending}
+          onClick={() => void operate(async () => {
+            const page = await conversationRequest<{ records: Detail["verification"]; nextOffset: number | null }>(
+              `${detailAt(detail.id)}&verificationOffset=${detail.nextVerificationOffset}`);
+            setDetail({ ...detail, verification: [...new Map([...detail.verification, ...page.records].map(record => [record.id, record])).values()],
+              nextVerificationOffset: page.nextOffset });
+          })}>Load older verification records</button>}
       </>}
     </section>
   </div>;

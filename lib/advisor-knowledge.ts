@@ -37,7 +37,7 @@ export function parseKnowledge(markdown:string,path:string):KnowledgeDocument{
  }catch{throw Error("knowledge_invalid")}
 }
 export type KnowledgeQuery=z.infer<typeof knowledgeQuerySchema>;
-export function knowledgeApplicability(metadata: KnowledgeEntry["metadata"], query: KnowledgeQuery) {
+export function knowledgeApplicability(metadata: KnowledgeEntry["metadata"], query: KnowledgeQuery): "matching_revision" | "review_revision" | "revision_unspecified" {
  const subjects = [
   { kind: "workflow", id: query.workflowId, revision: query.workflowRevision },
   { kind: "agent", id: query.agentId, revision: query.agentRevision },
@@ -48,10 +48,111 @@ export function knowledgeApplicability(metadata: KnowledgeEntry["metadata"], que
  });
  return subjects.length ? subjects.every(Boolean) ? "matching_revision" : "review_revision" : "revision_unspecified";
 }
-export function searchKnowledge(entries:KnowledgeEntry[],query:KnowledgeQuery){
- const {offset=0,limit=10}=query,terms=(query.query??"").toLowerCase().split(/\s+/).filter(Boolean);
- const matched=entries.filter(({metadata:m,body})=>(!query.type||m.type===query.type)&&(!query.status||m.status===query.status)&&(!query.workflowId||m.workflowIds.includes(query.workflowId))&&(!query.agentId||m.agentIds.includes(query.agentId))&&(!query.tags||query.tags.every(tag=>m.tags.includes(tag)))&&terms.every(term=>`${m.id} ${m.title} ${m.tags.join(" ")} ${body}`.toLowerCase().includes(term))).sort((a,b)=>a.metadata.id.localeCompare(b.metadata.id));
- const results=matched.slice(offset,offset+limit).map(({metadata,path,fileSha,revision,body})=>({metadata,path,fileSha,revision,applicability:knowledgeApplicability(metadata,query),excerpt:body.replace(/\s+/g," ").slice(0,240)}));
- while(Buffer.byteLength(JSON.stringify(results))>96000)results.pop();
- return {results,nextOffset:offset+results.length<matched.length?offset+results.length:null,untrusted:true};
+
+export type KnowledgeLifecycle = {
+ effectiveStatus: KnowledgeQuery["status"] | "unchecked";
+ supersededBy: { id: string; title: string; revision: string; fileSha: string; sourceUrl?: string }[];
+ warnings: string[];
+};
+type ProjectedEntry = KnowledgeEntry & { lifecycle: KnowledgeLifecycle };
+
+/** Resolve relationships within one authoritative Git snapshot. Published documents stay immutable. */
+export function projectKnowledge(entries: readonly KnowledgeEntry[]): ProjectedEntry[] {
+ const byId = new Map(entries.map(entry => [entry.metadata.id, entry]));
+ const successors = new Map<string, Set<string>>();
+ const warnings = new Map<string, Set<string>>();
+ const review = new Set<string>();
+ function warn(id: string, message: string) {
+  const messages = warnings.get(id) ?? new Set<string>();
+  messages.add(message);
+  warnings.set(id, messages);
+ }
+ for (const { metadata } of entries) {
+  const links = metadata.relationships ?? [];
+  for (const link of links) {
+   if (!byId.has(link.id)) warn(metadata.id, `Missing related entry ${link.id}.`);
+  }
+  for (const id of new Set([...metadata.supersedes, ...links.filter(link => link.kind === "supersedes").map(link => link.id)])) {
+   if (!byId.has(id) || id === metadata.id || metadata.stage === "rejected") {
+    warn(metadata.id, `Supersession of ${id} could not be applied.`);
+    continue;
+   }
+   const incoming = successors.get(id) ?? new Set<string>();
+   incoming.add(metadata.id);
+   successors.set(id, incoming);
+  }
+ }
+ function reachable(id: string) {
+  const seen = new Set<string>();
+  const pending = [...successors.get(id) ?? []];
+  while (pending.length) {
+   const next = pending.pop()!;
+   if (seen.has(next)) continue;
+   seen.add(next);
+   pending.push(...successors.get(next) ?? []);
+  }
+  return seen;
+ }
+ const paths = new Map([...byId.keys()].map(id => [id, reachable(id)]));
+ for (const [id, following] of paths) {
+  if (following.has(id)) {
+   review.add(id);
+   warn(id, "Cyclic supersession requires review.");
+  }
+  const latest = [...following].filter(next => !paths.get(next)?.size);
+  if (latest.length > 1) {
+   warn(id, "Multiple superseding entries require review.");
+   for (const next of latest) {
+    review.add(next);
+    warn(next, `Competing supersession of ${id} requires review.`);
+   }
+  }
+  if (following.size && latest.length === 0) warn(id, "No final superseding entry could be established.");
+ }
+ return entries.map(entry => {
+  const { id, status } = entry.metadata;
+  const direct = [...successors.get(id) ?? []].filter(next => next !== id).sort();
+  const supersededBy = direct.slice(0, 12).map(next => {
+   const { metadata, revision, fileSha, sourceUrl } = byId.get(next)!;
+   return { id: next, title: metadata.title, revision, fileSha, sourceUrl };
+  });
+  const effectiveStatus = status === "superseded" ? status : review.has(id) ? "review_required" : direct.length ? "superseded" : status;
+  return { ...entry, lifecycle: { effectiveStatus, supersededBy, warnings: [...warnings.get(id) ?? []].slice(0, 12) } };
+ });
+}
+
+export function knowledgeCandidates(entries: readonly KnowledgeEntry[], query: KnowledgeQuery) {
+ return projectKnowledge(entries).filter(({ metadata, lifecycle }) => {
+  const status = lifecycle.effectiveStatus;
+  return (query.status ? status === query.status : query.includeHistorical || status === "active" || status === "resolved") &&
+   (!query.type || metadata.type === query.type) &&
+   (!query.workflowId || metadata.workflowIds.includes(query.workflowId)) &&
+   (!query.agentId || metadata.agentIds.includes(query.agentId)) &&
+   (!query.tags || query.tags.every(tag => metadata.tags.includes(tag)));
+ });
+}
+
+export function knowledgeExcerpt(entry: ProjectedEntry, query: KnowledgeQuery, excerpt: string) {
+ const { metadata, path, fileSha, revision, sourceUrl, lifecycle } = entry;
+ return { metadata, path, fileSha, revision, sourceUrl, lifecycle, applicability: knowledgeApplicability(metadata, query), excerpt };
+}
+
+export function knowledgePage<T extends ReturnType<typeof knowledgeExcerpt> & { score?: number }>(matches: T[], query: KnowledgeQuery) {
+ const { offset = 0, limit = 10 } = query;
+ const applicability = { matching_revision: 2, revision_unspecified: 1, review_revision: 0 };
+ const exact = query.query?.trim().toLowerCase();
+ matches.sort((a, b) => Number(b.metadata.id === exact) - Number(a.metadata.id === exact) ||
+  applicability[b.applicability] - applicability[a.applicability] || (b.score ?? 0) - (a.score ?? 0) || a.metadata.id.localeCompare(b.metadata.id));
+ const results = matches.slice(offset, offset + limit);
+ while (results.length > 1 && Buffer.byteLength(JSON.stringify(results)) > 96_000) results.pop();
+ return { results, nextOffset: offset + results.length < matches.length ? offset + results.length : null, untrusted: true };
+}
+
+export function searchKnowledge(entries: KnowledgeEntry[], query: KnowledgeQuery) {
+ const terms = (query.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+ const matches = knowledgeCandidates(entries, query).flatMap(entry => {
+  const text = `${entry.metadata.id} ${entry.metadata.title} ${entry.metadata.tags.join(" ")} ${entry.body}`.toLowerCase();
+  return terms.every(term => text.includes(term)) ? [knowledgeExcerpt(entry, query, entry.body.replace(/\s+/g, " ").slice(0, 240))] : [];
+ });
+ return knowledgePage(matches, query);
 }

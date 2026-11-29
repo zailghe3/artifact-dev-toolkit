@@ -128,7 +128,7 @@ In the ADT database, run the following as the database administrator after insta
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
 ```
 
-Deploy Runtime before the Worker. Runtime creates the disposable embedding table when it observes the installed extension. Required database migrations apply on installations with and without pgvector. The signed readiness response and the `runtime_started` log use the same Runtime release number. The log also includes the build SHA.
+Deploy Runtime before the Worker. Runtime creates the disposable embedding table on authorised refresh or rebuild. Required database migrations apply on installations with and without pgvector. The signed readiness response and the `runtime_started` log use the same Runtime release number. The log also includes the build SHA.
 
 Configure these optional Runtime settings for the published knowledge index.
 
@@ -143,6 +143,8 @@ Configure these optional Runtime settings for the published knowledge index.
 
 OpenAI uses the OpenAI embeddings endpoint on the Connection's fixed trusted origin. Ollama uses the existing Runtime allowlist and an embedding-capable model. Runtime uses a separately selected embedding model and the Connection's existing vault authentication. Confirm the configured dimensions with the provider. Queries and chunks use bounded inputs, and ADT labels lexical results when the selected embedding capability is unavailable.
 
-Use the knowledge index status and refresh actions as an authorised policy administrator. Run refresh until the indexed chunk count matches the current chunk count. Rebuild after changing the embedding model or dimensions to replace the derived vectors. Refresh observes changes to the Git branch and invalidates deleted or superseded content. If an embedding request fails, retrieval uses lexical search while failed chunks await retry.
+Open **Diagnostics & maintenance → Knowledge retrieval** or **Advisor → Knowledge** to inspect capability and progress. Missing binaries, a disabled extension, inaccessible extension objects, incomplete provider configuration and indexing failures leave ordinary ADT functionality and lexical retrieval available. Ask a database administrator to correct extension schema and access problems. Runtime uses its existing limited database role and can use the public extension types and functions when granted the required privileges.
+
+As a policy administrator, run **Refresh index** until the embedded count matches the current chunk count. Each refresh advances a bounded batch and keeps completed embeddings. The configured Connection, model, dimensions, failure count and retry eligibility appear in the panel. Changing embedding configuration starts a new indexed set. **Rebuild index** replaces the derived vectors and is useful for a deliberate rebuild. Both actions check the current Git branch. Search resolves supersession directly from Git even while semantic indexing is incomplete.
 
 For recovery, keep the Git repository and required Runtime schema. The derived search and embedding tables can be rebuilt from the published knowledge. Restore PostgreSQL with a compatible extension and the matching Runtime key directory. If rolling back across Runtime migration revisions, follow the matched database and key restore procedure above. Removing the embedding settings keeps lexical search available.

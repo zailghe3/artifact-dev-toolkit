@@ -12,7 +12,7 @@ import { validateAgentMcpGrants } from "@/lib/mcp-tool-service";
 import type { RepositoryAccessContext } from "@/lib/repository-authorization";
 
 export async function writeReviewedDefinition(
-  access: RepositoryAccessContext, kind: "agent" | "workflow", value: unknown, revision: string,
+  access: RepositoryAccessContext, kind: "agent" | "workflow", value: unknown, revision: string, exact = false,
 ) {
   const repository = createWorkflowDefinitionRepository(access);
   if (kind === "agent") {
@@ -28,7 +28,7 @@ export async function writeReviewedDefinition(
       if (!artifact) throw new Error("prompt_not_found");
       if (artifact.type !== "prompt") throw new Error("prompt_not_prompt_artifact");
     }
-    return repository.updateAgent(definition, revision);
+    return repository.updateAgent(exact ? hydrated : definition, revision);
   }
 
   const definition = workflowDefinitionSchema.parse(value);

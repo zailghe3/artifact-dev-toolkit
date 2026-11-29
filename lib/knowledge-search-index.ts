@@ -4,19 +4,12 @@ import type { RunRepositoryContext } from "./workflow-storage.ts";
 import { agentDigest } from "./agent-journal.ts";
 import { assertNoSecrets } from "./artifact-repository.ts";
 import type { GitHubKnowledgeRepository } from "./advisor-knowledge-repository.ts";
-import { knowledgeApplicability, searchKnowledge, type KnowledgeEntry, type KnowledgeQuery } from "./advisor-knowledge.ts";
-import { KNOWLEDGE_CHUNK_VERSION } from "../adt-runtime/src/knowledge-search-contract.ts";
+import { knowledgeCandidates, knowledgeExcerpt, knowledgePage, searchKnowledge, type KnowledgeEntry, type KnowledgeQuery } from "./advisor-knowledge.ts";
+import { KNOWLEDGE_CHUNK_VERSION, type KnowledgeIndexStatus } from "../adt-runtime/src/knowledge-search-contract.ts";
 import type { KnowledgeEmbedder } from "./knowledge-embeddings.ts";
 
-type KnowledgeSource = Pick<GitHubKnowledgeRepository, "read" | "search" | "snapshot">;
-type IndexStatus = {
-  revision: string;
-  documents: number;
-  chunks: number;
-  embedded: number;
-  failed: number;
-  semantic: "ready" | "pgvector_unavailable" | "embedding_not_configured" | "embedding_unavailable" | "index_incomplete";
-};
+type KnowledgeSource = Pick<GitHubKnowledgeRepository, "read" | "search" | "snapshot" | "revision">;
+type VectorState = "usable" | Extract<KnowledgeIndexStatus["semantic"], `pgvector_${string}`>;
 type Chunk = { hash: string; position: number; content: string };
 
 export function knowledgeChunks(entry: KnowledgeEntry): Chunk[] {
@@ -43,12 +36,14 @@ export class KnowledgeSearchIndex {
   private readonly db: PostgresWorkflowDatabase;
   private readonly source: KnowledgeSource;
   private readonly resolveEmbedder: () => Promise<KnowledgeEmbedder | undefined>;
+  private readonly configuration: () => KnowledgeIndexStatus["configuration"];
 
   constructor(db: PostgresWorkflowDatabase, context: RunRepositoryContext, source: KnowledgeSource,
-    resolveEmbedder: () => Promise<KnowledgeEmbedder | undefined>) {
+    resolveEmbedder: () => Promise<KnowledgeEmbedder | undefined>, configuration: () => KnowledgeIndexStatus["configuration"] = () => null) {
     this.db = db;
     this.source = source;
     this.resolveEmbedder = resolveEmbedder;
+    this.configuration = configuration;
     this.scope = agentDigest([context.repositoryId, context.installationId, context.owner.toLowerCase(),
       context.repository.toLowerCase(), context.branch, context.root]);
   }
@@ -99,18 +94,26 @@ export class KnowledgeSearchIndex {
   }
 
   /** Optional derived schema. The required migration ledger never records skipped extension DDL. */
-  private async vectorAvailable() {
+  private async vectorState(initialize: boolean): Promise<{ state: VectorState; initialized: boolean }> {
     const capability = await this.db.prepare(`SELECT EXISTS (
+      SELECT 1 FROM pg_available_extensions WHERE name='vector'
+    ) AS available, EXISTS (SELECT 1 FROM pg_extension WHERE extname='vector') AS installed, EXISTS (
       SELECT 1 FROM pg_extension x JOIN pg_namespace n ON n.oid=x.extnamespace
       WHERE x.extname='vector' AND n.nspname='public' AND has_schema_privilege(n.oid,'USAGE')
-    ) AS installed,EXISTS (
+        AND has_type_privilege(to_regtype('public.vector'),'USAGE')
+        AND has_function_privilege(to_regprocedure('public.vector_dims(public.vector)'),'EXECUTE')
+        AND has_function_privilege(to_regprocedure('public.cosine_distance(public.vector,public.vector)'),'EXECUTE')
+    ) AS accessible,EXISTS (
       SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('adt_runtime.knowledge_embeddings')
         AND attname='embedding' AND atttypid=to_regtype('public.vector') AND NOT attisdropped
     ) AS initialized`)
-      .first<{ installed: boolean; initialized: boolean }>();
-    if (!capability?.installed) return false;
-    if (!capability.initialized) {
+      .first<{ available: boolean; installed: boolean; accessible: boolean; initialized: boolean }>();
+    if (!capability?.available) return { state: "pgvector_binaries_missing", initialized: false };
+    if (!capability.installed) return { state: "pgvector_disabled", initialized: false };
+    if (!capability.accessible) return { state: "pgvector_inaccessible", initialized: false };
+    if (!capability.initialized && initialize) {
       await this.db.transaction(async db => {
+        await db.prepare("SELECT pg_advisory_xact_lock(hashtext('adt_runtime.knowledge_embeddings'))").run();
         // Extension removal can remove the vector column. Restore the disposable projection as a unit.
         const rebuild = await db.prepare(`SELECT to_regclass('adt_runtime.knowledge_embeddings') IS NOT NULL AND NOT EXISTS (
           SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('adt_runtime.knowledge_embeddings')
@@ -136,7 +139,7 @@ export class KnowledgeSearchIndex {
         )`).run();
       });
     }
-    return true;
+    return { state: "usable", initialized: capability.initialized || initialize };
   }
 
   private async indexBatch(embedder: KnowledgeEmbedder) {
@@ -183,36 +186,51 @@ export class KnowledgeSearchIndex {
     const counts = await this.db.prepare(`SELECT
       (SELECT count(*) FROM knowledge_search_documents WHERE repository_scope=?) AS documents,
       (SELECT count(*) FROM knowledge_search_chunks WHERE repository_scope=?) AS chunks
-      ${key ? `,(SELECT count(*) FROM knowledge_embeddings WHERE repository_scope=? AND embedding_key=? AND status='ready') AS embedded,
-        (SELECT count(*) FROM knowledge_embeddings WHERE repository_scope=? AND embedding_key=? AND status='failed') AS failed` : ""}`)
-      .bind(this.scope, this.scope, ...(key ? [this.scope, key, this.scope, key] : []))
-      .first<{ documents: number; chunks: number; embedded?: number; failed?: number }>();
-    return { documents: counts?.documents ?? 0, chunks: counts?.chunks ?? 0, embedded: counts?.embedded ?? 0, failed: counts?.failed ?? 0 };
+      ${key ? `, (SELECT count(*) FROM knowledge_embeddings WHERE repository_scope=? AND embedding_key=? AND status='ready') AS embedded,
+        (SELECT count(*) FROM knowledge_embeddings WHERE repository_scope=? AND embedding_key=? AND status='failed') AS failed,
+        (SELECT count(*) FROM knowledge_embeddings WHERE repository_scope=? AND embedding_key=? AND status='indexing' AND next_attempt_at>now()) AS indexing,
+        (SELECT min(next_attempt_at) FROM knowledge_embeddings WHERE repository_scope=? AND embedding_key=?
+          AND status<>'ready' AND next_attempt_at>now()) AS retry_at` : ""}`)
+      .bind(this.scope, this.scope, ...(key ? [this.scope, key, this.scope, key, this.scope, key, this.scope, key] : []))
+      .first<{ documents: number; chunks: number; embedded?: number; failed?: number; indexing?: number; retry_at?: string }>();
+    return { documents: counts?.documents ?? 0, chunks: counts?.chunks ?? 0, embedded: counts?.embedded ?? 0,
+      failed: counts?.failed ?? 0, indexing: counts?.indexing ?? 0,
+      retryAt: counts?.retry_at ? new Date(counts.retry_at).toISOString() : null };
   }
 
-  private async semantic(revision: string, action: "status" | "refresh" | "rebuild") {
+  private async semantic(revision: string | null, action: "status" | "refresh" | "rebuild") {
+    const indexedRevision = await this.db.prepare("SELECT revision FROM knowledge_search_heads WHERE repository_scope=?")
+      .bind(this.scope).first<string>("revision");
+    const base = { revision, indexedRevision: indexedRevision ?? null, lexical: "available" as const };
+    let configuration: KnowledgeIndexStatus["configuration"] = null;
+    let vector: Awaited<ReturnType<KnowledgeSearchIndex["vectorState"]>>;
+    try { configuration = this.configuration(); } catch { /* The resolver reports invalid configuration. */ }
+    try { vector = await this.vectorState(action !== "status"); }
+    catch { vector = { state: "pgvector_inaccessible", initialized: false }; }
+    if (vector.state !== "usable") {
+      return { status: { ...base, ...await this.counts(), configuration, semantic: vector.state }, embedder: undefined };
+    }
     let embedder: KnowledgeEmbedder | undefined;
-    let mode: IndexStatus["semantic"] = "embedding_unavailable";
+    let mode: KnowledgeIndexStatus["semantic"] = "embedding_unavailable";
     try {
-      if (!await this.vectorAvailable()) mode = "pgvector_unavailable";
-      else if (!(embedder = await this.resolveEmbedder())) mode = "embedding_not_configured";
+      if (!(embedder = await this.resolveEmbedder())) mode = "embedding_not_configured";
       else {
+        if (configuration) configuration = { ...configuration, provider: embedder.provider };
         if (action === "rebuild") await this.db.prepare("DELETE FROM knowledge_embeddings WHERE repository_scope=?").bind(this.scope).run();
         const available = action === "status" || await this.indexBatch(embedder);
-        const counts = await this.counts(embedder.key);
+        const counts = await this.counts(vector.initialized ? embedder.key : undefined);
         mode = !available || counts.failed > 0 ? "embedding_unavailable"
-          : counts.chunks === counts.embedded ? "ready" : "index_incomplete";
-        return { status: { revision, ...counts, semantic: mode }, embedder: mode === "ready" && counts.embedded ? embedder : undefined };
+          : vector.initialized && revision && revision === indexedRevision && counts.chunks === counts.embedded ? "ready" : "index_incomplete";
+        return { status: { ...base, ...counts, configuration, semantic: mode }, embedder: mode === "ready" && counts.embedded ? embedder : undefined };
       }
     } catch {
-      // Unavailable optional schema, provider or vault does not interrupt lexical retrieval.
-      mode = "embedding_unavailable";
+      mode = embedder ? "pgvector_inaccessible" : "embedding_unavailable";
     }
-    return { status: { revision, ...await this.counts(), semantic: mode }, embedder: undefined };
+    return { status: { ...base, ...await this.counts(), configuration, semantic: mode }, embedder: undefined };
   }
 
-  async manage(action: "status" | "refresh" | "rebuild"): Promise<IndexStatus> {
-    const { revision } = await this.sync(action === "rebuild");
+  async manage(action: "status" | "refresh" | "rebuild"): Promise<KnowledgeIndexStatus> {
+    const revision = action === "status" ? await this.source.revision().catch(() => null) : (await this.sync(action === "rebuild")).revision;
     return (await this.semantic(revision, action)).status;
   }
 
@@ -228,7 +246,7 @@ export class KnowledgeSearchIndex {
     }
     try {
       const text = query.query?.trim() ?? "";
-      const indexed = await this.semantic(snapshot.revision, text ? "refresh" : "status");
+      const indexed = await this.semantic(snapshot.revision, "status");
       let vector: string | undefined;
       let mode = indexed.status.semantic;
       if (text && indexed.embedder) {
@@ -240,7 +258,7 @@ export class KnowledgeSearchIndex {
           mode = "embedding_unavailable";
         }
       }
-      const ranked = await this.ranked(query, snapshot.revision, text, vector,
+      const ranked = await this.ranked(query, snapshot.revision, snapshot.documents, text, vector,
         vector ? indexed.embedder!.key : undefined);
       return { ...ranked, revision: snapshot.revision, invalidCount: snapshot.invalidCount,
         retrieval: { mode: vector ? "hybrid" : "lexical", semantic: mode } };
@@ -250,60 +268,37 @@ export class KnowledgeSearchIndex {
     }
   }
 
-  private async ranked(query: KnowledgeQuery, revision: string, text: string, vector?: string, key?: string) {
-    const { offset = 0, limit = 10 } = query;
-    const metadata = "d.document->'metadata'";
-    const values: unknown[] = [text, text, ...(vector ? [vector, key] : []), this.scope, revision];
-    const where: string[] = [];
-    if (query.status) {
-      where.push(`${metadata}->>'status'=?`);
-      values.push(query.status);
-    } else where.push(`${metadata}->>'status'<>'superseded'`);
-    if (query.type) {
-      where.push(`${metadata}->>'type'=?`);
-      values.push(query.type);
-    }
-    for (const [id, key] of [[query.workflowId, "workflowIds"], [query.agentId, "agentIds"]] as const) {
-      if (id) {
-        where.push(`jsonb_exists(${metadata}->'${key}',?)`);
-        values.push(id);
-      }
-    }
-    if (query.tags?.length) {
-      where.push(`jsonb_exists_all(${metadata}->'tags',?::text[])`);
-      values.push(query.tags);
-    }
+  private async ranked(query: KnowledgeQuery, revision: string, documents: KnowledgeEntry[], text: string, vector?: string, key?: string) {
+    const candidates = new Map(knowledgeCandidates(documents, query).map(entry => [entry.metadata.id, entry]));
+    if (!candidates.size) return knowledgePage([], query);
 
     const { results } = await this.db.prepare(`WITH query AS (
       SELECT websearch_to_tsquery('simple',?) AS terms,?::text AS text ${vector ? ",?::public.vector AS embedding,?::text AS model_key" : ""}
     ), matches AS (
-      SELECT d.knowledge_id,d.file_sha,${metadata} AS metadata,d.document->>'path' AS path,c.content,
-        d.knowledge_id=q.text AS exact,ts_rank_cd(c.searchable,q.terms,32) AS lexical,
+      SELECT d.knowledge_id,d.file_sha,c.content,
+        d.knowledge_id=lower(q.text) AS exact,ts_rank_cd(c.searchable,q.terms,32) AS lexical,
         ${vector ? "1-(e.embedding OPERATOR(public.<=>) q.embedding)" : "NULL::double precision"} AS similarity
       FROM knowledge_search_heads h JOIN knowledge_search_documents d USING (repository_scope)
       JOIN knowledge_search_chunks c USING (repository_scope,knowledge_id) CROSS JOIN query q
-      ${vector ? `LEFT JOIN knowledge_embeddings e USING (repository_scope,knowledge_id,content_hash)` : ""}
-      WHERE h.repository_scope=? AND h.revision=? AND ${where.join(" AND ")}
-        ${vector ? "AND (e.embedding_key=q.model_key OR e.embedding_key IS NULL)" : ""}
+      ${vector ? `LEFT JOIN knowledge_embeddings e ON e.repository_scope=c.repository_scope AND e.knowledge_id=c.knowledge_id
+        AND e.content_hash=c.content_hash AND e.embedding_key=q.model_key AND e.status='ready'` : ""}
+      WHERE h.repository_scope=? AND h.revision=? AND d.knowledge_id=ANY(?::text[])
     ), best AS (
       SELECT DISTINCT ON (knowledge_id) *,lexical+GREATEST(0,COALESCE(similarity,0))/2 AS score
       FROM matches CROSS JOIN query q WHERE q.text='' OR exact OR lexical>0 OR similarity>=0.20
       ORDER BY knowledge_id,exact DESC,score DESC,content
-    ) SELECT knowledge_id,file_sha,metadata,path,left(content,480) AS excerpt,lexical,similarity
-      FROM best ORDER BY exact DESC,score DESC,knowledge_id LIMIT ? OFFSET ?`)
-      .bind(...values, limit + 1, offset).all<{ knowledge_id: string; file_sha: string; metadata: string; path: string;
-        excerpt: string; lexical: number; similarity: number | null }>();
+    ) SELECT knowledge_id,file_sha,left(content,480) AS excerpt,score,lexical,similarity FROM best`)
+      .bind(text, text, ...(vector ? [vector, key] : []), this.scope, revision, [...candidates.keys()])
+      .all<{ knowledge_id: string; file_sha: string; score: number; excerpt: string; lexical: number; similarity: number | null }>();
     const current = await this.db.prepare("SELECT revision FROM knowledge_search_heads WHERE repository_scope=?")
       .bind(this.scope).first<string>("revision");
     if (current !== revision) throw new Error("knowledge_index_head_changed");
 
-    const selected = results.slice(0, limit).map(row => {
-      const metadata = JSON.parse(row.metadata) as KnowledgeEntry["metadata"];
-      return { metadata, path: row.path, fileSha: row.file_sha, revision, excerpt: row.excerpt, applicability: knowledgeApplicability(metadata, query),
-        scores: { lexical: row.lexical, semantic: row.similarity } };
+    const matches = results.map(row => {
+      const entry = candidates.get(row.knowledge_id);
+      if (!entry || entry.fileSha !== row.file_sha) throw new Error("knowledge_index_head_changed");
+      return { ...knowledgeExcerpt(entry, query, row.excerpt), score: row.score, scores: { lexical: row.lexical, semantic: row.similarity } };
     });
-    selected.sort((a, b) => Number(b.applicability === "matching_revision") - Number(a.applicability === "matching_revision"));
-    while (Buffer.byteLength(JSON.stringify(selected)) > 96_000) selected.pop();
-    return { results: selected, nextOffset: selected.length < results.length ? offset + selected.length : null, untrusted: true };
+    return knowledgePage(matches, query);
   }
 }

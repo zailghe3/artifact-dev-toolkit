@@ -8,6 +8,7 @@ import {
 } from "@/components/DiagnosticsDomains";
 import { DiagnosticsMaintenanceProvider, MaintenanceDuePanel } from "@/components/DiagnosticsMaintenance";
 import { DiagnosticsObservations } from "@/components/DiagnosticsObservations";
+import { KnowledgeIndexStatusPanel } from "@/components/KnowledgeIndexStatus";
 import { PageHeader } from "@/components/Ui";
 import { requireDiagnosticsAccess } from "@/lib/auth";
 import { codexRunnerAttemptDigest, parseWorkflowAttemptCoordinates } from "@/lib/codex-runner-correlation";
@@ -55,6 +56,7 @@ export default async function DiagnosticsPage({ searchParams }: { searchParams: 
           {Object.entries(diagnosticDomainTitles).map(([id, title]) => (
             <a className="adt-button adt-button-secondary" href={`#${id}`} key={id}>{title}</a>
           ))}
+          <a className="adt-button adt-button-secondary" href="#knowledge-index">Knowledge retrieval</a>
           <a className="adt-button adt-button-secondary" href="#maintenance">Maintenance</a>
         </nav>
         <div className="grid gap-4">
@@ -74,6 +76,7 @@ export default async function DiagnosticsPage({ searchParams }: { searchParams: 
           <Suspense fallback={<PendingDomain id="codex-runner" />}>
             <RunnerDomain initial={observations.runner} expectedDigest={expectedDigest} />
           </Suspense>
+          <KnowledgeIndexStatusPanel />
           <MaintenanceDuePanel />
         </div>
           </ArtifactValidationProvider>

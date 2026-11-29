@@ -49,6 +49,7 @@
   "lib/github-content-write.ts",
   "lib/github-pull-requests.ts",
   "lib/github-request.ts",
+  "lib/guided-implementation.ts",
   "lib/knowledge-embeddings.ts",
   "lib/knowledge-search-index.ts",
   "lib/langgraph-checkpoints.ts",
