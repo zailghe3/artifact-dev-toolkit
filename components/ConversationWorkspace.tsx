@@ -215,10 +215,10 @@ function Turn({ turn, selected, onSelect, showSelection, onChanged, onEvidenceAd
       </p> : null}
       {turn.status === "rejected" && <p className="text-sm text-muted-foreground">The result was rejected and the Run ended.</p>}
       <WorkflowRunActivity runId={turn.runId} status={turn.status} />
-      <WorkflowResponseStream key={turn.generation} runId={turn.runId} status={turn.status} generation={turn.generation}
-        committed={turn.content?.items.flatMap(item => item.kind === "display" ? [item.section.id] : [])} onAdvanced={onEvidenceAdvanced} />
       <WorkflowRunContentView runId={turn.runId} page={turn.content} sections={turn.sections} focusSection={sectionId} references={references}
         onChanged={onChanged} onEvidenceAdvanced={onEvidenceAdvanced} />
+      <WorkflowResponseStream key={turn.generation} runId={turn.runId} status={turn.status} generation={turn.generation}
+        committed={turn.content?.items.flatMap(item => item.kind === "display" ? [item.section.id] : [])} onAdvanced={onEvidenceAdvanced} />
       {external && <a className={`${buttonStyles.secondary} mt-3`} href={external} target="_blank" rel="noopener noreferrer">Open Run output</a>}
       {showSelection && (turn.status === "succeeded" || turn.status === "rejected") && <button type="button" aria-pressed={selected} className={`${buttonStyles.subtle} mt-2 text-xs`}
         onClick={onSelect}>{selected ? "Exact exchange selected" : "Include exact exchange in next message"}</button>}
@@ -307,6 +307,7 @@ function ConversationThread({ view, id, preselected, draftScope, focus, onChange
   const pane = useRef<HTMLDivElement>(null);
   const pinnedToBottom = useRef(!focus);
   const didFocus = useRef(false);
+  const observedRunStatus = useRef<ConversationTurn["status"]>(undefined);
   const reads = useRef<AbortController>(null);
   const draftKey = `adt:turn:${draftScope}:${id ?? `${view}:${preselected ? targetKey(preselected) : "new"}`}`;
 
@@ -376,6 +377,11 @@ function ConversationThread({ view, id, preselected, draftScope, focus, onChange
   const newest = data?.turns.find(turn => turn.id === data.head?.id);
   const status = data?.conversation.status ?? newest?.status;
   const active = status && !isTerminalTurn(status);
+  useEffect(() => {
+    const previous = observedRunStatus.current;
+    observedRunStatus.current = status;
+    if (previous && status && previous !== status) onChanged();
+  }, [onChanged, status]);
   useEffect(() => {
     if (!id) return;
     const timer = setInterval(() => { if (document.visibilityState !== "hidden") void reload(); }, active ? 2_000 : 12_000);
@@ -649,6 +655,7 @@ export function ConversationWorkspace({ view, id, preselected, draftScope, focus
   view: ConversationView; id?: string; preselected?: ConversationTarget; draftScope: string; focus?: Focus;
 }) {
   const [refresh, setRefresh] = useState(0);
+  const refreshHistory = useCallback(() => setRefresh(value => value + 1), []);
   const advisor = view === "/advisor";
   return <div className="mx-auto max-w-[90rem]">
     <header className="mb-4 flex flex-wrap items-center justify-between gap-2">
@@ -658,7 +665,7 @@ export function ConversationWorkspace({ view, id, preselected, draftScope, focus
     <div className="grid min-w-0 overflow-hidden rounded-xl border border-border bg-background lg:grid-cols-[16rem_minmax(0,1fr)] xl:grid-cols-[18rem_minmax(0,1fr)]">
       <ConversationHistory view={view} id={id} refresh={refresh} />
       <ConversationThread key={id ? `${id}:${focus?.turnId ?? ""}:${focus?.sectionId ?? ""}` : (preselected ? targetKey(preselected) : "new")}
-        view={view} id={id} preselected={preselected} focus={focus} draftScope={draftScope} onChanged={() => setRefresh(value => value + 1)} />
+        view={view} id={id} preselected={preselected} focus={focus} draftScope={draftScope} onChanged={refreshHistory} />
     </div>
   </div>;
 }
