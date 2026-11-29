@@ -83,7 +83,7 @@ test("Worker review, managed publication and continuation, grounded read-only ve
   const approvedBase = sha("managed baseline");
   let base = approvedBase;
   const prs = new Map(), jobs = new Map(), branches = new Map(), runnerStarts = [], gitMutations = [], stages = [];
-  let verifierTurns = 0, forge = false, unavailablePull = false, continuation = true;
+  let verifierTurns = 0, forge = false, unavailablePull = false, unavailableDefinitions = false, continuation = true;
   const definitionWrites = new Map();
   const expiry = () => new Date(Date.now() + 60_000).toISOString();
   let login = "reviewer";
@@ -168,6 +168,7 @@ test("Worker review, managed publication and continuation, grounded read-only ve
       const name = path.slice(`${library}/contents`.length + 1);
       if (!name) return json([]);
       if (method === "GET") {
+        if (unavailableDefinitions && (name === "agents" || name === "workflows")) return json({}, 503);
         const file = definitions.get(name);
         if (file) return json(file);
         const entries = [...definitions.keys()].filter(key => key.startsWith(`${name}/`)).map(path => ({ path, name: path.split("/").at(-1), type: "file" }));
@@ -382,6 +383,9 @@ test("Worker review, managed publication and continuation, grounded read-only ve
     await Promise.all([action(publish), action({ ...publish, requestId: crypto.randomUUID() })]);
     assert.equal(gitMutations.filter(item => item === path).length, 1);
     const reconcile = { action: "reconcile", id, revision: 1 };
+    unavailableDefinitions = true;
+    assert.equal((await action(reconcile)).definitionObservations[0].status, "unavailable");
+    unavailableDefinitions = false;
     const observed = await action(reconcile);
     assert.equal(observed.definitionObservations[0].status, kind === "agent" ? "matching" : "unchanged");
     if (kind === "agent") assert.equal(observed.publication.provenance, "observed-in-git");

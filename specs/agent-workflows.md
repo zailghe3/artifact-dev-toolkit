@@ -55,6 +55,7 @@
 - Codex conversation continuation is distinct from Workflow context selection: continuation reuses an eligible prior Codex conversation while graph handoff remains the new turn input.
 - Continuation relationships are explicit, frozen, structurally constrained, and never fall back to silently starting a replacement conversation.
 - Managed Codex continuation additionally requires the previously validated managed repository/publication association.
+- An Advisor correction binds the previous Run, Codex job and managed pull request to the exact reviewed head. The Runner checks the source and approved base revisions before preparing the workspace. A replacement or a reviewed change of baseline uses the proposal lifecycle. [Review Advisor evidence and proposals](../docs/advisor-improvements.md#review-and-implement)
 
 ## 5. Durable execution
 
@@ -115,6 +116,7 @@
 
 - A read-only policy on an Agent, Workflow, or reused Workflow restricts the enclosing Run. A Workflow can explicitly choose standard authority, subject to any read-only declarations from its Agents or reused Workflows. Advisor and Conversations use the same policy.
 - Runtime freezes and enforces read-only policy at admission and execution. Read-only Runs permit explicitly granted native ADT reads and reject external tool grants, Codex execution and continuation, and managed publication. Historical Advisor protections remain in force.
+- Proposal verification can use a single-Agent, read-only Workflow. Runtime links the verification Run to an accepted proposal revision and observed implementation evidence. Criterion results become accepted findings after a human reviews them against current evidence.
 - Read-only Workflows may produce reviewable Improvement and Artifact Proposals. An accepted proposal confers only approval of the exact proposed revision.
 - Approval of repository publication or of a separate implementation Run requires its own currently authorised action.
 - Knowledge Proposal passes its incoming output through unchanged. Each activation confirmed by the successful execution can expose an independently reviewable response section with stable source provenance. It grants no model publication authority.

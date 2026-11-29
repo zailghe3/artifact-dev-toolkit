@@ -42,9 +42,9 @@ Artifact and Advisor Markdown use a single YAML mapping between standalone `---`
 - Optional references: `workflowIds`, `agentIds`, `runIds`, `related`, `supersedes`, and `evidence` objects containing `source` and `revision`. Optional timestamps are quoted ISO UTC strings `createdAt` and `updatedAt`.
 - Markdown, including YAML frontmatter, must fit within 32 KiB. Unknown metadata, mismatched IDs, self-references and invalid reference syntax are rejected.
 - `active` means current reviewed knowledge. `resolved` records a completed investigation or implementation. `superseded` marks replaced knowledge. The body must distinguish recommendations, accepted decisions, implementation evidence and measured outcomes; status alone proves none of those claims.
-- Links in `related` and `supersedes` identify other stable knowledge IDs. Publishing a replacement does not mutate the older entry; marking it superseded requires its own review and publication.
-- Optional stage, applicability, verification date, typed relationships and evidence source fields retain the provenance of published observations and decisions. Search results distinguish an applicable revision from one that needs review.
-- Proposal overlap checks identify related published entries for human review. Updating or superseding knowledge goes through the same explicit Git publication path.
+- Links in `related`, `supersedes` and typed `relationships` identify stable knowledge IDs. A published `supersedes` relationship retires the earlier entry from current retrieval. The older Git document remains available for historical lookup. Cycles and competing replacements require review. Contradiction, duplication and support retain their own meanings.
+- Optional `stage`, `applicableRevisions`, `verifiedAt`, typed `relationships` and `evidenceSources` retain the provenance of observations and decisions. Current searches rank matching revisions ahead of uncertain applicability before choosing pages.
+- Proposal overlap checks include an existing entry with the same stable ID and show related candidates for human review. Each update or replacement requires explicit Git publication approval.
 - Git revision history preserves prior content. Search is deterministic and includes lifecycle filters; a historical finding is not automatically current evidence.
 
 ```markdown
