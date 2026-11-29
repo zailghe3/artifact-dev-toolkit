@@ -20,35 +20,48 @@ const guidance: Record<KnowledgeIndexStatus["semantic"], { title: string; detail
   ready: { title: "Semantic search ready", detail: "Search can combine lexical matches with embeddings for the indexed Git revision." },
 };
 
+async function readIndexStatus(action?: "refresh" | "rebuild", signal?: AbortSignal): Promise<
+  { status: KnowledgeIndexStatus } | { error: string; forbidden?: boolean }
+> {
+  const unavailable = "Knowledge index status is unavailable.";
+  try {
+    const response = await fetch("/api/advisor/knowledge/index", {
+      cache: "no-store", signal, ...(action ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action }) } : {}),
+    });
+    if (response.ok) return { status: await response.json() as KnowledgeIndexStatus };
+    const failure = await response.json().catch(() => undefined) as { error?: string } | undefined;
+    return { error: failure?.error ?? unavailable, forbidden: response.status === 403 };
+  } catch {
+    return { error: unavailable };
+  }
+}
+
 export function KnowledgeIndexStatusPanel() {
   const [status, setStatus] = useState<KnowledgeIndexStatus>();
   const [pending, setPending] = useState(true);
   const [error, setError] = useState("");
   const [confirmRebuild, setConfirmRebuild] = useState(false);
-  const load = useCallback(async (action?: "refresh" | "rebuild", signal?: AbortSignal) => {
-    setPending(true);
-    setError("");
-    try {
-      const response = await fetch("/api/advisor/knowledge/index", {
-        cache: "no-store", signal, ...(action ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action }) } : {}),
-      });
-      if (!response.ok) {
-        if (response.status === 403) setStatus(previous => previous && { ...previous, canMaintain: false });
-        const failure = await response.json().catch(() => undefined) as { error?: string } | undefined;
-        throw new Error(failure?.error);
-      }
-      setStatus(await response.json());
-    } catch (failure) {
-      if (!signal?.aborted) setError(failure instanceof Error && failure.message ? failure.message : "Knowledge index status is unavailable.");
-    } finally {
-      if (!signal?.aborted) setPending(false);
+  const show = useCallback((result: Awaited<ReturnType<typeof readIndexStatus>>) => {
+    if ("status" in result) setStatus(result.status);
+    else {
+      if (result.forbidden) setStatus(previous => previous && { ...previous, canMaintain: false });
+      setError(result.error);
     }
+    setPending(false);
   }, []);
   useEffect(() => {
     const controller = new AbortController();
-    void load(undefined, controller.signal);
+    void readIndexStatus(undefined, controller.signal).then(result => {
+      if (!controller.signal.aborted) show(result);
+    });
     return () => controller.abort();
-  }, [load]);
+  }, [show]);
+
+  function requestStatus(action?: "refresh" | "rebuild") {
+    setPending(true);
+    setError("");
+    void readIndexStatus(action).then(show);
+  }
 
   const message = status && guidance[status.semantic];
   const remaining = status ? Math.max(0, status.chunks - status.embedded - status.failed - status.indexing) : 0;
@@ -71,15 +84,15 @@ export function KnowledgeIndexStatusPanel() {
       {status.revision !== status.indexedRevision && <p>{status.revision ? "The index is behind the current Git revision." : "The current Git revision could not be checked."}</p>}
     </>}
     <div className="flex flex-wrap gap-2">
-      <button type="button" className={buttonStyles.secondary} disabled={pending} onClick={() => void load()}>Check readiness</button>
+      <button type="button" className={buttonStyles.secondary} disabled={pending} onClick={() => requestStatus()}>Check readiness</button>
       {status?.canMaintain && <>
-        <button type="button" className={buttonStyles.secondary} disabled={pending} onClick={() => { setConfirmRebuild(false); void load("refresh"); }}>Refresh index</button>
+        <button type="button" className={buttonStyles.secondary} disabled={pending} onClick={() => { setConfirmRebuild(false); requestStatus("refresh"); }}>Refresh index</button>
         <button type="button" className={buttonStyles.secondary} disabled={pending} onClick={() => setConfirmRebuild(!confirmRebuild)}>Rebuild index</button>
       </>}
     </div>
     {status?.canMaintain && confirmRebuild && <div className="flex flex-wrap items-center gap-2">
       <p>Rebuilding replaces cached embeddings. Lexical search stays available while the index is rebuilt.</p>
-      <button type="button" className={buttonStyles.primary} disabled={pending} onClick={() => { setConfirmRebuild(false); void load("rebuild"); }}>Confirm rebuild</button>
+      <button type="button" className={buttonStyles.primary} disabled={pending} onClick={() => { setConfirmRebuild(false); requestStatus("rebuild"); }}>Confirm rebuild</button>
     </div>}
   </section>;
 }
