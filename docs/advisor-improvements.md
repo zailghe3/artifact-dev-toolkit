@@ -42,7 +42,7 @@ An empty proposal array is valid. The saved Artifact schema covers prompt, snipp
 
 - [Evidence review](../test-fixtures/advisor-workflows/evidence-review.workflow.json) displays structured recommendations and opens an improvement for review.
 - [Reusable Artifact](../test-fixtures/advisor-workflows/reusable-artifact.workflow.json) records a complete generated Artifact for separate review and publication.
-- A managed implementation Workflow can follow either review. Configure the existing Codex Runner Agent for the selected repository and include a managed pull request block when GitHub review is desired.
+- [Managed implementation](../test-fixtures/advisor-workflows/managed-implementation.workflow.json) uses the approved brief in a standard Workflow with a configured Codex Runner Agent and publishes a draft pull request through the existing managed publication block.
 - To reuse a prior investigation, compare current execution metadata with the published finding's Agent or Workflow revision before recommending another change.
 
 ## Freeze published knowledge at admission

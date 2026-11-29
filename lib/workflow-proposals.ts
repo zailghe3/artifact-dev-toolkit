@@ -211,6 +211,14 @@ export class WorkflowProposals {
     publication?: { artifactId: string; fileSha: string; commitSha: string; commitUrl: string } |
       { definitionId: string; definitionKind: "agent" | "workflow"; fileSha: string } |
       { artifactId: string; fileSha: string; observedGitRevision: string }) {
+    const row = await this.row(id);
+    const document = view(row).document;
+    if ((state === "published") !== Boolean(publication) ||
+        publication && "artifactId" in publication &&
+          (document.kind !== "artifact-proposal" || document.metadata.id !== publication.artifactId) ||
+        publication && "definitionId" in publication &&
+          (document.kind !== "improvement-proposal" || document.target.id !== publication.definitionId ||
+            document.target.kind !== publication.definitionKind)) throw new Error("proposal_conflict");
     const write = await this.db.prepare(`UPDATE workflow_proposals SET state=?,publication=?::jsonb,updated_at=now()
       WHERE id=? AND repository_scope=? AND publication_request_id=? AND published_by=? AND state='publishing'`)
       .bind(state, publication ? JSON.stringify(publication) : null, id, this.key, requestId, actor).run();
@@ -219,6 +227,9 @@ export class WorkflowProposals {
   }
 
   async reconcileArtifact(id: string, revision: number, artifact: { artifactId: string; fileSha: string; observedGitRevision: string }) {
+    const document = view(await this.row(id)).document;
+    if (document.kind !== "artifact-proposal" || document.metadata.id !== artifact.artifactId ||
+        document.expectedRevision === artifact.fileSha) throw new Error("proposal_conflict");
     const write = await this.db.prepare(`UPDATE workflow_proposals SET state='published',publication=?::jsonb,updated_at=now()
       WHERE id=? AND repository_scope=? AND accepted_revision=? AND kind='artifact-proposal' AND state IN ('publishing','uncertain')`)
       .bind(JSON.stringify(artifact), id, this.key, revision).run();
@@ -249,6 +260,8 @@ export class WorkflowProposals {
   }
 
   async verify(id: string, recordId: string, requestId: string | null, revision: string, results: VerificationResult[], evidence: unknown, actor: number) {
+    if (!evidence || typeof evidence !== "object" || !("head" in evidence) || evidence.head !== revision ||
+        (requestId !== null) !== ("pullRequestNumber" in evidence)) throw new Error("proposal_conflict");
     await this.db.transaction(async db => {
       const row = await this.row(id, db);
       if (!row.accepted_revision || !["accepted","published","superseded"].includes(row.state)) throw new Error("proposal_conflict");

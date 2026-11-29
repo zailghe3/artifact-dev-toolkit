@@ -55,6 +55,7 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
   const [workflow, setWorkflow] = useState("");
   const [instructions, setInstructions] = useState("");
   const [correction, setCorrection] = useState<string>();
+  const [currentHead, setCurrentHead] = useState<{ key: string; head: string | null }>();
   const [observed, setObserved] = useState<{ attempt: string | null; data: Observation }>();
   const [results, setResults] = useState<VerificationResult[]>([]);
   const [history, setHistory] = useState<{ revision: number; document: WorkflowProposal }>();
@@ -85,6 +86,19 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
       failure => { if (active) setError(String(failure.message)); });
     return () => { active = false; };
   }, [selected]);
+
+  const latestReview = detail?.verification[0];
+  const proposalId = detail?.id;
+  const reviewedAttempt = latestReview?.requestId;
+  const latestReviewId = latestReview?.id;
+  useEffect(() => {
+    if (!proposalId || !latestReviewId || !reviewedAttempt) return;
+    let active = true;
+    void conversationRequest<Observation>(`${detailAt(proposalId)}&attempt=${reviewedAttempt}`).then(
+      value => { if (active) setCurrentHead({ key: latestReviewId, head: value.head }); },
+      () => { if (active) setCurrentHead({ key: latestReviewId, head: null }); });
+    return () => { active = false; };
+  }, [proposalId, reviewedAttempt, latestReviewId]);
 
   async function operate(work: () => Promise<void>) {
     if (pending) return;
@@ -291,10 +305,16 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
               setObserved(undefined);
             })}>Record criterion results</button>
         </section>}
-        {detail.verification.map(record => <article key={record.id} className="space-y-2 rounded-md border border-border p-3 text-sm">
+        {detail.verification.map(record => {
+          const head = observed?.attempt === record.requestId ? observed.data.head
+            : record.requestId === null ? detail.definition?.revision
+            : currentHead?.key === record.id ? currentHead.head : undefined;
+          const satisfied = record.results.filter(result => result.outcome === "satisfied").length;
+          return <article key={record.id} className="space-y-2 rounded-md border border-border p-3 text-sm">
           <h3 className="font-semibold">Verification at <code>{record.implementationRevision.slice(0, 12)}</code></h3>
-          {observed?.attempt === record.requestId && observed.data.head !== record.implementationRevision &&
-            <p role="status">Outdated. The pull request head has changed.</p>}
+          <p>{satisfied} of {record.results.length} criteria satisfied</p>
+          {head && head !== record.implementationRevision && <p role="status">Outdated. The implementation revision changed.</p>}
+          {head === null && <p role="status">Current revision evidence is unavailable.</p>}
           <ul className="list-disc space-y-1 ps-5">{record.results.map(result => <li key={result.criterion}>
             Criterion {result.criterion} · {result.outcome.replaceAll("-", " ")} · {result.findings}</li>)}</ul>
           <div className="flex flex-wrap gap-2">
@@ -303,12 +323,13 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
                 setCorrection(record.id);
                 implementationKey.current = undefined;
               }}>Include findings in correction brief</button>}
-            <button type="button" disabled={pending} className={buttonStyles.secondary} onClick={() => void operate(async () => {
+            <button type="button" disabled={pending || Boolean(head && head !== record.implementationRevision)}
+              className={buttonStyles.secondary} onClick={() => void operate(async () => {
               const knowledge = await action<{ id: string }>({ action: "retain", id: detail.id, recordId: record.id });
               router.push(`/advisor/knowledge?proposal=${encodeURIComponent(knowledge.id)}`);
             })}>Review findings as knowledge</button>
           </div>
-        </article>)}
+        </article>})}
       </>}
     </section>
   </div>;

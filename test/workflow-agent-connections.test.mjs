@@ -34,8 +34,9 @@ test('Agent POST and PUT preserve granular fail-closed Codex validation for disa
  for(const route of routes){
   const compact=route.replace(/\s/g,"");
   assert.match(compact,/!connection\|\|\(!connection\.enabled&&connection\.adapter!=="codex-runner"\)/);
-  assert.match(compact,/connection\.adapter==="codex-runner"\)await validateCodexRunnerAgentOptions/);
-  assert.ok(compact.indexOf('validateAgentForConnection(hydrated,connection)') < compact.search(/validateCodexRunnerAgentOptions\(definition\.adapterOptions,(auth\.)?access\.repositoryId\)/));
+  assert.match(compact,/connection\.adapter==="codex-runner"\)awaitvalidateCodexRunnerAgentOptions/);
+  const adapterValidation=compact.search(/validateAgentForConnection\((base|hydrated),connection\)/);
+  assert.ok(adapterValidation >= 0 && adapterValidation < compact.search(/validateCodexRunnerAgentOptions\(definition\.adapterOptions,(auth\.)?access\.repositoryId\)/));
  }
 });
 

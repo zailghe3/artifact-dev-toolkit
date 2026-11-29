@@ -202,3 +202,67 @@ test("citation validity and proposal reviews remain scoped and durable across da
   await proposals.finishArtifact(id, requestId, 10, "uncertain");
   assert.equal((await proposals.claimArtifact(id, 2, crypto.randomUUID(), 10)).claimed, false);
 });
+
+test("accepted improvements freeze their implementation request and exact criterion evidence", { skip: !plain }, async t => {
+  const pool = runtimePostgresPool({ connectionString: plain });
+  t.after(() => pool.end());
+  const db = new PostgresWorkflowDatabase(pool);
+  const storage = new D1WorkflowRunStorage(db);
+  const scope = { ...context, repositoryId: 132 };
+  const origin = run({ repositoryContext: scope });
+  await storage.createRun(origin);
+  await storage.ensureGraphActivation(origin.id, "analyse", "improvement-origin");
+  await storage.claimGraphNode(origin.id, "analyse", "Investigate", "improvement-origin");
+  await storage.completeStep(origin.id, "analyse", 1, 1, "Evidence");
+  await storage.completeRun(origin.id, "analyse", "Evidence");
+  const { agentDigest } = await import("../../lib/agent-journal.ts");
+  const repositoryScope = agentDigest([scope.repositoryId, scope.installationId, scope.owner, scope.repository, scope.branch, scope.root]);
+  const proposalId = "e".repeat(64);
+  const proposal = { version: 1, kind: "improvement-proposal", title: "Record timeout evidence", summary: "Preserve outcomes",
+    target: { kind: "code", id: "adt-runtime", repository: "acme/managed-code", revision: main }, evidence: [],
+    problem: "Execution timeout details are missing", proposedChange: "Record safe timing diagnostics", expectedBenefit: "Symptoms are observable",
+    risks: [], dependencies: [], acceptanceCriteria: ["No execution content is included"], verificationApproach: "Inspect structured diagnostics",
+    effort: "small", priority: "medium" };
+  await db.prepare("INSERT INTO workflow_proposal_outputs VALUES (?,?,?,1,?,?,2,?)")
+    .bind(origin.id,"result","offer","analyse","improvement-origin",JSON.stringify(proposal)).run();
+  await db.prepare("INSERT INTO workflow_proposals(id,repository_scope,run_id,activation_id,kind) VALUES (?,?,?,?,'improvement-proposal')")
+    .bind(proposalId,repositoryScope,origin.id,"result").run();
+  await db.prepare("INSERT INTO workflow_proposal_revisions(proposal_id,revision,document) VALUES (?,1,?)")
+    .bind(proposalId, JSON.stringify(proposal)).run();
+
+  const current = new WorkflowProposals(db, scope);
+  const requestId = crypto.randomUUID();
+  const managed = { environmentKey: "runner", managed: true, owner: "acme", repository: "managed-code",
+    repositoryId: 211, installationId: 90, baseBranch: "main" };
+  const implementation = run({ repositoryContext: scope, initialInput: "Human-approved brief",
+    managedCodeRepositoryContexts: { analyst: managed } });
+  await storage.createRun(implementation);
+  await assert.rejects(current.linkImplementation(proposalId, 1, requestId, implementation, 1), /proposal_conflict/);
+  await current.update(proposalId, 1, "review", 1);
+  await current.update(proposalId, 1, "accept", 1);
+  await assert.rejects(current.linkImplementation(proposalId, 1, requestId, {
+    ...implementation, managedCodeRepositoryContexts: { analyst: { ...managed, repository: "other" } },
+  }, 1), /permission_denied/);
+  await current.linkImplementation(proposalId, 1, requestId, implementation, 1);
+  await current.linkImplementation(proposalId, 1, requestId, implementation, 1);
+  await assert.rejects(current.linkImplementation(proposalId, 1, requestId, {
+    ...implementation, initialInput: "Changed brief",
+  }, 1), /proposal_conflict/);
+  assert.equal((await current.detail(proposalId)).attempts.length, 1);
+
+  await storage.ensureGraphActivation(implementation.id, "analyse", "implementation");
+  await storage.claimGraphNode(implementation.id, "analyse", implementation.initialInput, "implementation");
+  await storage.completeStep(implementation.id, "analyse", 1, 1, "Change completed");
+  await storage.completeRun(implementation.id, "analyse", "Change completed");
+  const recordId = crypto.randomUUID();
+  const results = [{ criterion: 1, outcome: "not-verifiable", findings: "CI output is unavailable." }];
+  const observed = { head: next, pullRequestNumber: 12, state: "open", merged: false,
+    observedAt: new Date().toISOString(), checks: null, codeRunStatus: "succeeded" };
+  await assert.rejects(current.verify(proposalId, recordId, requestId, main, results, observed, 1), /proposal_conflict/);
+  await current.verify(proposalId, recordId, requestId, next, results, observed, 1);
+  await assert.rejects(current.verify(proposalId, recordId, requestId, next,
+    [{ ...results[0], outcome: "satisfied" }], observed, 1), /proposal_conflict/);
+  const observedReview = (await current.detail(proposalId)).verification[0];
+  assert.equal(observedReview.implementationRevision, next);
+  assert.equal(observedReview.results[0].outcome, "not-verifiable");
+});
