@@ -120,7 +120,7 @@ test('missing references retain actual IDs; repair and compatibility preflight a
 test('copy, import and editor hydration preserve v2 forms and presentation settings',()=>{
  roundTrip(workflow([
   {id:'brief',blockType:'human-input',blockVersion:2,config:{question:'Supply the brief',fields:[{id:'length',type:'number',label:'Length',minimum:0,default:0}]}},
-  agentNode('write','actual-agent',4,{responseVisibility:'visible',executionOverrides:['model','reasoningEffort']}),
+  agentNode('write','actual-agent',4,{context:{publishOutput:false,includeRunInput:false,includeNodeOutputs:[]},responseVisibility:'visible',executionOverrides:['model','reasoningEffort']}),
   {id:'result',blockType:'display-output',blockVersion:2,config:{label:'Draft',presentation:{mode:'writing',format:'markdown',documentType:'Proposal'}}},
  ]));
 });
