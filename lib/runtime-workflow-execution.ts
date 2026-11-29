@@ -1,3 +1,6 @@
+import { workflowKnowledgeContext } from "./workflow-knowledge-context.ts";
+import { isProposalBlock } from "../adt-runtime/src/advisor-proposal-contract.ts";
+import { recordWorkflowProposals } from "./workflow-proposals.ts";
 import type { Pool } from "../adt-runtime/src/postgres.ts";
 import { advanceGenericGraph, type GraphExecutionRequest } from "../adt-runtime/src/langgraph.ts";
 import { PostgresWorkflowDatabase } from "../adt-runtime/src/workflow-database.ts";
@@ -32,6 +35,7 @@ export type WorkflowExecutionOptions = {
   vaultFor(database: WorkflowD1Database, repositoryId: number): D1ProviderCredentialVault;
   credential(context: RunRepositoryContext): Promise<RepositoryCredential>;
   managedCredential(run: WorkflowRun, stepId: string, capability: "write" | "pull_requests"): Promise<RepositoryCredential>;
+  nativeDataFor?(database: PostgresWorkflowDatabase): import("./adt-data-services.ts").NativeAdtDataAccess;
   onError?(stage: string): void;
 };
 
@@ -80,13 +84,14 @@ export function createWorkflowCoordinator(options: WorkflowExecutionOptions) {
       if (String(url) !== localGraphUrl + "agent") throw new Error("invalid_graph_endpoint");
       const { inputText, ...scope } = payload as GraphNodeAuthorityScope & { inputText: string };
       const result = await executeWorkflowGraphNode(options.env, scope, inputText, {
-        database, vault, suspendedRunMs: suspended, repositoryCredential: options.credential, managedCredential: options.managedCredential,
+        database, vault, nativeData: options.nativeDataFor?.(database), suspendedRunMs: suspended, repositoryCredential: options.credential, managedCredential: options.managedCredential,
       });
       return Response.json(result, { status: result.state === "failed" ? 422 : 200 });
     };
+    const knowledge = run.semanticWorkflowSnapshot?.knowledgeQuery ? await workflowKnowledgeContext(database, run.id) : undefined;
     const request: GraphExecutionRequest = {
       protocolVersion: "adt-runtime-v1", capability: "langgraph:graph", requestId: run.id,
-      runId: run.id, initialInput: run.initialInput, plan: plan as GraphExecutionRequest["plan"],
+      runId: run.id, initialInput: run.initialInput + (knowledge?.text ?? ""), plan: plan as GraphExecutionRequest["plan"],
       checkpointGateway: { url: localGraphUrl + "checkpoint", authority: localAuthority },
       nodeGateway: { url: localGraphUrl + "agent" },
     };
@@ -123,15 +128,17 @@ export function createWorkflowCoordinator(options: WorkflowExecutionOptions) {
       if (!latest) throw new Error("workflow_output_unverified");
       const terminal = plan.nodes.find(node => node.id === plan.terminalNodeId);
       const attempt = latest.attempts.filter(item => item.stepId === plan.terminalNodeId && item.status === "succeeded").at(-1);
+      const proposalTerminal = terminal !== undefined && isProposalBlock(terminal.blockType);
       const output = terminal?.blockType === "knowledge-proposal"
         ? await actions.terminalOutput(latest, plan.terminalNodeId, result.terminalActivationId, result.outputText)
-        : terminal?.blockType === "display-output"
+        : terminal?.blockType === "display-output" || proposalTerminal
           ? { text: result.terminalActivationId === undefined ? undefined : result.outputText, actionId: undefined, url: undefined }
           : { text: attempt?.outputText, url: attempt?.outputExternalUrl, actionId: undefined };
       if (output.text === undefined || output.text !== result.outputText) throw new Error("workflow_output_unverified");
       await database.transaction(async db => {
         await new D1WorkflowRunStorage(db).completeRun(run.id, plan.terminalNodeId, result.outputText, output.url, output.actionId,
-          terminal?.blockType === "display-output" ? result.terminalActivationId : undefined);
+          terminal?.blockType === "display-output" || proposalTerminal ? result.terminalActivationId : undefined);
+        if (plan.nodes.some(node => isProposalBlock(node.blockType))) await recordWorkflowProposals(db, latest.run);
         if (plan.nodes.some(node => node.blockType === "knowledge-proposal")) {
           await new WorkflowResponseActions(db).publish(run.id, output.actionId);
         }

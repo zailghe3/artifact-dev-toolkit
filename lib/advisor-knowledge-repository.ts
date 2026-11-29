@@ -39,18 +39,27 @@ export class GitHubKnowledgeRepository implements KnowledgeReader{
   return {...document,path,fileSha:entry.sha,revision,sourceUrl:`https://github.com/${encodeURIComponent(this.context.owner)}/${encodeURIComponent(this.context.repository)}/blob/${revision}/${path}`};
  }
  async read(id:string){const path=knowledgePath(id),{revision,entries}=await this.namespace(),entry=entries.find(e=>`${KNOWLEDGE_ROOT}/${e.path}`===path);return entry?this.document(entry,revision):undefined}
- async search(query:KnowledgeQuery){
-  if(query.id){const entry=await this.read(query.id);return entry?{available:true,...entry,untrusted:true}:{available:false,reason:"not_found"}}
+ async snapshot(cached: ReadonlyMap<string, KnowledgeEntry> = new Map()){
   const {revision,entries}=await this.namespace();
   if(entries.length>200)throw Error("knowledge_library_limit");
   const documents:KnowledgeEntry[]=[];let invalidCount=0,scannedBytes=0;
   // Bounded concurrency; one immutable revision for the complete scan. No authoritative D1 index.
   for(let offset=0;offset<entries.length;offset+=4){
    const batch=await Promise.all(entries.slice(offset,offset+4).map(async entry=>{
-    try{return await this.document(entry,revision)}catch(error){if(error instanceof Error&&["knowledge_unavailable","permission_denied"].includes(error.message))throw error;invalidCount++;return undefined}
+    try{
+     const previous=cached.get(`${KNOWLEDGE_ROOT}/${entry.path}`);
+     if(previous?.fileSha===entry.sha&&entry.type==="blob"&&entry.mode==="100644")
+      return {...previous,revision,sourceUrl:`https://github.com/${encodeURIComponent(this.context.owner)}/${encodeURIComponent(this.context.repository)}/blob/${revision}/${previous.path}`};
+     return await this.document(entry,revision)
+    }catch(error){if(error instanceof Error&&["knowledge_unavailable","permission_denied"].includes(error.message))throw error;invalidCount++;return undefined}
    }));
    for(const entry of batch)if(entry){documents.push(entry);scannedBytes+=Buffer.byteLength(serializeKnowledge({metadata:entry.metadata,body:entry.body}));if(scannedBytes>2_000_000)throw Error("knowledge_library_limit")}
   }
+  return {documents,revision,invalidCount};
+ }
+ async search(query:KnowledgeQuery){
+  if(query.id){const entry=await this.read(query.id);return entry?{available:true,...entry,untrusted:true}:{available:false,reason:"not_found"}}
+  const {documents,revision,invalidCount}=await this.snapshot();
   return {...searchKnowledge(documents,query),revision,invalidCount};
  }
  /** Trusted application operation only; never registered as an Agent tool. */

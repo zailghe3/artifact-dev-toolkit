@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { Handle, Position, useUpdateNodeInternals, type NodeProps } from "@xyflow/react";
 import { MAX_DECISION_OPTIONS, approvalOutcomeLabels } from "../adt-runtime/src/workflow-interaction-contract";
 import { formFieldsSchema } from "../adt-runtime/src/workflow-form-contract";
+import { isProposalBlock } from "../adt-runtime/src/advisor-proposal-contract";
 import { visualKinds, type DisplayPresentation } from "../adt-runtime/src/workflow-presentation-contract";
 import { workflowBlockRegistry } from "@/lib/workflow-block-registry";
 import { buttonStyles } from "@/components/Ui";
@@ -47,6 +48,7 @@ export function WorkflowInteractiveBlockEditor({
     {label}
   </label>;
 
+  if (isProposalBlock(type)) return null;
   if (type === "display-output") {
     const presentation = config.presentation as DisplayPresentation | undefined;
     return <>{text("label", "Section title (optional)", 160)}

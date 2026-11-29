@@ -3,6 +3,7 @@ import Link from "next/link";
 import {useCallback,useEffect,useState} from "react";
 import {buttonStyles} from "@/components/Ui";
 import {knowledgeDocumentSchema,type KnowledgeDocument,type KnowledgeEntry} from "@/lib/advisor-knowledge";
+import type {KnowledgeOverlap} from "@/lib/advisor-knowledge-services";
 import type {KnowledgeProposal} from "@/lib/advisor-knowledge-proposals";
 
 type Summary=Omit<KnowledgeEntry,"body">&{excerpt:string};
@@ -11,7 +12,9 @@ async function request<T>(url:string,body?:unknown):Promise<T>{
  const response=await fetch(url,body===undefined?{cache:"no-store"}:{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
  const value=await response.json() as T&{error?:string};if(!response.ok)throw Error(value.error??"Knowledge is unavailable.");return value;
 }
-export function AdvisorKnowledge({initialProposalId=""}:{initialProposalId?:string}){
+export function AdvisorKnowledge({initialProposalId="",initialEntryId=""}:{initialProposalId?:string;initialEntryId?:string}){
+ const [retrieval,setRetrieval]=useState<{mode:string;semantic:string}>();
+ const [overlap,setOverlap]=useState<KnowledgeOverlap[]|null>();
  const [evidenceText,setEvidenceText]=useState("[]"),[entryId,setEntryId]=useState("");
  const [query,setQuery]=useState(""),[type,setType]=useState(""),[status,setStatus]=useState(""),[tags,setTags]=useState(""),[workflow,setWorkflow]=useState(""),[agent,setAgent]=useState("");
  const [results,setResults]=useState<Summary[]>([]),[nextOffset,setNextOffset]=useState<number|null>(null),[invalidCount,setInvalidCount]=useState(0),[proposals,setProposals]=useState<KnowledgeProposal[]>([]);
@@ -22,18 +25,36 @@ export function AdvisorKnowledge({initialProposalId=""}:{initialProposalId?:stri
  async function search(offset=0){
   setPending(true);setError("");try{
    const p=new URLSearchParams({query,offset:String(offset),limit:"10"});for(const [key,value] of [["type",type],["status",status],["tags",tags],["workflowId",workflow],["agentId",agent]])if(value)p.set(key,value);
-   const value=await request<{results:Summary[];nextOffset:number|null;invalidCount:number}>(`/api/advisor/knowledge?${p}`);setResults(value.results);setNextOffset(value.nextOffset);setInvalidCount(value.invalidCount);setMessage(value.results.length?"":"No approved knowledge matched.");
+   const value=await request<{results:Summary[];nextOffset:number|null;invalidCount:number;retrieval?:{mode:string;semantic:string}}>(`/api/advisor/knowledge?${p}`);setResults(value.results);setRetrieval(value.retrieval);setNextOffset(value.nextOffset);setInvalidCount(value.invalidCount);setMessage(value.results.length?"":"No approved knowledge matched.");
   }catch(e){setError(e instanceof Error?e.message:"Search failed.")}finally{setPending(false)}
  }
- async function openEntry(id:string){setPending(true);setError("");try{const value=await request<KnowledgeEntry&{available:boolean}>(`/api/advisor/knowledge?id=${encodeURIComponent(id)}`);if(!value.available)throw Error("Knowledge entry not found.");setEntry(value);setEditing(false);setProposal(undefined);setReviewToken("");setReviewed(undefined);setMessage("")}catch(e){setError(e instanceof Error?e.message:"Entry could not be loaded.")}finally{setPending(false)}}
+ const openEntry=useCallback(async(id:string)=>{setPending(true);setError("");try{const value=await request<KnowledgeEntry&{available:boolean}>(`/api/advisor/knowledge?id=${encodeURIComponent(id)}`);if(!value.available)throw Error("Knowledge entry not found.");setEntry(value);setEditing(false);setProposal(undefined);setReviewToken("");setReviewed(undefined);setMessage("")}catch(e){setError(e instanceof Error?e.message:"Entry could not be loaded.")}finally{setPending(false)}},[]);
+ useEffect(()=>{
+  if(!initialEntryId||initialProposalId)return;
+  let active=true;
+  void request<KnowledgeEntry&{available:boolean}>(`/api/advisor/knowledge?id=${encodeURIComponent(initialEntryId)}`)
+   .then(value=>{if(active){if(value.available)setEntry(value);else setError("Knowledge entry not found.");}},
+    failure=>{if(active)setError(failure instanceof Error?failure.message:"Entry could not be loaded.");});
+  return()=>{active=false};
+ },[initialEntryId,initialProposalId]);
  function edit(value:KnowledgeDocument){setDocument(value);setReviewToken("");setReviewed(undefined);setConfirmed(false);setMessage("")}
+ async function discard(){
+  if(!proposal||pending)return;
+  setPending(true);setError("");
+  try {
+   await request<KnowledgeProposal>(`/api/advisor/knowledge/proposals/${proposal.id}`,{action:"discard",revision:proposal.revision});
+   setEditing(false);setReviewToken("");setReviewed(undefined);setMessage("Proposal discarded.");
+   await refreshProposals();
+  } catch (failure) {setError(failure instanceof Error?failure.message:"Discard failed.");}
+  finally {setPending(false);}
+ }
  function startNew(){setDocument(initialDocument());setEvidenceText("[]");setProposal(undefined);setEntry(undefined);setExpectedSha(null);setEditing(true);setReviewToken("");setReviewed(undefined);setMessage("");setError("")}
  async function save(review=false){
   if(pending)return;setPending(true);setError("");setMessage("");setReviewToken("");setReviewed(undefined);
   try{
    const parsed=knowledgeDocumentSchema.safeParse({...document,metadata:{...document.metadata,evidence:JSON.parse(evidenceText)}});if(!parsed.success)throw Error("Enter a valid ID, title, type, status, references and Markdown body.");
    const now=new Date().toISOString();const saved=await request<KnowledgeProposal>("/api/advisor/knowledge/proposals",{document:{...parsed.data,metadata:{...parsed.data.metadata,createdAt:parsed.data.metadata.createdAt??now,updatedAt:now}},expectedSha,...(proposal?{id:proposal.id,revision:proposal.revision}:{})});setProposal(saved);setDocument(saved.document);
-   if(review){const value=await request<{proposal:KnowledgeProposal;reviewToken:string}>(`/api/advisor/knowledge/proposals/${saved.id}`,{action:"review",revision:saved.revision});setReviewed(value.proposal);setReviewToken(value.reviewToken);setConfirmed(false)}else setMessage("Proposal saved. It is not published.");
+   if(review){const value=await request<{proposal:KnowledgeProposal;reviewToken:string;overlap?:KnowledgeOverlap[]|null}>(`/api/advisor/knowledge/proposals/${saved.id}`,{action:"review",revision:saved.revision});setReviewed(value.proposal);setOverlap(value.overlap);setReviewToken(value.reviewToken);setConfirmed(false)}else setMessage("Proposal saved. It is not published.");
    await refreshProposals();
   }catch(e){setError(e instanceof Error?e.message:"Proposal could not be saved.")}finally{setPending(false)}
  }
@@ -43,7 +64,7 @@ export function AdvisorKnowledge({initialProposalId=""}:{initialProposalId?:stri
   catch(e){setError(e instanceof Error?e.message:"Publication outcome is uncertain. Inspect Git before continuing.");try{const values=await refreshProposals();const p=values.find(p=>p.id===reviewed.id);if(p)setProposal(p)}catch{setProposal({...reviewed,state:"uncertain"})}}
   finally{setReviewToken("");setReviewed(undefined);setConfirmed(false);setPending(false)}
  }
- const locked=pending||Boolean(proposal&&["publishing","published","uncertain"].includes(proposal.state));
+ const locked=pending||Boolean(proposal&&["publishing","published","uncertain","discarded"].includes(proposal.state));
  return <div className="mt-6 grid min-w-0 gap-6">
   <p>Approved knowledge lives in Git. Findings and recommendations may be uncertain; an accepted decision does not establish implementation or a verified outcome.</p>
   <form className="grid gap-3 sm:grid-cols-2" onSubmit={event=>{event.preventDefault();void search()}} aria-label="Search approved knowledge">
@@ -56,6 +77,9 @@ export function AdvisorKnowledge({initialProposalId=""}:{initialProposalId?:stri
   </form>
   <form className="flex flex-wrap items-end gap-3" aria-label="Open knowledge by ID" onSubmit={event=>{event.preventDefault();void openEntry(entryId)}}><label>Stable knowledge ID<input className="adt-field" value={entryId} maxLength={80} required pattern="[a-z0-9]+(-[a-z0-9]+)*" onChange={e=>setEntryId(e.target.value)}/></label><button className={buttonStyles.secondary} disabled={pending}>Open entry by ID</button></form>
   {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}{pending&&<p role="status">Working…</p>}
+  {retrieval&&<p role="status" className="text-sm text-muted-foreground">
+   {retrieval.mode==="hybrid"?"Lexical and semantic search":`Lexical search · ${retrieval.semantic.replaceAll("_"," ")}`}
+  </p>}
   {invalidCount>0&&<p role="status">{invalidCount} invalid Git entries were omitted. Validate the knowledge namespace before using them.</p>}
   <ul className="grid gap-3">{results.map(item=><li key={item.metadata.id} className="min-w-0 rounded border p-3"><button className="font-bold underline" disabled={pending} onClick={()=>void openEntry(item.metadata.id)}>{item.metadata.title}</button><p>{item.metadata.id} · {item.metadata.type} · {item.metadata.status}</p><p className="break-words">{item.excerpt}</p><p className="break-all text-sm">Git revision {item.revision}</p></li>)}</ul>
   {nextOffset!==null&&<button className={buttonStyles.secondary} disabled={pending} onClick={()=>void search(nextOffset)}>Next results</button>}
@@ -71,8 +95,23 @@ export function AdvisorKnowledge({initialProposalId=""}:{initialProposalId?:stri
     {(["tags","workflowIds","agentIds","runIds","related","supersedes"] as const).map(key=><label key={key}>{({tags:"Knowledge tags",workflowIds:"Investigated Workflow IDs",agentIds:"Investigated Agent IDs",runIds:"Execution references",related:"Related knowledge IDs",supersedes:"Superseded knowledge IDs"})[key]} (comma separated)<input key={`${proposal?.id??"new"}:${proposal?.revision??0}:${key}`} className="adt-field" defaultValue={document.metadata[key].join(", ")} onChange={e=>edit({...document,metadata:{...document.metadata,[key]:e.target.value.split(",").map(s=>s.trim()).filter(Boolean)}})}/></label>)}
     <label>Markdown content<textarea className="adt-field min-h-64" maxLength={32768} value={document.body} onChange={e=>edit({...document,body:e.target.value})}/></label>
     <details><summary>Investigation provenance, evidence revisions and timestamps</summary><label>Evidence references (JSON)<textarea className="adt-field" value={evidenceText} onChange={e=>{setEvidenceText(e.target.value);setReviewToken("");setReviewed(undefined);setConfirmed(false)}}/></label><pre className="whitespace-pre-wrap break-words text-sm">{JSON.stringify({evidence:document.metadata.evidence,createdAt:document.metadata.createdAt,updatedAt:document.metadata.updatedAt},null,2)}</pre><button type="button" className="underline" onClick={()=>{setEvidenceText("[]");edit({...document,metadata:{...document.metadata,evidence:[]}})}}>Clear suggested evidence</button></details>
-    <div className="flex flex-wrap gap-3"><button type="button" className={buttonStyles.secondary} onClick={()=>void save()}>Save draft</button><button type="button" className={buttonStyles.primary} onClick={()=>void save(true)}>Review publication</button></div>
+    <div className="flex flex-wrap gap-3"><button type="button" className={buttonStyles.secondary} onClick={()=>void save()}>Save draft</button><button type="button" className={buttonStyles.primary} onClick={()=>void save(true)}>Review publication</button>
+    {proposal&&<button type="button" className={buttonStyles.secondary} onClick={()=>void discard()}>Discard saved draft</button>}</div>
    </fieldset>
+   {reviewed&&reviewToken&&overlap===null&&<p className="my-3 text-sm" role="status">Related knowledge could not be checked.</p>}
+   {reviewed&&reviewToken&&Boolean(overlap?.length)&&<section className="mt-4 space-y-2 rounded-md border border-border p-3">
+    <h3 className="font-semibold">Potentially overlapping knowledge</h3>
+    <ul className="space-y-2">{overlap?.map(item=><li key={item.metadata.id} className="space-y-1 text-sm">
+     <a href={`/advisor/knowledge?entry=${encodeURIComponent(item.metadata.id)}`} target="_blank" rel="noreferrer" className="underline">{item.metadata.title}</a>
+     <p>{item.metadata.id===document.metadata.id?"Same entry ID · ":""}{item.metadata.status}{item.metadata.stage?` · ${item.metadata.stage}`:""}{item.metadata.verifiedAt?` · verified ${item.metadata.verifiedAt.slice(0,10)}`:""}</p>
+     <p className="break-words">{item.excerpt}</p>
+     <div className="flex flex-wrap gap-2">
+      <button type="button" className={buttonStyles.secondary} onClick={()=>{setExpectedSha(item.fileSha);edit({...document,metadata:{...document.metadata,id:item.metadata.id}})}}>Update this entry</button>
+      {item.metadata.id!==document.metadata.id&&<><button type="button" className={buttonStyles.secondary} onClick={()=>edit({...document,metadata:{...document.metadata,supersedes:[...new Set([...document.metadata.supersedes,item.metadata.id])]}})}>Supersede this entry</button>
+       <button type="button" className={buttonStyles.secondary} onClick={()=>edit({...document,metadata:{...document.metadata,related:[...new Set([...document.metadata.related,item.metadata.id])]}})}>Keep both and link</button></>}
+     </div>
+    </li>)}</ul>
+   </section>}
    {reviewed&&reviewToken&&<section className="mt-5 grid min-w-0 gap-3 border-t pt-4" aria-label="Confirm knowledge publication"><h3 className="font-bold">Approve this exact Git publication</h3><p className="break-all">Target: advisor/knowledge/{reviewed.document.metadata.id}.md · {reviewed.expectedSha?`replace revision ${reviewed.expectedSha}`:"create new entry"}</p><pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words">{JSON.stringify(reviewed.document.metadata,null,2)}{"\n\n"}{reviewed.document.body}</pre><label className="flex gap-2"><input type="checkbox" checked={confirmed} disabled={pending} onChange={e=>setConfirmed(e.target.checked)}/>I reviewed the metadata and content and approve publishing this document to Git.</label><button type="button" className={buttonStyles.primary} disabled={pending||!confirmed} aria-busy={pending} onClick={()=>void publish()}>{pending?"Publishing…":"Approve and publish to Git"}</button></section>}
    {proposal?.state==="published"&&<button className="mt-3 underline" onClick={()=>void openEntry(proposal.document.metadata.id)}>Open published knowledge</button>}
   </section>}

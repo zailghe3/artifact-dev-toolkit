@@ -31,6 +31,7 @@ const sectionIcons = new Map([
 
 const advisorSections = [
   { label: "Knowledge", href: "/advisor/knowledge" },
+  { label: "Improvements", href: "/advisor/improvements" },
 ];
 
 function navigationSections(pathname: string) {

@@ -1,4 +1,6 @@
 import {z} from "zod";
+import {evidenceSourceSchema} from "../adt-runtime/src/evidence-contract.ts";
+import type {knowledgeQuerySchema} from "../adt-runtime/src/knowledge-search-contract.ts";
 import {parseMarkdownFrontMatter,serializeMarkdownFrontMatter} from "./markdown-front-matter.ts";
 
 export const KNOWLEDGE_ROOT="advisor/knowledge",MAX_KNOWLEDGE_BYTES=32768;
@@ -9,8 +11,12 @@ export const knowledgeMetadataSchema=z.object({
  tags:z.array(z.string().trim().min(1).max(40)).max(16).default([]),status:z.enum(["active","resolved","superseded"]),
  workflowIds:references,agentIds:references,runIds:z.array(z.string().uuid()).max(32).default([]),related:references,supersedes:references,
  evidence:z.array(z.object({revision:z.string().min(1).max(128),source:z.string().min(1).max(240)}).strict()).max(16).default([]),
+ stage:z.enum(["observation","hypothesis","recommendation","accepted","rejected","implemented","verified","practice"]).optional(),
+ applicableRevisions:z.array(z.object({kind:z.enum(["agent","workflow"]),id:knowledgeId,revision:z.string().min(1).max(128)}).strict()).max(24).optional(),
+ relationships:z.array(z.object({kind:z.enum(["supersedes","contradicts","duplicates","supports"]),id:knowledgeId}).strict()).max(24).optional(),
+ evidenceSources:z.array(evidenceSourceSchema).max(16).optional(), verifiedAt:z.iso.datetime().optional(),
  createdAt:z.string().datetime().optional(),updatedAt:z.string().datetime().optional(),
-}).strict().superRefine((v,c)=>{if(v.related.includes(v.id)||v.supersedes.includes(v.id))c.addIssue({code:"custom",message:"An entry cannot reference itself."})});
+}).strict().superRefine((v,c)=>{if(v.related.includes(v.id)||v.supersedes.includes(v.id)||v.relationships?.some(relationship=>relationship.id===v.id))c.addIssue({code:"custom",message:"An entry cannot reference itself."})});
 export const knowledgeDocumentSchema=z.object({metadata:knowledgeMetadataSchema,body:z.string().trim().min(1).max(MAX_KNOWLEDGE_BYTES)}).strict();
 export type KnowledgeDocument=z.infer<typeof knowledgeDocumentSchema>;
 export type KnowledgeEntry=KnowledgeDocument&{path:string;fileSha:string;revision:string;sourceUrl?:string};
@@ -30,11 +36,18 @@ export function parseKnowledge(markdown:string,path:string):KnowledgeDocument{
   return document;
  }catch{throw Error("knowledge_invalid")}
 }
-export type KnowledgeQuery={id?:string;query?:string;type?:string;status?:string;tags?:string[];workflowId?:string;agentId?:string;offset?:number;limit?:number};
+export type KnowledgeQuery=z.infer<typeof knowledgeQuerySchema>;
+export function knowledgeApplicability(metadata: KnowledgeEntry["metadata"], query: KnowledgeQuery) {
+ const applicable = (metadata.applicableRevisions??[]).filter(item => item.kind === "workflow" && item.id === query.workflowId && query.workflowRevision ||
+  item.kind === "agent" && item.id === query.agentId && query.agentRevision);
+ if (!applicable.length) return "revision_unspecified";
+ return applicable.every(item => item.revision === (item.kind === "workflow" ? query.workflowRevision : query.agentRevision))
+  ? "matching_revision" : "review_revision";
+}
 export function searchKnowledge(entries:KnowledgeEntry[],query:KnowledgeQuery){
  const {offset=0,limit=10}=query,terms=(query.query??"").toLowerCase().split(/\s+/).filter(Boolean);
  const matched=entries.filter(({metadata:m,body})=>(!query.type||m.type===query.type)&&(!query.status||m.status===query.status)&&(!query.workflowId||m.workflowIds.includes(query.workflowId))&&(!query.agentId||m.agentIds.includes(query.agentId))&&(!query.tags||query.tags.every(tag=>m.tags.includes(tag)))&&terms.every(term=>`${m.id} ${m.title} ${m.tags.join(" ")} ${body}`.toLowerCase().includes(term))).sort((a,b)=>a.metadata.id.localeCompare(b.metadata.id));
- const results=matched.slice(offset,offset+limit).map(({metadata,path,fileSha,revision,body})=>({metadata,path,fileSha,revision,excerpt:body.replace(/\s+/g," ").slice(0,240)}));
+ const results=matched.slice(offset,offset+limit).map(({metadata,path,fileSha,revision,body})=>({metadata,path,fileSha,revision,applicability:knowledgeApplicability(metadata,query),excerpt:body.replace(/\s+/g," ").slice(0,240)}));
  while(Buffer.byteLength(JSON.stringify(results))>96000)results.pop();
  return {results,nextOffset:offset+results.length<matched.length?offset+results.length:null,untrusted:true};
 }

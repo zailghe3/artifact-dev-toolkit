@@ -79,6 +79,7 @@ async function verifyProductionStartup(t, keyPath, pool) {
   const authSecret = 'postgres-production-startup-test'.repeat(2);
   const child = spawn(process.execPath, [new URL('../../adt-runtime/dist/server.js', import.meta.url).pathname], { env: {
     ADT_RUNTIME_HOST: '127.0.0.1', ADT_RUNTIME_PORT: String(port), ADT_RUNTIME_AUTH_SECRET: authSecret,
+    ADT_RUNTIME_REVISION: 'fixture-runtime-build-revision',
     ADT_RUNTIME_DB_HOST: db.hostname, ADT_RUNTIME_DB_PORT: db.port, ADT_RUNTIME_DB_NAME: db.pathname.slice(1),
     ADT_RUNTIME_DB_USER: decodeURIComponent(db.username), ADT_RUNTIME_DB_PASSWORD: decodeURIComponent(db.password),
     ADT_RUNTIME_ROOT_KEY_FILE: keyPath,
@@ -175,7 +176,16 @@ async function verifyProductionStartup(t, keyPath, pool) {
       await new Promise(resolve => setTimeout(resolve, 150));
     }
     assert.equal(ready, true, diagnostic);
-    assert.equal((await readiness()).readinessAccepted, true);
+    const reported = await readiness();
+    assert.equal(reported.readinessAccepted, true);
+    const startup = diagnostic.split('\n').map(line => {
+      try { return JSON.parse(line); } catch { return null; }
+    }).find(record => record?.event === 'runtime_started');
+    const release = JSON.parse(await (await import('node:fs/promises')).readFile(new URL('../../adt-runtime/release.json', import.meta.url), 'utf8'));
+    assert.equal(startup.runtimeRevision, 'fixture-runtime-build-revision');
+    assert.equal(startup.runtimeReleaseRevision, release.releaseRevision);
+    assert.equal(startup.protocolVersion, `adt-runtime-v${release.protocolVersion}`);
+    assert.equal(startup.port, port);
     const vault = (method, ...args) => runtimeControl(config, {
       operation: 'vault', repositoryId: scope.repositoryId, method, arguments: args,
     });

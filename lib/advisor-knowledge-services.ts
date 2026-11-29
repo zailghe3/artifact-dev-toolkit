@@ -1,3 +1,5 @@
+import {z} from "zod";
+import type {KnowledgeDocument} from "./advisor-knowledge.ts";
 import {GitHubKnowledgeRepository} from "./advisor-knowledge-repository.ts";
 import {createHash} from "node:crypto";
 import {publishClaimedKnowledge,type KnowledgeProposalStore,type KnowledgeActor} from "./advisor-knowledge-proposals.ts";
@@ -13,12 +15,27 @@ export function knowledgeRepositoryContext(access:RepositoryAccessContext):RunRe
 export function createKnowledgeRepository(access:RepositoryAccessContext){return new GitHubKnowledgeRepository(knowledgeRepositoryContext(access),access.installationCredentialProvider)}
 export async function createKnowledgeProposalStore(access:RepositoryAccessContext,actor:KnowledgeActor){
  const scope=knowledgeRepositoryContext(access),sessionActor={...actor,sessionId:createHash("sha256").update(actor.sessionId).digest("hex")};
- const call=<T>(method:"get"|"list"|"save"|"review"|"claim"|"finish",...args:unknown[])=>
+ const call=<T>(method:"get"|"list"|"save"|"review"|"claim"|"finish"|"discard",...args:unknown[])=>
   workflowRuntimeCommand<T>({operation:"knowledge",method,scope,repositoryId:access.repositoryId,actor:sessionActor,arguments:args});
- const store:Pick<KnowledgeProposalStore,"get"|"list"|"save"|"review"|"claimPublication"|"finishPublication">={
-  get:id=>call("get",id),list:()=>call("list"),save:input=>call("save",input),review:(id,revision)=>call("review",id,revision),
+ const store:Pick<KnowledgeProposalStore,"get"|"list"|"save"|"review"|"claimPublication"|"finishPublication"|"discard">={
+  get:id=>call("get",id),discard:(id,revision)=>call("discard",id,revision),list:()=>call("list"),save:input=>call("save",input),review:(id,revision)=>call("review",id,revision),
   claimPublication:(id,revision,token)=>call("claim",id,revision,token),finishPublication:(id,result)=>call("finish",id,result),
  };
  const publish:KnowledgeProposalStore["publish"]=(...args)=>publishClaimedKnowledge(store,...args);
  return {...store,publish};
+}
+
+const overlapSchema=z.object({
+ results:z.array(z.object({metadata:z.object({id:z.string(),title:z.string(),status:z.string(),stage:z.string().optional(),verifiedAt:z.string().optional()}),
+ fileSha:z.string(),revision:z.string(),excerpt:z.string(),applicability:z.string().optional()})).max(8),
+});
+export type KnowledgeOverlap=z.infer<typeof overlapSchema>["results"][number];
+
+export async function knowledgeOverlap(access:RepositoryAccessContext,document:KnowledgeDocument):Promise<KnowledgeOverlap[]>{
+ const scope=knowledgeRepositoryContext(access);
+ const query={query:document.metadata.title.slice(0,120),limit:8};
+ let result:unknown;
+ try {result=await workflowRuntimeCommand({operation:"knowledge.search",repositoryId:scope.repositoryId,scope,query});}
+ catch {result=await createKnowledgeRepository(access).search(query);}
+ return overlapSchema.parse(result).results;
 }

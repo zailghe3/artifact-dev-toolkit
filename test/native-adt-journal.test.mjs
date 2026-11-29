@@ -9,7 +9,7 @@ import {nativeFixture} from './support/native-adt-fixture.mjs';
 
 test('each native tool follows ordinary D1 proposal, admission, result and recovery semantics',async t=>{
  const db=await database(t);
- for(const tool of ADT_DATA_TOOLS){const args=tool==='adt_workflow_read'?{workflowId:'review'}:tool==='adt_execution_read'?{runId:crypto.randomUUID()}:{};const f=await nativeFixture(t,{tool,arguments:args,db});
+ for(const tool of ADT_DATA_TOOLS){const args=tool==='adt_workflow_read'?{workflowId:'review'}:tool==='adt_execution_read'?{runId:crypto.randomUUID()}:tool==='adt_resource_evidence'?{kind:'artifact',id:'fixture'}:{};const f=await nativeFixture(t,{tool,arguments:args,db});
   const outcome=await f.finish();assert.equal(outcome.state,'completed');assert.equal(f.reads,1);assert.equal(f.authorizations,1);assert.equal(f.models,2);const calls=await f.journal.calls(f.id);assert.equal(calls.length,1);assert.equal(calls[0].state,'completed');assert.equal(calls[0].tool_key,tool);assert.doesNotMatch(calls[0].result_json,/SENSITIVE_/);
   assert.equal((await f.step()).state,'completed');assert.equal(f.reads,1);assert.equal(f.models,2);
   assert.equal(adtDataArgumentSchemas[tool].safeParse({...args,repositoryId:99}).success,false);validateToolArguments(adtDataModelSchemas[tool],args);

@@ -115,3 +115,34 @@ For a disposable PostgreSQL integration check, use the Runtime build plus `adt-r
 Do not provision browser-session secrets, GitHub App private signing keys, Codex identity, Docker socket access, or broad Portainer API credentials to Runtime.
 
 Runtime's broader architectural role—including the thin-Worker/private-service direction—is tracked in [Architecture](../ARCHITECTURE.md#key-architectural-invariants). This guide is limited to current PostgreSQL/key operation and recovery.
+
+## Enable semantic knowledge search
+
+Use PostgreSQL 17 with pgvector 0.8.2 or a compatible release. Keep the existing PostgreSQL service, database and persistent volume. An image change must preserve the PostgreSQL major version, data directory ownership and mount paths. Verify the selected image against a restored copy of the existing volume before replacing it.
+
+Back up the PostgreSQL database and matching Runtime key directory before the image or Runtime rollout. Use a PostgreSQL 17 image containing pgvector built for that server and platform. Keep the Runtime login limited to the existing database and its application schema.
+
+In the ADT database, run the following as the database administrator after installing the extension binaries. Runtime needs `USAGE` on the extension schema and its existing schema creation authority.
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
+```
+
+Deploy Runtime before the Worker. Runtime creates the disposable embedding table when it observes the installed extension. Required database migrations apply on installations with and without pgvector. The signed readiness response and the `runtime_started` log use the same Runtime release number. The log also includes the build SHA.
+
+Configure these optional Runtime settings for the published knowledge index.
+
+| Setting | Value |
+| --- | --- |
+| `ADT_RUNTIME_EMBEDDING_CONNECTION` | ID of an authorised OpenAI or Ollama Connection |
+| `ADT_RUNTIME_EMBEDDING_MODEL` | Embedding model on that Connection |
+| `ADT_RUNTIME_EMBEDDING_DIMENSIONS` | Expected model dimensions, from 1 through 4096 |
+| `ADT_RUNTIME_EMBEDDING_BATCH_SIZE` | Chunks per request, from 1 through 8. Defaults to 4 |
+| `ADT_RUNTIME_EMBEDDING_PROTOCOL` | Use `native` for the Ollama embedding endpoint or `openai-compatible` for that same authorised origin's compatible endpoint |
+| `ADT_RUNTIME_EMBEDDING_TIMEOUT_MS` | Provider deadline, from 500 through 10,000 milliseconds. Defaults to 5,000 |
+
+OpenAI uses the OpenAI embeddings endpoint on the Connection's fixed trusted origin. Ollama uses the existing Runtime allowlist and an embedding-capable model. Runtime uses a separately selected embedding model and the Connection's existing vault authentication. Confirm the configured dimensions with the provider. Queries and chunks use bounded inputs, and ADT labels lexical results when the selected embedding capability is unavailable.
+
+Use the knowledge index status and refresh actions as an authorised policy administrator. Run refresh until the indexed chunk count matches the current chunk count. Rebuild after changing the embedding model or dimensions to replace the derived vectors. Refresh observes changes to the Git branch and invalidates deleted or superseded content. If an embedding request fails, retrieval uses lexical search while failed chunks await retry.
+
+For recovery, keep the Git repository and required Runtime schema. The derived search and embedding tables can be rebuilt from the published knowledge. Restore PostgreSQL with a compatible extension and the matching Runtime key directory. If rolling back across Runtime migration revisions, follow the matched database and key restore procedure above. Removing the embedding settings keeps lexical search available.

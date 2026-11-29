@@ -1,3 +1,4 @@
+import { workflowProposalActions } from "./workflow-proposals.ts";
 import type { GraphKnowledgeOutput } from "../adt-runtime/src/langgraph.ts";
 import { MAX_CONVERSATION_INPUT_BYTES } from "../adt-runtime/src/conversation-contract.ts";
 import type { PostgresWorkflowDatabase } from "../adt-runtime/src/workflow-database.ts";
@@ -76,6 +77,8 @@ export class WorkflowResponseActions {
       if (row.response_section === "terminal") final = { ...final, label: section.label, actions: section.actions };
       else sections.push(section);
     }
+    const proposals = await workflowProposalActions(this.database, runId);
+    if (proposals.length) final.actions = [...(final.actions ?? []), ...proposals];
     return [...sections, final];
   }
 

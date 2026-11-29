@@ -1,3 +1,4 @@
+import { ADVISOR_EVIDENCE_CAPABILITY } from "./evidence-contract.js";
 import { ResponseStreams } from "./response-stream.js";
 import { RESPONSE_STREAM_CAPABILITY } from "./response-stream-contract.js";
 import { PostgresWorkflowDatabase } from "./workflow-database.js";
@@ -155,7 +156,7 @@ export async function createRuntimeServer(options:Options){
   if(req.method==="GET"&&path===READINESS_PATH){
    if(options.operationalDatabaseReady && !await options.operationalDatabaseReady().catch(()=>false))
     return error(res,503,"runtime_unavailable","connection_unavailable","Runtime PostgreSQL is unavailable.");
-   const redeployTargets=(['runtime','runner'] as const).filter(target=>redeployAvailable(target,options.redeploy??{}));emit("runtime_readiness_succeeded",{operation,requestId:managementRequestId(req.headers["x-adt-nonce"]),httpStatus:200,elapsedMs:Date.now()-started,providerExecutionEntered:false});return safe(res,200,{protocolVersion:PROTOCOL_VERSION,runtimeRevision:options.revision,runtimeReleaseRevision:RUNTIME_RELEASE.releaseRevision,capabilities:[AGENT_PROGRESS_CAPABILITY,PROVIDER_MODELS_CAPABILITY,PROVIDER_EXECUTION_CAPABILITY,...PROVIDER_CAPABILITIES,"tool:artifact-search",MCP_DISCOVERY_CAPABILITY,MCP_CALL_CAPABILITY,LANGGRAPH_GRAPH_CAPABILITY,LANGGRAPH_APPROVAL_CAPABILITY,LANGGRAPH_CONTEXT_SELECTION_CAPABILITY,...(options.control?[WORKFLOW_INTERACTION_CAPABILITY]:[]),...(options.responseStreams?[RESPONSE_STREAM_CAPABILITY]:[]),EXECUTION_PATH_DIAGNOSTIC_CAPABILITY,"execution-timeout",ADRIAN_SECURITY_CAPABILITY,ADRIAN_SECURITY_TEST_CAPABILITY,REDEPLOY_CAPABILITY],redeployTargets,credentialWrappingKeyId:keyId,credentialWrappingPublicKey:wrappingPublicKey})}
+   const redeployTargets=(['runtime','runner'] as const).filter(target=>redeployAvailable(target,options.redeploy??{}));emit("runtime_readiness_succeeded",{operation,requestId:managementRequestId(req.headers["x-adt-nonce"]),httpStatus:200,elapsedMs:Date.now()-started,providerExecutionEntered:false});return safe(res,200,{protocolVersion:PROTOCOL_VERSION,runtimeRevision:options.revision,runtimeReleaseRevision:RUNTIME_RELEASE.releaseRevision,capabilities:[AGENT_PROGRESS_CAPABILITY,PROVIDER_MODELS_CAPABILITY,PROVIDER_EXECUTION_CAPABILITY,...PROVIDER_CAPABILITIES,"tool:artifact-search",MCP_DISCOVERY_CAPABILITY,MCP_CALL_CAPABILITY,LANGGRAPH_GRAPH_CAPABILITY,LANGGRAPH_APPROVAL_CAPABILITY,LANGGRAPH_CONTEXT_SELECTION_CAPABILITY,...(options.control?[WORKFLOW_INTERACTION_CAPABILITY,ADVISOR_EVIDENCE_CAPABILITY]:[]),...(options.responseStreams?[RESPONSE_STREAM_CAPABILITY]:[]),EXECUTION_PATH_DIAGNOSTIC_CAPABILITY,"execution-timeout",ADRIAN_SECURITY_CAPABILITY,ADRIAN_SECURITY_TEST_CAPABILITY,REDEPLOY_CAPABILITY],redeployTargets,credentialWrappingKeyId:keyId,credentialWrappingPublicKey:wrappingPublicKey})}
   if(req.method==="POST"&&agentOperation){
    let request;try{const value=JSON.parse(raw.toString("utf8"));request=(path===AGENT_PROGRESS_PATH?progressWireSchema:path===AGENT_TOOL_PATH?exactToolWireSchema:securityWireSchema).parse(value)}catch{
     emit("runtime_request_rejected",{operation,requestId:managementRequestId(req.headers["x-adt-nonce"]),result:"invalid_request",httpStatus:400,elapsedMs:Date.now()-started,providerExecutionEntered:false});
@@ -262,8 +263,13 @@ export async function createRuntimeServer(options:Options){
  });server.requestTimeout=RUNTIME_INBOUND_REQUEST_TIMEOUT_MS;server.headersTimeout=RUNTIME_HEADERS_TIMEOUT_MS;server.timeout=RUNTIME_EXECUTION_RESPONSE_TIMEOUT_MS;
  return{server,keyId,replays,listen:()=>new Promise<void>((resolve,reject)=>server.listen(options.port,options.host,resolve).once("error",reject)),close:()=>new Promise<void>((resolve,reject)=>server.close(value=>value?reject(value):resolve())),shutdown(){shuttingDown=true;server.closeIdleConnections()}};
 }
-function startup(event:string,stage:string){process.stderr.write(`${JSON.stringify({event,protocolVersion:PROTOCOL_VERSION,stage})}\n`)}
+export function runtimeStartupRecord(revision: string, event: string, details: { stage: string } | { port: number }) {
+ return { event, protocolVersion: PROTOCOL_VERSION, runtimeRevision: revision, runtimeReleaseRevision: RUNTIME_RELEASE.releaseRevision, ...details };
+}
 async function main() {
+ const revision = runtimeBuildRevision();
+ const startup = (event: string, stage: string) =>
+  process.stderr.write(`${JSON.stringify(runtimeStartupRecord(revision, event, { stage }))}\n`);
  let authSecret: string;
  let privateKeyPem: string;
  try {
@@ -330,7 +336,6 @@ async function main() {
   return;
  }
 
- const revision = runtimeBuildRevision();
  const streams = new ResponseStreams(new PostgresWorkflowDatabase(pool));
  const streamCleanup=setInterval(()=>void streams.expire().catch(()=>startup("response_stream_cleanup_failed","storage")),60*60*1000);
  streamCleanup.unref();
@@ -364,7 +369,7 @@ async function main() {
   return;
  }
  application.start();
- process.stdout.write(`${JSON.stringify({event:"runtime_started",protocolVersion:PROTOCOL_VERSION,runtimeRevision:revision,port})}
+ process.stdout.write(`${JSON.stringify(runtimeStartupRecord(revision,"runtime_started",{port}))}
 `);
  const stop = () => {
   void (async()=>{

@@ -116,7 +116,9 @@ Operational policy and recovery: [Agent tools and recovery](docs/agent-tools-and
 - Advisor filters Conversations to the designated Workflow. Its execution authority comes from the same Git definitions and frozen Run policy as other entry points.
 - Explicit native read grants and exact-call sensitive approval use the ordinary Agent/tool policy model.
 - Workflow-defined response actions persist with the successful execution that produced them. Runtime revalidates action and repository scope when a user opens a proposal.
-- Runtime stores drafts, review, and publication state. The Worker retains human Git publication authority and Git remains authoritative for reviewed knowledge.
+- Runtime stores drafts, review, implementation associations and verification state. The Worker retains human Git publication authority.
+- Git remains authoritative for reviewed knowledge. Runtime indexes are rebuildable projections. Semantic retrieval uses the authorised embedding Connection and the existing PostgreSQL service.
+- Evidence cites the producing activation's authorised reads. A separate implementation Run can use the configured managed repository and Codex Runner authority after a human accepts and authorises the request.
 
 Setup and operating guidance is in [Advisor setup](docs/advisor-setup.md).
 

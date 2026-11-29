@@ -4,7 +4,7 @@ import {knowledgeDocumentSchema,serializeKnowledge,type KnowledgeDocument} from 
 import type {RunRepositoryContext} from "./workflow-storage.ts";
 import type {WorkflowD1Database} from "./workflow-d1-storage.ts";
 
-type ProposalRow={id:string;document_json:string;expected_sha:string|null;revision:number;state:"draft"|"reviewed"|"publishing"|"published"|"conflict"|"uncertain";review_digest:string|null;review_session:string|null;review_expires_at:number|null;publication_json:string|null;created_at:number;updated_at:number};
+type ProposalRow={id:string;document_json:string;expected_sha:string|null;revision:number;state:"draft"|"reviewed"|"publishing"|"published"|"conflict"|"uncertain"|"discarded";review_digest:string|null;review_session:string|null;review_expires_at:number|null;publication_json:string|null;created_at:number;updated_at:number};
 export type KnowledgeProposal={id:string;document:KnowledgeDocument;expectedSha:string|null;revision:number;state:ProposalRow["state"];publication:unknown;createdAt:number;updatedAt:number};
 export type KnowledgeActor={githubId:number;login:string;sessionId:string};
 const view=(row:ProposalRow):KnowledgeProposal=>({id:row.id,document:knowledgeDocumentSchema.parse(JSON.parse(row.document_json)),expectedSha:row.expected_sha,revision:row.revision,state:row.state,publication:row.publication_json?JSON.parse(row.publication_json):null,createdAt:row.created_at,updatedAt:row.updated_at});
@@ -32,6 +32,15 @@ export class KnowledgeProposalStore{
    .bind(this.scope,this.actor.githubId,actionId).first<ProposalRow>();
   if(!proposal)throw new Error("knowledge_proposal_not_found");
   return view(proposal);
+ }
+ async discard(id:string,revision:number){
+  await this.row(id);
+  const result=await this.db.prepare(`UPDATE advisor_knowledge_proposals SET state='discarded',
+    review_digest=NULL,review_session=NULL,review_expires_at=NULL,updated_at=?
+    WHERE id=? AND repository_scope=? AND owner_id=? AND revision=? AND state IN ('draft','reviewed','conflict')`)
+   .bind(this.now(),id,this.scope,this.actor.githubId,revision).run();
+  if(result.meta?.changes!==1)throw Error("knowledge_conflict");
+  return this.get(id);
  }
  async review(id:string,revision:number){
   const row=await this.row(id);if(row.revision!==revision||!["draft","reviewed"].includes(row.state))throw Error("knowledge_conflict");

@@ -6,7 +6,7 @@ export type GitHubAppConfig = { appId: string; clientId: string; clientSecret: s
 export type GitHubAppIdentityConfig = Pick<GitHubAppConfig, "appId" | "privateKey">;
 export type GitHubRepository = { id: number; name: string; owner: { login: string } };
 export type GitHubInstallation = { id: number; repository_selection?: string };
-export type RepositoryCredentialCapability = "read" | "write" | "pull_requests";
+export type RepositoryCredentialCapability = "read" | "write" | "pull_requests" | "verification" | "verify-pull-request";
 export type InstallationCredentialFailure = "authentication_failed" | "installation_missing" | "capability_request_rejected" | "rate_limited" | "temporarily_unavailable" | "malformed_response" | "request_failed";
 export class InstallationCredentialError extends Error {
   readonly name = "InstallationCredentialError";
@@ -117,7 +117,8 @@ export async function mintInstallationTokenForRepositoryName(installationId: num
 }
 
 async function mintRestrictedInstallationToken(installationId: number, restriction: { repository_ids: number[] } | { repositories: string[] }, appJwt: string, capability: RepositoryCredentialCapability, fetchImpl: typeof fetch): Promise<RepositoryCredential> {
-  const permissions = capability === "read" ? { contents: "read" } : capability === "write" ? { contents: "write" } : { pull_requests: "write" };
+  const permissions = capability === "read" ? { contents: "read" } : capability === "write" ? { contents: "write" } :
+    capability === "verification" ? { contents: "read", pull_requests: "read", checks: "read" } : capability === "verify-pull-request" ? { pull_requests: "read" } : { pull_requests: "write" };
   return withGitHubDeadline(async signal => {
     let response: Response;
     try {

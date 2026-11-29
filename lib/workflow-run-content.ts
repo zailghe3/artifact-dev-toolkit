@@ -1,8 +1,11 @@
+import { workflowProposalActions } from "./workflow-proposals.ts";
 import type { PostgresWorkflowDatabase } from "../adt-runtime/src/workflow-database.ts";
 import { MAX_CONVERSATION_INPUT_BYTES } from "../adt-runtime/src/conversation-contract.ts";
 import type { HistorySection } from "./conversation-context.ts";
 import type { ResponseSection } from "./conversation-types.ts";
-import { displayOutputV2ConfigSchema } from "../adt-runtime/src/workflow-presentation-contract.ts";
+import { resolveObservedEvidence } from "./adt-evidence.ts";
+import type { RunRepositoryContext } from "./workflow-storage.ts";
+import { displayOutputV2ConfigSchema, parseVisual } from "../adt-runtime/src/workflow-presentation-contract.ts";
 import { WorkflowInteractions, type WorkflowInteractionView } from "./workflow-interactions.ts";
 
 export type RunContentCursor = { sequence: number; id: string };
@@ -31,10 +34,32 @@ export class WorkflowRunContent {
   constructor(private readonly db: PostgresWorkflowDatabase) {}
 
   async display(runId: string, activationId: string) {
-    const row = await this.db.prepare("SELECT content AS markdown FROM committed_workflow_displays(?) WHERE activation_id=?")
-      .bind(runId, activationId).first<{ markdown: string }>();
+    const row = await this.db.prepare(`SELECT d.content AS markdown,
+      node->'config'->'presentation'->>'kind' AS visual_kind
+      FROM committed_workflow_displays(?) d JOIN workflow_runs r ON r.id=?
+      JOIN LATERAL json_array_elements(r.execution_plan_json->'nodes') node ON node->>'id'=d.node_id
+      WHERE d.activation_id=?`)
+      .bind(runId, runId, activationId).first<{ markdown: string; visual_kind: string | null }>();
     if (!row) throw new Error("workflow_display_not_found");
-    return row;
+    const evidence = row.visual_kind === "recommendations" ? await this.recommendationEvidence(runId, activationId, row.markdown) : undefined;
+    return { markdown: row.markdown, ...(evidence ? { evidence } : {}) };
+  }
+
+  private async recommendationEvidence(runId: string, activationId: string, text: string) {
+    const rendered = parseVisual(text, "recommendations").visual;
+    if (rendered?.kind !== "recommendations") return;
+    const references = rendered.recommendations.flatMap(item => item.evidence);
+    if (!references.length) return [];
+    const row = await this.db.prepare(`SELECT r.repository_context_json AS scope,output->'source' AS origin
+      FROM committed_workflow_activities(?) a JOIN workflow_runs r ON r.id=?
+      JOIN langgraph_checkpoint_writes w ON w.run_id=r.id AND w.checkpoint_namespace=''
+        AND w.checkpoint_id=a.checkpoint_id AND w.task_id=a.activation_id AND w.channel='outputs'
+      CROSS JOIN LATERAL json_array_elements(w.value_json) output
+      WHERE a.activation_id=? AND a.activation_id=output->>'activationId'`)
+      .bind(runId, runId, activationId).first<{ scope: string; origin: string | null }>();
+    if (!row) return references.map(reference => ({ reference, status: "unverifiable" as const }));
+    return resolveObservedEvidence(this.db, JSON.parse(row.scope) as RunRepositoryContext, runId,
+      row.origin ? JSON.parse(row.origin) as { nodeId: string; activationId: string } : undefined, references);
   }
 
   /** Capture the whole committed output list in one read, independently of the visible timeline. */
@@ -106,15 +131,22 @@ export class WorkflowRunContent {
     const selected = rows.slice(0, PAGE_SIZE);
     const oldest = selected.at(-1);
     const active = !before && selected.find(row => row.active)?.id;
+    const proposals = selected.some(row => row.terminal) ? await workflowProposalActions(this.db, runId) : [];
     return {
-      items: selected.reverse().map(row => row.kind === "display"
-        ? { kind: "display", sequence: row.sequence, section: { id: row.id, label: row.label ?? (row.terminal ? "Final response" : "Displayed output"),
-            contentSource: "display", terminal: row.terminal,
-            presentation: row.presentation_json ? displayOutputV2ConfigSchema.safeParse(JSON.parse(row.presentation_json)).data?.presentation : undefined,
-            writingBlockId: row.writing_id ?? undefined,
-            ...(row.complete ? { markdown: row.preview ?? "" } : { preview: row.preview ?? "" }) } }
-        : { kind: "interaction", id: row.id, sequence: row.sequence, nodeId: row.node_id, question: row.question ?? "",
-            interactionKind: row.interaction_kind ?? "", responsePreview: row.preview ?? undefined, responded: row.responded }),
+      items: await Promise.all(selected.reverse().map(async (row): Promise<RunContentItem> => {
+        if (row.kind !== "display") return { kind: "interaction", id: row.id, sequence: row.sequence,
+          nodeId: row.node_id, question: row.question ?? "", interactionKind: row.interaction_kind ?? "",
+          responsePreview: row.preview ?? undefined, responded: row.responded };
+        const presentation = row.presentation_json
+          ? displayOutputV2ConfigSchema.safeParse(JSON.parse(row.presentation_json)).data?.presentation : undefined;
+        const evidence = row.complete && presentation?.mode === "structured" && presentation.kind === "recommendations"
+          ? await this.recommendationEvidence(runId, row.id, row.preview ?? "") : undefined;
+        return { kind: "display", sequence: row.sequence, section: { id: row.id,
+          label: row.label ?? (row.terminal ? "Final response" : "Displayed output"),
+          contentSource: "display", terminal: row.terminal, presentation, evidence,
+          ...(row.terminal && proposals.length ? { actions: proposals } : {}), writingBlockId: row.writing_id ?? undefined,
+          ...(row.complete ? { markdown: row.preview ?? "" } : { preview: row.preview ?? "" }) } };
+      })),
       before: oldest && rows.length > PAGE_SIZE ? { sequence: oldest.sequence, id: oldest.id } : null,
       revision: results[0]?.revision,
       observedAt: results[0]?.observed_at,

@@ -9,7 +9,7 @@ import {context,database} from './support/advisor-fixtures.mjs';
 const original=Module._load;let denied=false,db,repository,accesses=[],reads=0;let actor={githubId:123,login:'reviewer',id:'browser-session'};let scoped=context;
 Module._load=function(name,parent,isMain){
  if(name==='@/lib/auth')return {requireApiRepositoryAccess:async(request,options)=>{accesses.push(options);return browserMutationRejection(request)??(denied?Response.json({error:'Denied'},{status:403}):{access:scoped,session:actor})}};
- if(name==='@/lib/advisor-knowledge-services')return {createKnowledgeProposalStore:async(access,a)=>new KnowledgeProposalStore(db,access,{...a,sessionId:actor.id}),createKnowledgeRepository:()=>{reads++;return repository}};
+ if(name==='@/lib/advisor-knowledge-services')return {createKnowledgeProposalStore:async(access,a)=>new KnowledgeProposalStore(db,access,{...a,sessionId:actor.id}),createKnowledgeRepository:()=>{reads++;return repository},knowledgeRepositoryContext:access=>access,knowledgeOverlap:async()=>[]};
  return original.call(this,name,parent,isMain);
 };
 const requireTsx=installTsxHook(),entries=requireTsx('../app/api/advisor/knowledge/route.ts'),proposals=requireTsx('../app/api/advisor/knowledge/proposals/route.ts'),publication=requireTsx('../app/api/advisor/knowledge/proposals/[id]/route.ts');

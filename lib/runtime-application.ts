@@ -1,3 +1,6 @@
+import { freezeKnowledgeContext, workflowKnowledgeContext } from "./workflow-knowledge-context.ts";
+import { usesAdvisorBlocks, ADVISOR_WORKFLOW_VERSION } from "../adt-runtime/src/advisor-proposal-contract.ts";
+import { WorkflowProposals, workflowProposalActions } from "./workflow-proposals.ts";
 import { admitHistoricalReferences, admitReferences, historicalGitReferences } from "./conversation-reference-admission.ts";
 import { agentDigest } from "./agent-journal.ts";
 import { validateConversationExecution } from "./conversation-execution.ts";
@@ -38,6 +41,9 @@ import { createWorkflowCoordinator } from "./runtime-workflow-execution.ts";
 import { mcpServerDefinitionSchema } from "./tool-definitions.ts";
 import type { PolicyHead } from "./mcp-policy-authority.ts";
 import { beginWorkIqOAuth, completeWorkIqOAuth, WorkIqOAuthStateStore } from "./work-iq-oauth.ts";
+import type { RepositoryCredential } from "./github-app.ts";
+import { createRuntimeKnowledgeIndex } from "./runtime-knowledge.ts";
+import { createNativeAdtDataAccess } from "./adt-data-services.ts";
 import { KnowledgeProposalStore } from "./advisor-knowledge-proposals.ts";
 import { CodexRunnerError, getCodexRunnerClient } from "./codex-runner-client.ts";
 import { managedPublicationTaskId, publishManagedPullRequest } from "./managed-pull-request-publication.ts";
@@ -104,7 +110,11 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
     listAnthropicModels: (credential, configuration) => listAnthropicModels(credential, configuration, options.providerFetcher),
     validateAnthropicModel: (credential, model, configuration) => validateAnthropicModel(credential, model, configuration, options.providerFetcher),
   });
-  const coordinator = createWorkflowCoordinator({ pool, env, vaultFor, credential, managedCredential, onError: options.onError });
+  const knowledgeIndex = (database: PostgresWorkflowDatabase, context: RunRepositoryContext, token: RepositoryCredential) =>
+    createRuntimeKnowledgeIndex(database, context, token, vaultFor(database, context.repositoryId), env, options.providerFetcher);
+  const coordinator = createWorkflowCoordinator({ pool, env, vaultFor, credential, managedCredential,
+    nativeDataFor: database => createNativeAdtDataAccess(database, {}, credential, (context, token) => knowledgeIndex(database, context, token)),
+    onError: options.onError });
   async function store(command: RuntimeControlCommand) {
     if(command.operation==="broker.claim"){
       if(Math.abs(Date.now()-command.timestamp)>AUTH_WINDOW_MS)return false;
@@ -233,6 +243,33 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         }
         break;
       }
+      case "proposals": {
+        if (command.scope.repositoryId !== command.repositoryId) throw Error("permission_denied");
+        const request = command.request;
+        const proposals = new WorkflowProposals(db, command.scope);
+        switch (request.action) {
+          case "list": return proposals.list(request.query, request.state, request.kind);
+          case "get": return proposals.detail(request.id);
+          case "revision": return proposals.revision(request.id, request.revision);
+          case "claim-artifact":
+          case "claim-definition": return proposals.claimArtifact(request.id, request.revision, request.requestId, command.actorId,
+            request.action === "claim-artifact" ? "artifact" : "definition");
+          case "reconcile-artifact": return proposals.reconcileArtifact(request.id, request.revision, request.artifact);
+          case "finish-artifact": return proposals.finishArtifact(request.id, request.requestId, command.actorId, request.state, request.publication);
+          case "verify": return proposals.verify(request.id, request.recordId, request.requestId,
+            request.implementationRevision, request.results, request.evidence, command.actorId);
+          default: return proposals.update(request.id, request.revision, request.action, command.actorId,
+            request.action === "edit" ? request.document : undefined);
+        }
+      }
+      case "knowledge.search":
+      case "knowledge.index": {
+        if (command.scope.repositoryId !== command.repositoryId ||
+            command.operation === "knowledge.index" && !hasToolRole(command.actor, "policy_admin", env))
+          throw Error("permission_denied");
+        const index = knowledgeIndex(db, command.scope, await credential(command.scope));
+        return command.operation === "knowledge.search" ? index.search(command.query) : index.manage(command.action);
+      }
       case "knowledge": {
         if(command.scope.repositoryId!==command.repositoryId)throw Error("permission_denied");
         const knowledge=new KnowledgeProposalStore(db,command.scope,command.actor);
@@ -242,6 +279,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
           case "get":return knowledge.get(String(id));
           case "save":return knowledge.save(id as Parameters<typeof knowledge.save>[0]);
           case "review":return knowledge.review(String(id),Number(revision));
+          case "discard":return knowledge.discard(String(id),Number(revision));
           case "claim":return knowledge.claimPublication(String(id),Number(revision),String(token));
           case "finish":return knowledge.finishPublication(String(id),revision as Parameters<typeof knowledge.finishPublication>[1]);
         }
@@ -311,12 +349,20 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
           if (command.interactionVersion !== WORKFLOW_INTERACTION_VERSION) throw new Error("invalid_run_snapshot");
           assertInteractivePlanTopology(genericWorkflowExecutionPlanSchema.parse(run.executionPlan));
         }
+        if (run.executionPlan && "planVersion" in run.executionPlan && (usesAdvisorBlocks(run.executionPlan) || run.semanticWorkflowSnapshot?.knowledgeQuery)) {
+          if (command.advisorVersion !== ADVISOR_WORKFLOW_VERSION) throw new Error("advisor_runtime_unavailable");
+          assertInteractivePlanTopology(genericWorkflowExecutionPlanSchema.parse(run.executionPlan));
+        }
         const managed = Object.entries(run.managedCodeRepositoryContexts ?? {});
         const authorities = command.publicationAuthorities ?? {};
         if (managed.length !== Object.keys(authorities).length || managed.some(([agentId, value]) =>
           !managedContextSchema.safeParse(value).success || !Object.hasOwn(authorities, agentId))) throw new Error("invalid_run_snapshot");
         const submission = command.conversation;
         const writing = command.writing;
+        const implementation = command.implementation;
+        if (implementation && (submission || writing || !command.initiatorId ||
+            run.clientIdempotencyKey !== `improvement:${implementation.proposalId.slice(0,32)}:${implementation.requestId}`) ||
+            !implementation && run.clientIdempotencyKey?.startsWith("improvement:")) throw Error("proposal_conflict");
         if (writing && (submission || !command.initiatorId || run.clientIdempotencyKey !== writingRunKey(writing.id, writing.proposal.requestId)) ||
             !writing && run.clientIdempotencyKey?.startsWith("writing:"))
           throw new Error("invalid_run_snapshot");
@@ -365,6 +411,11 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         } else if (run.clientIdempotencyKey?.startsWith(CONVERSATION_RUN_KEY_PREFIX)) {
           throw new Error("workflow_idempotency_conflict");
         }
+        const query = run.semanticWorkflowSnapshot?.knowledgeQuery;
+        const frozenKnowledge = query && await freezeKnowledgeContext(async () => {
+          const index = knowledgeIndex(db, context, await credential(context));
+          return index.search({ query, limit: 4 });
+        });
         return db.transaction(async database => {
           const scoped = new D1WorkflowRunStorage(database, undefined, command.repositoryId);
           const conversationStore = new ConversationStore(database, context, command.initiatorId);
@@ -386,6 +437,8 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
             throw new Error("workflow_idempotency_conflict");
           }
           if (saved.run.id === run.id) {
+            if (frozenKnowledge) await database.prepare("INSERT INTO workflow_run_knowledge_context(run_id,context) VALUES (?,?::jsonb)")
+              .bind(run.id, JSON.stringify(frozenKnowledge)).run();
             if (command.initiatorId || run.executionOverrides)
               await database.prepare("UPDATE workflow_runs SET initiator_id=?,execution_overrides=? WHERE id=?")
                 .bind(command.initiatorId ?? null, run.executionOverrides ? JSON.stringify(run.executionOverrides) : null, run.id).run();
@@ -393,6 +446,10 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
               await database.prepare("INSERT INTO managed_repository_authorities(run_id,agent_id,authority) VALUES(?,?,?) ON CONFLICT DO NOTHING")
                 .bind(run.id, agentId, authorities[agentId]).run();
             }
+          }
+          if (implementation) {
+            await new WorkflowProposals(database, context).linkImplementation(implementation.proposalId, implementation.revision,
+              implementation.requestId, saved.run, command.initiatorId!);
           }
           if (writing && proposal) {
             if (saved.run.id !== run.id) throw new Error("workflow_idempotency_conflict");
@@ -421,7 +478,9 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
       const content = run.executionPlan && "planVersion" in run.executionPlan && (usesInteractiveBlocks(run.executionPlan) ||
         run.executionPlan.nodes.some(node => node.blockType === "approval"))
         ? await new WorkflowRunContent(db).page(run.id) : undefined;
-      return { ...detail, ...(conversation ? { conversation } : {}), ...(content ? { content } : {}) };
+      const proposalActions = run.status === "succeeded" ? await workflowProposalActions(db, run.id) : [];
+      const knowledgeContext = run.semanticWorkflowSnapshot?.knowledgeQuery ? await workflowKnowledgeContext(db, run.id) : undefined;
+      return { ...detail, ...(knowledgeContext ? { knowledgeContext } : {}), ...(proposalActions.length ? { proposalActions } : {}), ...(conversation ? { conversation } : {}), ...(content ? { content } : {}) };
     }
     if (!context || isLegacyRunReadOnly(run)) throw new Error("legacy_run_read_only");
     assertRunExecutionPolicy(run);

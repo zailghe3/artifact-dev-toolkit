@@ -115,6 +115,8 @@
 
 - A read-only policy on an Agent, Workflow, or reused Workflow restricts the enclosing Run. A Workflow can explicitly choose standard authority, subject to any read-only declarations from its Agents or reused Workflows. Advisor and Conversations use the same policy.
 - Runtime freezes and enforces read-only policy at admission and execution. Read-only Runs permit explicitly granted native ADT reads and reject external tool grants, Codex execution and continuation, and managed publication. Historical Advisor protections remain in force.
+- Read-only Workflows may produce reviewable Improvement and Artifact Proposals. An accepted proposal confers only approval of the exact proposed revision.
+- Approval of repository publication or of a separate implementation Run requires its own currently authorised action.
 - Knowledge Proposal passes its incoming output through unchanged. Each activation confirmed by the successful execution can expose an independently reviewable response section with stable source provenance. It grants no model publication authority.
 - Tool support is an explicit provider capability.
 - Tools are a separate configuration domain from provider Connections.

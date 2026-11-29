@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 2,
+  "id": "reusable-artifact",
+  "name": "Reusable Artifact",
+  "description": "Draft a reusable Artifact for human review",
+  "status": "draft",
+  "executionPolicy": "read-only",
+  "nodes": [
+    {"id": "draft", "blockType": "agent", "blockVersion": 1, "config": {"agentId": "artifact-drafter"}},
+    {"id": "offer", "blockType": "artifact-proposal", "blockVersion": 1, "config": {}}
+  ],
+  "edges": [{"id": "draft-to-offer", "source": "draft", "target": "offer"}],
+  "limits": {"maxStepExecutions": 2}
+}

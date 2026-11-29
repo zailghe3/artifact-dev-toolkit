@@ -10,6 +10,8 @@ import { CopyButton } from "@/components/CopyButton";
 import { buttonStyles } from "@/components/Ui";
 import { conversationRequest } from "@/lib/conversation-client";
 import type { ResponseSection } from "@/lib/conversation-types";
+import type { ResolvedEvidence, recommendationsVisualSchema } from "../adt-runtime/src/evidence-contract";
+import type { z } from "zod";
 import { parseVisual } from "../adt-runtime/src/workflow-presentation-contract";
 import { WorkflowVisual } from "./WorkflowVisual";
 import { WritingBlockView } from "./WritingBlock";
@@ -101,6 +103,53 @@ export async function completeResponseText(runId: string, sections: ResponseSect
   return parts.filter(Boolean).join("\n\n");
 }
 
+function Recommendations({ value, evidence, quote }: {
+  value: z.infer<typeof recommendationsVisualSchema>; evidence: ResolvedEvidence[];
+  quote?: (title: string, summary: string) => void;
+}) {
+  const sources = new Map(evidence.map(item => [item.reference, item]));
+  return <div className="space-y-4">
+    {value.answer && <Markdown text={value.answer} />}
+    {value.recommendations.map((item, index) => <article key={index} className="space-y-3 rounded-lg border border-border p-3 sm:p-4">
+      <h4 className="text-base font-semibold break-words">{item.title}</h4>
+      <Markdown text={item.summary} />
+      <p className="text-sm text-muted-foreground">
+        {item.appliesTo} · {item.priority} priority · {item.effort} effort · {item.confidence} confidence
+      </p>
+      <details className="space-y-2 text-sm">
+        <summary className="cursor-pointer font-medium">Reasoning and trade-offs</summary>
+        <dl className="space-y-2">
+          {([["Problem", item.problem], ["Reasoning", item.reasoning], ["Expected benefit", item.expectedBenefit],
+            ["Uncertainty", item.uncertainty], ["Next action", item.nextAction]] as const).map(([label, text]) =>
+              <div key={label}><dt className="font-medium">{label}</dt><dd><Markdown text={text} /></dd></div>)}
+          {item.assumptions?.length ? <div><dt className="font-medium">Assumptions</dt>
+            <dd><ul className="list-disc ps-5">{item.assumptions.map((text, i) => <li key={i}>{text}</li>)}</ul></dd></div> : null}
+          {item.risks.length ? <div><dt className="font-medium">Risks</dt>
+            <dd><ul className="list-disc ps-5">{item.risks.map((text, i) => <li key={i}>{text}</li>)}</ul></dd></div> : null}
+        </dl>
+      </details>
+      <div className="space-y-1 text-sm">
+        <p className="font-medium">Evidence</p>
+        {item.evidence.length ? <ul className="space-y-1">
+          {[...new Set(item.evidence)].map(reference => {
+            const match = sources.get(reference);
+            if (match?.status !== "verified") return <li key={reference} className="text-muted-foreground">Unverifiable citation ({reference.slice(0, 12)})</li>;
+            const { source, href } = match;
+            return <li key={reference} className="break-words">
+              {href ? <a className="underline underline-offset-2" href={href}>{source.label}</a> : <span>{source.label}</span>}
+              <span className="text-muted-foreground"> · {source.category}{source.revision ? ` · revision ${source.revision.slice(0, 12)}` : ""}
+                {source.generation ? ` · generation ${source.generation}` : ""} · <time dateTime={source.observedAt}>{source.observedAt.slice(0, 10)}</time></span>
+            </li>;
+          })}
+        </ul> : <p className="text-muted-foreground">No cited evidence.</p>}
+      </div>
+      {quote && <button type="button" className={buttonStyles.subtle} onClick={() => quote(item.title, item.summary)}>
+        Quote recommendation
+      </button>}
+    </article>)}
+  </div>;
+}
+
 function ResponseSectionView({ runId, section, raw, preview, references }: {
   runId: string; section: ResponseSection; raw: boolean; preview: (id: string) => Promise<void>; references?: ReferenceContext;
 }) {
@@ -132,7 +181,15 @@ function ResponseSectionView({ runId, section, raw, preview, references }: {
 
   return <div id={`section-${runId}-${section.id}`} className={section.label ? "mt-4 min-w-0 rounded-lg border border-border p-3 sm:p-4" : "min-w-0"}>
     {section.label && <h3 className="mb-2 text-sm font-semibold">{section.label}</h3>}
-    {structured ? structured.visual ? <WorkflowVisual value={structured.visual} /> :
+    {structured ? structured.visual ? (structured.visual.kind === "recommendations"
+      ? <Recommendations value={structured.visual} evidence={section.evidence ?? []}
+          quote={references ? (title, summary) => {
+            const passage = [JSON.stringify(summary).slice(1, -1), JSON.stringify(title).slice(1, -1)]
+              .find(text => markdown?.includes(text) && new TextEncoder().encode(text).length <= 4096);
+            if (passage) referenceQuote(references, section.id, "display", title, passage);
+            else setError("This recommendation is available through the response passage quote control.");
+          } : undefined} />
+      : <WorkflowVisual value={structured.visual} />) :
       <p role="status" className="text-sm text-muted-foreground">{structured.diagnostic} Use the raw view to inspect the source.</p>
       : markdown !== undefined && (raw || presentation?.mode === "plain" || presentation?.mode === "writing" && presentation.format === "plain"
       ? <pre className="min-w-0 overflow-auto whitespace-pre-wrap wrap-anywhere rounded-lg bg-muted p-3 text-sm">{markdown}</pre>
@@ -152,13 +209,15 @@ function ResponseSectionView({ runId, section, raw, preview, references }: {
         reference: { kind: "writing", id: section.writingBlockId!, revision: revision.revision, quote }, label: revision.title,
       }) : undefined} />}
     {section.actions?.length ? <div className="mt-3 flex flex-wrap items-center gap-2">
-      {markdown === undefined && <button type="button" className={buttonStyles.secondary} disabled={Boolean(pending)}
+      {markdown === undefined && section.actions[0].kind === "knowledge-proposal" && <button type="button" className={buttonStyles.secondary} disabled={Boolean(pending)}
         onClick={() => void invoke(section.actions![0].id, false)}>{pending === "preview" ? "Loading output…" : "View output"}</button>}
       {section.label && markdown !== undefined && <CopyButton text={markdown} label="section" compact />}
-      {section.actions.map(action => action.kind === "knowledge-proposal" && <button key={action.id} type="button"
+      {section.actions.map(action => action.kind === "knowledge-proposal" ? <button key={action.id} type="button"
         className={buttonStyles.secondary} disabled={Boolean(pending)} onClick={() => void invoke(action.id, true)}>
         <BookOpen className="size-4" aria-hidden="true" />{pending === action.id ? "Opening proposal…" : "Review & save to knowledge"}
-      </button>)}
+      </button> : <a key={action.id} className={buttonStyles.secondary} href={`/advisor/improvements?proposal=${action.id}`}>
+        Review {action.label}
+      </a>)}
     </div> : null}
     {error && <p className="mt-2 text-sm text-destructive" role="alert">{error}</p>}
   </div>;
@@ -168,16 +227,14 @@ export function WorkflowResponse({ runId, sections, copyLabel = "complete respon
   runId: string; sections: ResponseSection[]; copyLabel?: string; references?: ReferenceContext;
 }) {
   const [raw, setRaw] = useState(false);
-  const [previews, setPreviews] = useState(() => new Map<string, string>());
-  const visible = sections.map(section => ({ ...section, markdown: section.markdown ?? previews.get(section.id) }));
-  async function load(id: string) {
+  const [previews, setPreviews] = useState(() => new Map<string, Pick<ResponseSection, "markdown" | "evidence">>());
+  const visible = sections.map(section => section.markdown === undefined ? { ...section, ...previews.get(section.id) } : section);
+  async function preview(id: string) {
     const section = sections.find(section => section.id === id);
     if (!section) throw new Error("This output is unavailable.");
-    return loadResponseSection(runId, section);
-  }
-  async function preview(id: string) {
-    const markdown = await load(id);
-    setPreviews(previous => new Map(previous).set(id, markdown));
+    const content = section.markdown !== undefined ? { markdown: section.markdown } :
+      await conversationRequest<Pick<ResponseSection, "markdown" | "evidence">>(outputUrl(runId, section));
+    setPreviews(previous => new Map(previous).set(id, content));
   }
   if (!visible.length) return null;
   const response = visible.every(section => section.markdown !== undefined)
