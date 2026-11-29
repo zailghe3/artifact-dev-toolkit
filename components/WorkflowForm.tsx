@@ -1,9 +1,7 @@
 "use client";
 
 import { useId } from "react";
-import { type FormField, type FormValues } from "../adt-runtime/src/workflow-form-contract";
-
-const display = (value: FormValues[string]) => Array.isArray(value) ? value.join(", ") : String(value);
+import { formAnswerText, type FormField, type FormValues } from "../adt-runtime/src/workflow-form-contract";
 
 export function WorkflowForm({ fields, values, setValues }: {
   fields: FormField[]; values: FormValues; setValues?: (values: FormValues) => void;
@@ -17,7 +15,7 @@ export function WorkflowForm({ fields, values, setValues }: {
   }
   if (!setValues) return <dl className="space-y-2 text-sm">{fields.filter(field => Object.hasOwn(values, field.id)).map(field => (
     <div key={field.id}><dt className="font-medium">{field.label}</dt>
-      <dd className="whitespace-pre-wrap wrap-anywhere">{display(values[field.id]) || <em>Empty</em>}</dd></div>
+      <dd className="whitespace-pre-wrap wrap-anywhere">{formAnswerText(field, values[field.id]) || <em>Empty</em>}</dd></div>
   ))}</dl>;
 
   return <div className="grid gap-3">{fields.map(field => {

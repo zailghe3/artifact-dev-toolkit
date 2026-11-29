@@ -1,8 +1,33 @@
-import type { ConversationReference, GitReferences, ResolvedReference } from "../adt-runtime/src/conversation-reference-contract.ts";
+import { gitReferenceSchema, type ConversationReference, type GitReference, type GitReferences, type ResolvedReference } from "../adt-runtime/src/conversation-reference-contract.ts";
 import { agentDigest } from "./agent-journal.ts";
-import { utf8Prefix } from "./conversation-context.ts";
+import { utf8Prefix, type AdmittedReference } from "./conversation-context.ts";
 import type { ConversationStore } from "./conversation-store.ts";
 import type { WritingBlockStore } from "./writing-blocks.ts";
+
+export function historicalGitReferences(references: AdmittedReference[]): GitReference[] {
+  return references.flatMap(({ reference, revision }) => {
+    const git = gitReferenceSchema.safeParse(reference).data;
+    return git ? [{ ...git, revision }] : [];
+  });
+}
+
+export async function admitHistoricalReferences(references: AdmittedReference[], git: GitReference[], conversations: ConversationStore,
+  writing: Pick<WritingBlockStore, "readRevision">) {
+  if (agentDigest(historicalGitReferences(references)) !== agentDigest(git))
+    throw new Error("conversation_historical_reference_unavailable");
+  for (const { reference, revision, sourceTurnId } of references) {
+    try {
+      if (reference.kind === "conversation" || reference.kind === "turn" || reference.kind === "section")
+        await conversations.requireHistoricalReference(reference, revision, sourceTurnId);
+      else if (reference.kind === "writing") await writing.readRevision(reference.id, reference.revision);
+    } catch (error) {
+      if (error instanceof Error && ["conversation_reference_unavailable", "writing_block_not_found"].includes(error.message))
+        throw new Error("conversation_historical_reference_unavailable");
+      throw error;
+    }
+  }
+  return references;
+}
 
 export async function admitReferences(input: ConversationReference[], git: GitReferences, conversations: ConversationStore,
   writing: Pick<WritingBlockStore, "readRevision">): Promise<ResolvedReference[]> {

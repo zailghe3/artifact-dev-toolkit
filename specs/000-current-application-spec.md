@@ -99,15 +99,16 @@
 - Pins, archived status, categories, and execution preferences are personal within a repository. History shows active or waiting Runs and supports filtering.
 - A conversation creator can confirm soft deletion after active execution ends. Legacy Conversations without a recorded creator can be archived. Run evidence and existing branches remain available.
 - Branches carry an immutable historical prefix and retain their target. Editing and regeneration launch new Runs from that prefix. Fresh human responses and approvals are required.
-- User-selected quotes and resources are frozen at admission and are treated as untrusted context. The timeline reports references shortened or omitted for the context budget.
+- User-selected quotes and resources are frozen at admission and are treated as untrusted context. Edits and regeneration preserve admitted reference revisions and explicit exact-exchange selections by default. An edit can remove or replace selections. ADT rechecks current source access and reports missing historical context, including records that predate saved selections.
 - A Conversation keeps its selected Agent or Workflow. Each message starts a distinct durable Run with the latest authorised definitions. Earlier Runs keep their frozen snapshots.
 - A Conversation permits one active turn at a time. Replay resolves to the same turn and Run. Eligible retry reuses the latest failed Run and its snapshots.
 - An authorised human can respond to a Decision, Input, Edit or Approval request in the Conversation or the underlying Run. The response resumes the suspended Run. Accepted answers and decisions remain visible.
-- Eligible response text can appear provisionally before its activation commits. Reconnecting observes the same durable Run. Committed output replaces provisional text.
+- Eligible response text can appear provisionally before its activation commits. Connected and reconnecting views reconcile interruptions, retries, discarded text, expiry, and committed output against the same durable Run.
 - A Conversation can use compatible node-specific model and reasoning overrides and narrow existing tool grants. The Run records its effective settings at admission.
 - A writing block is a persistent editable deliverable from an explicitly configured Display Output. Saves and restorations retain history. AI revisions require human acceptance against the same draft revision.
 - Notifications persist from durable execution transitions and link to authorised Runs and review requests.
-- Display Output sections appear when their activations complete. Follow-up context can include displayed results and human responses from successful or rejected Runs. Runtime keeps recent and requested exact exchanges within its budget and carries forward a bounded summary. The timeline flags shortened or omitted history.
+- Display Output sections appear when their activations complete. Follow-up context can include displayed results and human responses from successful or rejected Runs. Structured answers retain their issued field semantics and accepted typed values. Runtime keeps recent and requested exact exchanges within its budget and carries forward a bounded summary. The timeline flags shortened or omitted history.
+- Users can quote passages from authorised interaction content, including individually identified options, fields, and answers. Ordinary follow-up context excludes unselected decision options and hidden input context.
 - Each turn shows execution status, definition changes, and a link to the underlying Run. Expand Workflow activity to see actual activations, selected routes, waits, and retries.
 - Loaded output and activity history stay accessible as a Run advances. Copying all Workflow outputs uses the committed response sections at the time of the request.
 - Responses support safe rendered Markdown, raw viewing, and copying the complete response, a section, or a code block.

@@ -1,4 +1,4 @@
-import { isGitReference, resolveGitReferences } from "./conversation-git-references.ts";
+import { authorizeHistoricalGitReferences, isGitReference, resolveGitReferences } from "./conversation-git-references.ts";
 import { NextResponse } from "next/server";
 import { conversationRunKey, type ConversationSubmission, type ConversationTarget } from "../adt-runtime/src/conversation-contract.ts";
 import type { RepositoryAccessContext } from "./repository-authorization.ts";
@@ -14,7 +14,7 @@ import { getArtifactWithRevision } from "./artifacts.ts";
 import { freezeSecurityProfiles } from "./security-profile-authority.ts";
 import { freezeAuthorizedMcpTools } from "./mcp-tool-authority.ts";
 import { noStoreHeaders } from "./auth-core.ts";
-import type { ConversationLaunch } from "./conversation-types.ts";
+import type { ConversationPreparation } from "./conversation-types.ts";
 
 export type WorkflowStartInput = { workflowId: string; initialInput: string; idempotencyKey: string };
 const defaults = { ...services, getArtifactWithRevision };
@@ -122,12 +122,15 @@ export async function launchWorkflowRun(access: RepositoryAccessContext, body: W
 export async function launchConversationTurn(access: RepositoryAccessContext, submission: ConversationSubmission, dependencies: Dependencies = {}) {
   const service = { ...defaults, ...dependencies };
   const scope = workflowRepositoryContext(access);
-  const existing = await service.workflowRuntimeCommand<ConversationLaunch | null>({
+  const prepared = await service.workflowRuntimeCommand<ConversationPreparation>({
     operation: "conversations.prepare", repositoryId: scope.repositoryId, scope, submission,
+    ...(submission.fork ? { historicalContext: true } : {}),
   });
-  if (existing) return existing;
+  if (prepared && "replay" in prepared) return prepared;
+  if (submission.fork && !prepared) throw new Error("conversation_runtime_unavailable");
+  if (prepared) await authorizeHistoricalGitReferences(access, prepared.historicalGitReferences);
   const run = await resolveWorkflowRunSnapshot(access, submission.target, submission.message, conversationRunKey(submission), dependencies);
   const references = await resolveGitReferences(access, (submission.references ?? []).filter(isGitReference));
   return (await service.getWorkflowRunStorage(access.repositoryId)).createConversationRun(run, submission, access.githubId,
-    references.length ? references : undefined);
+    references.length ? references : undefined, prepared?.historicalGitReferences);
 }

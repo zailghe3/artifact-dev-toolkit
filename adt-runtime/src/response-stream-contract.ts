@@ -12,7 +12,7 @@ export type ResponseStream = {
   activationId: string; nodeId: string; generation: number; iteration: number; attempt: number;
   turn: number; revision: number; text: string; state: "provisional" | "settled" | "discarded" | "interrupted" | "committed";
 };
-export type ResponseStreamBatch = { revision: number; entries: ResponseStream[] };
+export type ResponseStreamBatch = { revision: number; entries: ResponseStream[]; snapshot?: true };
 
 
 export function mergeResponseStreams(previous: Record<string, ResponseStream>, entries: ResponseStream[], generation: number) {
@@ -23,4 +23,10 @@ export function mergeResponseStreams(previous: Record<string, ResponseStream>, e
     Object.defineProperty(next, entry.activationId, { value: entry, enumerable: true, configurable: true, writable: true });
   }
   return next;
+}
+
+export function reconcileResponseStreams(previous: { revision: number; entries: Record<string, ResponseStream> },
+  batch: ResponseStreamBatch, generation: number) {
+  if (batch.revision <= previous.revision) return previous;
+  return { revision: batch.revision, entries: mergeResponseStreams(batch.snapshot ? {} : previous.entries, batch.entries, generation) };
 }

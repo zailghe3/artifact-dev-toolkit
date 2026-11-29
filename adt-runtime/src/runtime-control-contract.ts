@@ -5,7 +5,7 @@ import { conversationCursorSchema, conversationFiltersSchema, conversationForkSc
 import { interactionIdSchema, interactionResponseSchema, WORKFLOW_INTERACTION_VERSION } from "./workflow-interaction-contract.ts";
 import { writingChangeSchema, writingIdSchema, writingProposalSchema, writingRevisionSchema } from "./writing-contract.ts";
 import { notificationCursorSchema, notificationUpdateSchema } from "./execution-notification-contract.ts";
-import { resolvedGitReferencesSchema } from "./conversation-reference-contract.ts";
+import { historicalGitReferencesSchema, resolvedGitReferencesSchema } from "./conversation-reference-contract.ts";
 
 export const RUNTIME_CONTROL_PATH = "/v1/management/control";
 export const RUNTIME_REPOSITORY_BROKER_PATH = "/api/runtime-repository-credential";
@@ -64,7 +64,9 @@ const runtimeControlOperationErrors = {
   conversation_head_changed: { status: 409, error: "The conversation changed. Refresh the timeline before sending." },
   conversation_turn_active: { status: 409, error: "Wait for the current turn to finish before sending another message." },
   conversation_summary_pending: { status: 409, error: "Earlier context is being prepared. Retry this submission in a moment." },
-  conversation_reference_unavailable: { status: 422, error: "A selected earlier turn is unavailable or has no successful response." },
+  conversation_reference_unavailable: { status: 422, error: "A selected exchange, resource or passage is unavailable." },
+  conversation_historical_reference_unavailable: { status: 422, error: "A reference from the original turn is unavailable or you no longer have access. Edit the message to remove or replace that reference." },
+  conversation_selection_limit: { status: 422, error: "Select up to eight references and eight exact exchanges in total." },
   conversation_context_too_large: { status: 422, error: "The selected exact exchanges exceed the context budget. Select fewer turns or paste the needed excerpt." },
   conversation_retry_superseded: { status: 409, error: "Only the latest conversation turn can be retried." },
   conversation_branch_unavailable: { status: 409, error: "The selected exchange is unavailable for this operation." },
@@ -265,12 +267,13 @@ export const runtimeControlSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("runs.launch"), repositoryId, snapshot: z.record(z.string(), z.unknown()),
     conversation: conversationSubmissionSchema.optional(),
     gitReferences: resolvedGitReferencesSchema.optional(),
+    historicalGitReferences: historicalGitReferencesSchema.optional(),
     initiatorId: repositoryId.optional(),
     writing: z.object({ id: writingIdSchema, proposal: writingProposalSchema }).strict().optional(),
     interactionVersion: z.literal(WORKFLOW_INTERACTION_VERSION).optional(),
     publicationAuthorities: z.record(z.string(), z.string().regex(/^[A-Za-z0-9_-]{43}$/)).optional() }).strict(),
   z.object({ operation: z.literal("conversations.prepare"), repositoryId, scope: repositoryContextSchema,
-    submission: conversationSubmissionSchema }).strict(),
+    submission: conversationSubmissionSchema, historicalContext: z.literal(true).optional() }).strict(),
   z.object({ operation: z.literal("conversations.list"), repositoryId, scope: repositoryContextSchema,
     query: z.string().max(120), target: conversationTargetSchema.optional(), before: conversationCursorSchema.optional(),
     actorId: repositoryId.optional(), filters: conversationFiltersSchema.optional() }).strict(),

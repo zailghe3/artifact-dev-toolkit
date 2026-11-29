@@ -129,7 +129,26 @@ export class WorkflowInteractions extends D1WorkflowApprovalStore {
 
   async read(runId: string, requestId: string) {
     const [run, row] = await Promise.all([head(this.database, runId), issued(this.database, runId, requestId)]);
-    if (!run || !row) throw new Error("interaction_not_found");
-    return view(row, run);
+    if (run && row) return view(row, run);
+    const legacy = run && await this.database.prepare(`SELECT a.node_id,a.activation_id,a.workflow_generation,a.message,a.review_text,
+      a.status,a.requested_at,a.approved_at,a.consumed_at,activity.sequence
+      FROM workflow_approvals a JOIN workflow_runs r ON r.id=a.run_id
+      LEFT JOIN LATERAL committed_workflow_activities(r.id) activity ON activity.activation_id=a.activation_id AND activity.node_id=a.node_id
+      WHERE a.run_id=? AND a.request_id=? AND a.interaction_version IS NULL AND r.engine_version='2' AND EXISTS (
+        SELECT 1 FROM json_array_elements(r.execution_plan_json->'nodes') node
+        WHERE node->>'id'=a.node_id AND node->>'blockType'='approval' AND node->>'blockVersion'='1'
+      )`).bind(runId, requestId).first<{ node_id: string; activation_id: string; workflow_generation: number;
+        message: string; review_text: string; status: string; requested_at: string; approved_at: string | null;
+        consumed_at: string | null; sequence: number | null }>();
+    if (!legacy) throw new Error("interaction_not_found");
+    // Expose the recorded review through the shared presentation only. The
+    // original approval path still owns submission and consumption.
+    return { id: requestId, nodeId: legacy.node_id, activationId: legacy.activation_id, sequence: legacy.sequence ?? 0,
+      generation: legacy.workflow_generation, requestedAt: legacy.requested_at, respondedAt: legacy.approved_at ?? undefined,
+      consumedAt: legacy.consumed_at ?? undefined, actionable: false,
+      request: { version: WORKFLOW_INTERACTION_VERSION, kind: "approval", question: legacy.message, reviewed: legacy.review_text,
+        outcomes: ["approve"], requireRevisionFeedback: false, rejectTerminates: false },
+      response: legacy.status === "approved" ? { kind: "approval", outcome: "approve" } : undefined,
+    } satisfies WorkflowInteractionView;
   }
 }

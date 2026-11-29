@@ -97,3 +97,11 @@ export function validateFormValues(fields: FormField[], values: FormValues) {
 export function formDefaults(fields: FormField[]): FormValues {
   return Object.fromEntries(fields.flatMap(field => field.default === undefined ? [] : [[field.id, field.default]]));
 }
+
+/** Present accepted values against the immutable issued options. */
+export function formAnswerText(field: FormField, value: FormValues[string]) {
+  if (field.type === "select" || field.type === "multi-select") {
+    return (Array.isArray(value) ? value : [value]).map(id => field.options.find(option => option.id === id)?.label ?? id).join(", ");
+  }
+  return String(value);
+}

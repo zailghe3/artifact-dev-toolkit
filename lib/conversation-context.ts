@@ -1,7 +1,7 @@
 import { MAX_CONVERSATION_INPUT_BYTES } from "../adt-runtime/src/conversation-contract.ts";
 import type { ConversationReference, ResolvedReference } from "../adt-runtime/src/conversation-reference-contract.ts";
 
-export const CONVERSATION_CONTEXT_VERSION = 2;
+export const CONVERSATION_CONTEXT_VERSION = 3;
 export const CONVERSATION_CONTEXT_LOOKBACK = 32;
 export const CONVERSATION_SUMMARY_BATCH_SIZE = 8;
 const DEFAULT_HISTORY_BYTES = 24_000;
@@ -27,18 +27,27 @@ export type ContextSummary = {
   source?: SummarySource;
 };
 
-export type ConversationContextMetadata = {
-  version: typeof CONVERSATION_CONTEXT_VERSION;
+export type ReferenceMetadata = { reference: ConversationReference; revision: string; label: string; included: boolean; shortened: boolean };
+export type AdmittedReference = ReferenceMetadata & { text: string | null; sourceTurnId?: string };
+type ContextWithSummary = {
   historyBudgetBytes: number;
   exactTurnIds: string[];
   summary?: ContextSummary;
   summaryIncluded: boolean;
   omittedHistory: number;
-  references?: Array<{ reference: ConversationReference; revision: string; label: string; included: boolean; shortened: boolean }>;
   omittedReferences?: number;
 };
+export type ConversationContextMetadata = ContextWithSummary & {
+  version: typeof CONVERSATION_CONTEXT_VERSION;
+  requestedExactTurnIds: string[];
+  references?: AdmittedReference[];
+  historicalContextIncomplete?: boolean;
+};
 
-export type StoredConversationContext = ConversationContextMetadata | {
+export type StoredConversationContext = ConversationContextMetadata | (ContextWithSummary & {
+  version: 2;
+  references?: ReferenceMetadata[];
+}) | {
   version: 1;
   summary?: object;
   omittedHistory: number;
@@ -129,7 +138,8 @@ export function planConversationContext(input: {
   turnId: string;
   message: string;
   exactTurnIds: string[];
-  references?: ResolvedReference[];
+  references?: Array<ResolvedReference | AdmittedReference>;
+  historicalContextIncomplete?: boolean;
   settings: ReturnType<typeof conversationContextSettings>;
 }) {
   const { message, totalSucceeded, exactTurnIds, settings, previousSummary } = input;
@@ -155,16 +165,16 @@ export function planConversationContext(input: {
 
   const includedReferences: string[] = [];
   let availableReferenceBytes = Math.min(available, 16_384);
-  const references = input.references?.map(({ reference, revision, label, shortened, text }) => {
-    const frame = `\nSelected reference ${label} (${reference.kind}, ${revision}, ${bytes(text)} UTF-8 bytes)\n${text}\n`;
+  const references = input.references?.map(({ reference, revision, label, shortened, text, sourceTurnId }) => {
+    const frame = text === null ? "" : `\nSelected reference ${label} (${reference.kind}, ${revision}, ${bytes(text)} UTF-8 bytes)\n${text}\n`;
     const frameBytes = bytes(frame);
-    const included = frameBytes <= availableReferenceBytes;
+    const included = text !== null && frameBytes <= availableReferenceBytes;
     if (included) {
       includedReferences.push(frame);
       availableReferenceBytes -= frameBytes;
       available -= frameBytes;
     }
-    return { reference, revision, label, shortened, included };
+    return { reference, revision, label, shortened, included, text: included ? text : null, sourceTurnId };
   });
 
   const includeIfFits = (item: HistoryExchange, reserve = 0) => {
@@ -210,7 +220,9 @@ export function planConversationContext(input: {
       const covered = includedSummary?.coveredTurns ?? 0;
       const omittedHistory = Math.max(0, totalSucceeded - covered - orderedExact.filter(item => item.ordinal > coveredThrough).length);
       const metadata: ConversationContextMetadata = { version: CONVERSATION_CONTEXT_VERSION, historyBudgetBytes: budget,
-        exactTurnIds: orderedExact.map(item => item.id), summary, summaryIncluded: Boolean(includedSummary), omittedHistory,
+        exactTurnIds: orderedExact.map(item => item.id), requestedExactTurnIds: exactTurnIds,
+        summary, summaryIncluded: Boolean(includedSummary), omittedHistory,
+        ...(input.historicalContextIncomplete ? { historicalContextIncomplete: true } : {}),
         ...(references?.length ? { references, omittedReferences: references.filter(item => !item.included || item.shortened).length } : {}) };
       const framed = introduction + (omittedHistory ? historyNotice : "") +
         (includedSummary ? summaryHeading + includedSummary.text + "\n" : "") + orderedExact.map(item => formatted.get(item.id)).join("") +

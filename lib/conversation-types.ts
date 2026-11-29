@@ -44,7 +44,9 @@ export type ConversationTurn = {
   summaryUsed: boolean;
   summaryLimited?: boolean;
   omittedHistory: number;
-  references?: import("./conversation-context.ts").ConversationContextMetadata["references"];
+  references?: import("./conversation-context.ts").ReferenceMetadata[];
+  requestedExactTurnIds?: string[];
+  historicalContextIncomplete?: boolean;
   omittedReferences?: number;
   failureMessage?: string;
   externalUrl?: string;
@@ -67,6 +69,7 @@ export type ConversationDetail = {
 };
 
 export type ConversationLaunch = { conversationId: string; turnId: string; runId: string; replay: boolean };
+export type ConversationPreparation = ConversationLaunch | { historicalGitReferences: import("../adt-runtime/src/conversation-reference-contract.ts").GitReference[] } | null;
 export type ConversationTargetOption = ConversationTarget & { name: string; starter?: string };
 
 export const isTerminalTurn = (status: RunStatus) =>

@@ -43,7 +43,7 @@
 - Launch freezes the complete current Workflow, reusable composition, relevant Agents, connection snapshots, resolved prompt content, and other execution authority needed by the run.
 - Later edits affect new runs only.
 - A Conversation can target a single Agent through a generated one-block Workflow. Each submitted turn freezes the exact input assembled from the current message and its authorised history.
-- Context can include displayed results and accepted human responses from completed exchanges. For Human Decision, it preserves the selected option's ID, title, value and description with separately attributed human guidance. Exact exchanges preserve the supported content, report deliberate exclusions, and fail when that content exceeds the context limit. Older exchanges can contribute to a continuing, bounded summary with recorded provenance.
+- Context can include displayed results and accepted human responses from completed exchanges. For Human Decision, it preserves the selected option's ID, title, value and description with separately attributed human guidance. For a Human Input form, it preserves the question, explanation, issued field semantics, selected choice labels, and accepted values. Absent fields remain distinct from empty values, zero, and false. Exact exchanges preserve the supported content, report deliberate exclusions, and fail when that content exceeds the context limit. Older exchanges can contribute to a continuing, bounded summary with recorded provenance.
 - Conversation history and summaries are untrusted reference data. They cannot expand tool grants, repository permissions, or approval authority.
 - Conversation context enters at Workflow entry. Existing Workflow handoffs and explicitly configured Codex continuation retain their own semantics.
 - Snapshots retain safe credential references and validated non-secret configuration, never resolved secret values.
@@ -80,7 +80,7 @@
 - Human waiting is excluded from active execution duration. Cancellation remains available while waiting.
 - Human Input supports versioned declarative forms with typed answers validated against the issued request. Historical text input retains its original output contract.
 - Display Output presents committed text, a writing block, or a validated structured visual under an explicit authoring contract. Execution continues with the exact incoming text.
-- An Agent's response presentation is independent of context publication. Only eligible user-visible response text is streamed.
+- An Agent's response presentation is independent of context publication. Only eligible user-visible response text is streamed. Presentation reconciles against execution evidence and can expire independently of the Run and its outputs.
 - Workflow authors choose which Agent nodes can accept conversation execution overrides. The frozen override cannot broaden authority or execution limits.
 - See [Author interactive Workflows](../docs/workflow-interactions.md).
 

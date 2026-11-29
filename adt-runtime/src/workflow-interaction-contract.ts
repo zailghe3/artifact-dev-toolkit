@@ -93,6 +93,9 @@ export function approvalOutcomes(config: z.infer<typeof approvalV2ConfigSchema>)
 export const approvalOutcomeLabels: Record<ApprovalOutcome, string> = {
   approve: "Approve", revise: "Request revision", reject: "Reject",
 };
+export const recordedApprovalOutcomeLabels: Record<ApprovalOutcome, string> = {
+  approve: "Approved", revise: "Revision requested", reject: "Rejected",
+};
 
 const requestBase = { version: z.literal(WORKFLOW_INTERACTION_VERSION), question: prompt };
 export const interactionRequestSchema = z.discriminatedUnion("kind", [

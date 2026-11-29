@@ -11,10 +11,13 @@ import { createRuntimeApplication } from '../../adt-runtime/dist/workflow-applic
 import { ResponseStreams } from '../../adt-runtime/dist/response-stream.js';
 import { PostgresWorkflowDatabase } from '../../adt-runtime/dist/workflow-database.js';
 import { recordManagementNonce } from '../../adt-runtime/dist/operational-settings.js';
+import { reconcileResponseStreams } from '../../adt-runtime/src/response-stream-contract.ts';
+import { conversationRunKey } from '../../adt-runtime/src/conversation-contract.ts';
 import { InMemoryWorkflowDefinitionRepository } from '../../lib/workflow-definition-repository.ts';
 import { compileWorkflowV2ExecutionPlan } from '../../lib/workflow-definitions.ts';
 import { runtimeControl } from '../../lib/runtime-service-client.ts';
-import { agentDigest } from '../../lib/agent-journal.ts';
+import { AgentJournal, agentDigest } from '../../lib/agent-journal.ts';
+import { D1WorkflowRunStorage } from '../../lib/workflow-d1-storage.ts';
 import { publishClaimedKnowledge } from '../../lib/advisor-knowledge-proposals.ts';
 import { deterministicConnection } from '../../lib/workflow-connections.ts';
 import { agent, connection, context as fixtureContext, run as legacyRun, workflow } from '../support/advisor-fixtures.mjs';
@@ -28,7 +31,7 @@ const context = { ...fixtureContext, root: DEFAULT_ARTIFACT_ROOT };
 test('PostgreSQL conversation admission, context, approvals, actions and retry survive Runtime replacement', {
   skip: !connectionString && 'Set ADT_TEST_POSTGRES_URL with a disposable adt_conversations database',
   timeout: 180_000,
-}, async () => {
+}, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'adt-conversations-'));
   const url = new URL(connectionString);
   url.pathname = '/adt_conversations';
@@ -86,7 +89,8 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
     const installation = await initializeRuntimeDatabase(pool, keyPath);
     const migrations = new Set((await pool.query("SELECT name FROM schema_migrations")).rows.map(row => row.name));
     for (const name of ["0008_workflow_interactions.sql", "0009_conversation_workspace.sql", "0010_writing_blocks.sql",
-      "0011_response_streams.sql", "0012_execution_notifications.sql"]) assert.ok(migrations.has(name), name);
+      "0011_response_streams.sql", "0012_execution_notifications.sql", "0013_response_stream_reconciliation.sql",
+      "0014_conversation_interaction_context.sql"]) assert.ok(migrations.has(name), name);
     const priorApproval = (await pool.query(`SELECT status,review_text,interaction_version,response_json
       FROM workflow_approvals WHERE request_id=$1`, [legacyApprovalId])).rows[0];
     assert.deepEqual(priorApproval, { status: 'approved', review_text: 'Historic Advisor answer', interaction_version: null, response_json: null });
@@ -118,6 +122,7 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
         providerInputs.push({ instructions, input });
         if (instructions === 'Use the first Agent output.') content = finalAnswer;
         else if (instructions === cycleInstruction) content = cycleOutputs[input.includes('First cycle finding') ? 1 : 0];
+        else if (instructions === 'Respond briefly to selected context.') content = 'Short context answer.';
         else content = answer;
       }
       const id = `fixture-${++modelCalls}`;
@@ -162,11 +167,13 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
     const last = { ...first, id: 'reviewer', name: 'Reviewer', masterPrompt: 'Use the first Agent output.',
       prompt: { source: 'custom', text: 'Use the first Agent output.' } };
     const cycleAgent = { ...first, id: 'cycle-agent', masterPrompt: cycleInstruction, prompt: { source: 'custom', text: cycleInstruction } };
+    const contextAgent = { ...first, id: 'context-agent', masterPrompt: 'Respond briefly to selected context.',
+      prompt: { source: 'custom', text: 'Respond briefly to selected context.' } };
     const unprotected = { ...first, id: 'legacy-analyst', executionPolicy: undefined, tools: ['adt_workflow_read'] };
     const passing = { ...first, id: 'pass', name: 'Pass', executionPolicy: undefined, connectionKey: deterministic.key,
       tools: [], adapterOptions: {} };
     const fail = { ...passing, id: 'fail', name: 'Fail', adapterOptions: { mode: 'terminal_failure' } };
-    for (const definition of [first, last, cycleAgent, unprotected, passing, fail]) await repo.createAgent(definition);
+    for (const definition of [first, last, cycleAgent, contextAgent, unprotected, passing, fail]) await repo.createAgent(definition);
     const multi = await repo.createWorkflow({ ...workflow, id: 'review-flow', nodes: [
       workflow.nodes[0], knowledge, { id: 'approve', blockType: 'approval', blockVersion: 1, config: { message: 'Review the evidence' } },
       { id: 'finish', blockType: 'agent', blockVersion: 1, config: { agentId: last.id } },
@@ -196,8 +203,8 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
     const access = { ...context, repo: context.repository, login: 'reviewer', githubId: 27, checkedAt: Date.now(), ok: true };
     const deps = {
       workflowRuntimeCommand: input => runtimeControl(config, input),
-      getWorkflowRunStorage: async () => ({ createConversationRun: (snapshot, conversation, initiatorId, gitReferences) =>
-        command('runs.launch', { snapshot, conversation, initiatorId, gitReferences }) }),
+      getWorkflowRunStorage: async () => ({ createConversationRun: (snapshot, conversation, initiatorId, gitReferences, historicalGitReferences) =>
+        command('runs.launch', { snapshot, conversation, initiatorId, gitReferences, historicalGitReferences }) }),
       createWorkflowDefinitionRepository: () => repo,
       listWorkflowConnectionIdentityDescriptors: async () => [savedConnection, deterministic],
       listWorkflowConnectionDescriptors: async () => [savedConnection, deterministic],
@@ -342,6 +349,110 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
     assert.equal((await inspect(edited.runId)).run.initialInput, 'Revised original question');
     assert.notEqual(regenerated.runId, duplicates[0].runId);
     assert.equal((await detail(single.conversation.id)).turns.length, 4);
+
+    const contextTarget = { kind: 'agent', id: contextAgent.id };
+    const referenced = await submit(make(contextTarget, 'Referenced conversation at its original head.'));
+    const previous = await submit(make(contextTarget, 'An explicitly selected earlier exchange.'));
+    const [referencedThread, previousThread] = await Promise.all([wait(referenced.conversationId, 'succeeded'), wait(previous.conversationId, 'succeeded')]);
+    const artifact = { kind: 'artifact', id: 'bench-notes' };
+    const originalArtifact = { revision: 'a'.repeat(40), text: 'Original artifact body.' };
+    let currentArtifact = originalArtifact;
+    const gitEnvironment = { ARTIFACT_REPOSITORY: 'github', GITHUB_ARTIFACT_REPOSITORY_OWNER: access.owner,
+      GITHUB_ARTIFACT_REPOSITORY_NAME: access.repo, GITHUB_ARTIFACT_REPOSITORY_BRANCH: context.branch };
+    for (const [key, value] of Object.entries(gitEnvironment)) {
+      const saved = process.env[key];
+      process.env[key] = value;
+      t.after(() => { if (saved === undefined) delete process.env[key]; else process.env[key] = saved; });
+    }
+    let gitReadable = true;
+    access.installationCredentialProvider = async capability => {
+      assert.equal(capability, 'read');
+      if (!gitReadable) throw Error('Current GitHub access was revoked');
+      return { token: 'fixture-installation-read', permissions: { contents: 'read' } };
+    };
+    const fetchUpstream = globalThis.fetch;
+    const artifactPath = 'prompts/bench-notes.md';
+    const checked = [];
+    t.mock.method(globalThis, 'fetch', async (resource, init) => {
+      const url = new URL(String(resource));
+      if (url.hostname !== 'api.github.com') return fetchUpstream(resource, init);
+      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer fixture-installation-read');
+      assert.ok(url.pathname.startsWith(`/repos/${access.owner}/${access.repo}/git/`));
+      if (url.pathname.includes('/git/ref/heads/')) return Response.json({ object: { sha: 'c'.repeat(40) } });
+      if (url.pathname.includes('/git/trees/')) return Response.json({ tree: currentArtifact ? [
+        { path: artifactPath, type: 'blob', sha: currentArtifact.revision },
+      ] : [] });
+      assert.equal(url.pathname.split('/').at(-1), currentArtifact.revision);
+      checked.push(currentArtifact.revision);
+      const markdown = `---\nid: bench-notes\ntitle: Bench notes\ndescription: Test context\ntype: prompt\ntags: []\naliases: []\ncreatedAt: 2026-01-01T00:00:00.000Z\nupdatedAt: 2026-01-01T00:00:00.000Z\n---\n${currentArtifact.text}\n`;
+      return Response.json({ encoding: 'base64', size: Buffer.byteLength(markdown), content: Buffer.from(markdown).toString('base64') });
+    });
+    const selected = { ...make(contextTarget, 'What do these sources say?', previousThread),
+      exactTurnIds: [previous.turnId], references: [artifact, { kind: 'conversation', id: referenced.conversationId }] };
+    const sourceRun = await submit(selected);
+    const sourceThread = await wait(sourceRun.conversationId, 'succeeded');
+    const sourceInput = (await inspect(sourceRun.runId)).run.initialInput;
+    assert.match(sourceInput, /Referenced conversation at its original head/);
+    assert.ok(sourceInput.includes(originalArtifact.text));
+    const sourceMetadata = (await pool.query('SELECT context_json FROM conversation_turns WHERE run_id=$1', [sourceRun.runId])).rows[0].context_json;
+    assert.deepEqual(sourceMetadata.requestedExactTurnIds, selected.exactTurnIds);
+    assert.equal(sourceMetadata.references[1].sourceTurnId, referenced.turnId);
+    assert.ok(sourceThread.turns.at(-1).references.every(reference => !('text' in reference)));
+
+    currentArtifact = { revision: 'b'.repeat(40), text: 'New artifact body.' };
+    await submit(make(contextTarget, 'New exchange in the referenced conversation.', referencedThread));
+    await wait(referenced.conversationId, 'succeeded');
+    const updatedContextAgent = await repo.getAgent(contextAgent.id);
+    await repo.updateAgent({ ...updatedContextAgent.definition, name: 'Current context agent' }, updatedContextAgent.fileSha);
+    const selections = { sourceId: sourceRun.conversationId, point: sourceThread.head };
+    const regenerate = { ...make(contextTarget, selected.message), fork: { ...selections, mode: 'regenerate' } };
+    const replacement = await submit(regenerate);
+    const replacementDetail = await inspect(replacement.runId);
+    assert.equal(replacementDetail.run.initialInput, sourceInput);
+    assert.equal(replacementDetail.run.agentSnapshots[contextAgent.id].name, 'Current context agent');
+    assert.deepEqual(checked, [originalArtifact.revision, currentArtifact.revision]);
+    const frozenReplacement = (await pool.query('SELECT context_json FROM conversation_turns WHERE run_id=$1', [replacement.runId])).rows[0].context_json;
+    assert.deepEqual(frozenReplacement.requestedExactTurnIds, selected.exactTurnIds);
+    assert.deepEqual(frozenReplacement.references, sourceMetadata.references);
+
+    const editSelection = { ...make(contextTarget, 'Use the latest artifact and omit the other resource.'), references: [artifact],
+      fork: { ...selections, mode: 'edit', removeReferences: [0, 1], removeExactTurns: selected.exactTurnIds } };
+    const intentionalEdit = await submit(editSelection);
+    const editedInput = (await inspect(intentionalEdit.runId)).run.initialInput;
+    assert.ok(editedInput.includes(currentArtifact.text));
+    assert.doesNotMatch(editedInput, /Original artifact body|Referenced conversation at its original head/);
+    assert.deepEqual((await detail(intentionalEdit.conversationId)).turns.at(-1).requestedExactTurnIds, []);
+    assert.equal((await inspect(sourceRun.runId)).run.initialInput, sourceInput);
+    assert.deepEqual((await detail(sourceRun.conversationId)).turns, sourceThread.turns);
+
+    const newRegeneration = () => ({ ...regenerate, conversationId: crypto.randomUUID(), turnId: crypto.randomUUID() });
+    const unapproved = newRegeneration();
+    const unapprovedRun = await resolveWorkflowRunSnapshot(access, contextTarget, unapproved.message,
+      conversationRunKey(unapproved), deps);
+    await assert.rejects(command('runs.launch', { snapshot: unapprovedRun, conversation: unapproved, historicalGitReferences: [] }),
+      { code: 'conversation_historical_reference_unavailable' });
+    await assert.rejects(command('conversations.prepare', { scope: { ...context, branch: 'outside' }, submission: newRegeneration(), historicalContext: true }),
+      { code: 'conversation_not_found' });
+    gitReadable = false;
+    await assert.rejects(submit(newRegeneration()), /conversation_historical_reference_unavailable/);
+    assert.equal((await submit(regenerate)).runId, replacement.runId);
+    gitReadable = true;
+    currentArtifact = undefined;
+    await assert.rejects(submit(newRegeneration()), /conversation_historical_reference_unavailable/);
+    currentArtifact = originalArtifact;
+    await command('conversations.delete', { scope: context, id: referenced.conversationId, actorId });
+    await assert.rejects(submit(newRegeneration()), { code: 'conversation_historical_reference_unavailable' });
+
+    // Simulate a pre-correction turn with admitted metadata but no recoverable selection ledger.
+    const legacyContext = { ...sourceMetadata, version: 2,
+      references: sourceThread.turns.at(-1).references, requestedExactTurnIds: undefined };
+    await pool.query('UPDATE conversation_turns SET context_json=$1 WHERE run_id=$2', [legacyContext, sourceRun.runId]);
+    const legacyAlternative = await submit(newRegeneration());
+    const legacyPresentation = (await detail(legacyAlternative.conversationId)).turns.at(-1);
+    assert.equal(legacyPresentation.historicalContextIncomplete, true);
+    assert.equal(legacyPresentation.references, undefined);
+    assert.doesNotMatch((await inspect(legacyAlternative.runId)).run.initialInput, /Original artifact body|New exchange in the referenced conversation/);
+
     await command('conversations.delete', organisation);
     assert.equal(await detail(single.conversation.id), null);
     assert.ok((await inspect(duplicates[0].runId)).run.finalOutput.includes(exactQuote));
@@ -395,6 +506,18 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
     assert.equal(sections[0].label, knowledge.config.label);
     assert.equal(sections[1].markdown, finalAnswer);
     assert.equal(sections[1].actions, undefined);
+    const priorReview = thread.turns[0].content.items.find(item => item.interactionKind === 'approval');
+    const recordedReview = await command('runs.interaction', { scope: context, runId: launched.runId, requestId: priorReview.id });
+    assert.equal(recordedReview.actionable, false);
+    assert.deepEqual(recordedReview.response, { kind: 'approval', outcome: 'approve' });
+    assert.equal(recordedReview.request.reviewed, answer);
+    const quoteApproval = await submit({ ...make(contextTarget, 'Revisit the recorded approval.'), references: [
+      { kind: 'section', conversationId: thread.conversation.id, turnId: submission.turnId, sectionId: priorReview.id, part: 'reviewed', quote: exactQuote },
+      { kind: 'section', conversationId: thread.conversation.id, turnId: submission.turnId, sectionId: priorReview.id, part: 'outcome', quote: 'Approved' },
+    ] });
+    const reviewContext = (await inspect(quoteApproval.runId)).run.initialInput;
+    assert.ok(reviewContext.includes(exactQuote));
+    assert.match(reviewContext, /Approved/);
     const actionId = sections[0].actions[0].id;
     assert.equal(actionId, activeAction.id);
     assert.deepEqual(await command('runs.outputs', { scope: context, runId: launched.runId }), [
@@ -552,6 +675,126 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
     await wait(lasting.conversationId, 'succeeded');
 
     await application.stop();
+    const database = new PostgresWorkflowDatabase(pool);
+    const streams = new ResponseStreams(database);
+    const runStorage = new D1WorkflowRunStorage(database, undefined, context.repositoryId);
+    async function liveStream(label, target = singleTarget) {
+      const turn = await submit(make(target, label));
+      const { runId } = turn;
+      const activation = 'stream-activation';
+      await runStorage.ensureGraphActivation(runId, 'respond', activation);
+      await runStorage.claimGraphNode(runId, 'respond', label, activation);
+      await pool.query(`UPDATE workflow_runs SET execution_fence=1,execution_lease_until=now()+interval '2 minutes' WHERE id=$1`, [runId]);
+      const openWriter = (attempt = 1) => streams.writer(`${runId}:respond:1:${attempt}`, 1, '', '');
+      const read = after => command('runs.stream', { scope: context, runId, after });
+      const writer = await openWriter();
+      assert.ok(writer);
+      await writer.emit({ type: 'text', delta: `Provisional ${label}` });
+      const initial = await read(0);
+      assert.equal(initial.entries[0]?.state, 'provisional');
+      return { runId, activation, read, writer, openWriter, initial };
+    }
+    const assertStreamState = async ({ read }, before, expected, text) => {
+      const batch = await read(before.revision);
+      assert.ok(batch.revision > before.revision);
+      assert.equal(batch.snapshot, true);
+      if (expected) {
+        assert.equal(batch.entries[0]?.state, expected);
+        if (text !== undefined) assert.equal(batch.entries[0]?.text, text);
+      } else assert.deepEqual(batch.entries, []);
+      assert.deepEqual(await read(0), batch);
+      assert.deepEqual(await read(batch.revision), { revision: batch.revision, entries: [] });
+      return batch;
+    };
+
+    const providerFailure = await liveStream('provider failure');
+    await providerFailure.writer.interrupt();
+    await assertStreamState(providerFailure, providerFailure.initial, 'interrupted', 'Provisional provider failure');
+    assert.equal((await inspect(providerFailure.runId)).run.status, 'running');
+
+    const expiredLease = await liveStream('expired Runtime lease');
+    await pool.query(`UPDATE workflow_runs SET execution_lease_until=now()-interval '1 second' WHERE id=$1`, [expiredLease.runId]);
+    await assertStreamState(expiredLease, expiredLease.initial, 'interrupted');
+
+    const replacedRuntime = await liveStream('replaced Runtime');
+    await pool.query('UPDATE workflow_runs SET execution_fence=2 WHERE id=$1', [replacedRuntime.runId]);
+    await replacedRuntime.writer.settle();
+    const interrupted = await assertStreamState(replacedRuntime, replacedRuntime.initial, 'interrupted');
+    assert.equal(interrupted.entries[0].text, replacedRuntime.initial.entries[0].text);
+
+    const retryStream = await liveStream('retry');
+    await runStorage.failStep(retryStream.runId, 'respond', 1, 1, { category: 'provider_unavailable', safeMessage: 'Fixture provider failed.', retryable: true });
+    const failedStream = await assertStreamState(retryStream, retryStream.initial, 'interrupted');
+    await runStorage.createAutomaticRetryAttempt(retryStream.runId, 'respond', retryStream.activation);
+    const abandoned = await assertStreamState(retryStream, failedStream, 'discarded', '');
+    await runStorage.claimGraphNode(retryStream.runId, 'respond', 'Retry', retryStream.activation);
+    const retryWriter = await retryStream.openWriter(2);
+    await retryWriter.emit({ type: 'text', delta: 'A fresh attempt' });
+    const automatic = await assertStreamState(retryStream, abandoned, 'provisional', 'A fresh attempt');
+    await pool.query(`UPDATE workflow_runs SET workflow_generation=2,status='queued',execution_lease_until=NULL WHERE id=$1`, [retryStream.runId]);
+    const generationReset = await assertStreamState(retryStream, automatic, undefined);
+    const empty = { revision: 0, entries: {} };
+    const connected = reconcileResponseStreams(empty, automatic, 1);
+    const cleared = reconcileResponseStreams(connected, generationReset, 1);
+    assert.deepEqual(cleared.entries, {});
+    assert.equal(reconcileResponseStreams(cleared, automatic, 1), cleared);
+
+    const cancelledStream = await liveStream('cancellation');
+    await command('runs.cancel', { runId: cancelledStream.runId });
+    await assertStreamState(cancelledStream, cancelledStream.initial, 'interrupted');
+
+    const timedOut = await liveStream('inactivity');
+    await pool.query(`UPDATE response_streams SET updated_at=now()-interval '21 minutes' WHERE run_id=$1`, [timedOut.runId]);
+    const inactive = await assertStreamState(timedOut, timedOut.initial, 'interrupted');
+    await pool.query(`UPDATE response_streams SET updated_at=now()-interval '25 hours' WHERE run_id=$1`, [timedOut.runId]);
+    await streams.expire();
+    await assertStreamState(timedOut, inactive, undefined);
+
+    const toolStream = await liveStream('discarded tool draft');
+    const journal = new AgentJournal(database);
+    const continuationId = agentDigest([toolStream.runId, 'tool-cycle']);
+    const continuation = await journal.create({ id: continuationId, runId: toolStream.runId, generation: 1, nodeId: 'respond',
+      activationId: toolStream.activation, iteration: 1, attempt: 1, provider: 'openai-agents', model: 'gpt-5', input: 'Read context' });
+    assert.equal(await journal.claimModel(continuation, 3, 10_000), true);
+    assert.equal(await journal.persistResponse(await journal.get(continuationId), 'Text from a tool cycle', [{
+      proposal: { id: 'call-1', name: 'inspect', arguments: {} }, key: 'inspect', frozen: {}, target: 'fixture',
+    }], 3), true);
+    await assertStreamState(toolStream, toolStream.initial, 'discarded', '');
+    // Explicit removal must reach the cursor even after all payload has gone.
+    const discarded = await toolStream.read(0);
+    await pool.query('DELETE FROM response_streams WHERE run_id=$1', [toolStream.runId]);
+    await assertStreamState(toolStream, discarded, undefined);
+
+    const streamPlan = await repo.createWorkflow({ ...workflow, id: 'visible-agent-checkpoint', nodes: [
+      { id: 'respond', blockType: 'agent', blockVersion: 4, config: { agentId: first.id, responseVisibility: 'visible' } },
+      { id: 'next', blockType: 'agent', blockVersion: 1, config: { agentId: last.id } },
+    ], edges: [{ id: 'continue', source: 'respond', target: 'next' }], limits: { maxStepExecutions: 2 } });
+    const checkpointStream = await liveStream('checkpointed Agent', { kind: 'workflow', id: streamPlan.definition.id });
+    const committedText = 'Committed activation output';
+    await runStorage.completeStep(checkpointStream.runId, 'respond', 1, 1, committedText);
+    const waitingForCommit = await assertStreamState(checkpointStream, checkpointStream.initial, 'settled');
+    const mark = [checkpointStream.runId, checkpointStream.activation];
+    await pool.query(`INSERT INTO langgraph_checkpoints VALUES
+      ($1,'','parent',NULL,'{}','{}','{}','presentation-parent',now()-interval '1 second')`, mark.slice(0, 1));
+    await pool.query(`INSERT INTO langgraph_checkpoint_writes VALUES
+      ($1,'','parent',$2,0,'activity',$3,'fixture',now()),($1,'','parent',$2,1,'outputs',$4,'fixture',now())`, [
+      ...mark, JSON.stringify({ activationId: checkpointStream.activation, nodeId: 'respond', sequence: 1, route: 'out' }),
+      JSON.stringify([{ activationId: checkpointStream.activation, nodeId: 'respond', sequence: 1, output: committedText }]),
+    ]);
+    // Reject the presentation update while accepting the Workflow checkpoint.
+    await pool.query(`ALTER TABLE response_streams ADD CONSTRAINT fixture_stream_write_failure CHECK (state<>'committed') NOT VALID`);
+    try {
+      await pool.query(`INSERT INTO langgraph_checkpoints VALUES
+        ($1,'','child','parent','{}','{}','{}','presentation-child',now())`, mark.slice(0, 1));
+      assert.equal((await command('runs.display', { scope: context, runId: checkpointStream.runId,
+        activationId: checkpointStream.activation })).markdown, committedText);
+      await assert.rejects(checkpointStream.read(waitingForCommit.revision));
+    } finally {
+      await pool.query('ALTER TABLE response_streams DROP CONSTRAINT fixture_stream_write_failure');
+    }
+    await assertStreamState(checkpointStream, waitingForCommit, 'committed', '');
+    assert.equal((await inspect(checkpointStream.runId)).run.status, 'running');
+
     const differentSubmissions = ['First concurrent message', 'Second concurrent message'].map(message => make(retryTarget, message, retryThread));
     const competing = await Promise.allSettled(differentSubmissions.map(submit));
     assert.equal(competing.filter(result => result.status === 'fulfilled').length, 1);

@@ -1,6 +1,7 @@
 import type { GitReference, GitReferences, ReferenceOption } from "../adt-runtime/src/conversation-reference-contract.ts";
 import type { RepositoryAccessContext } from "./repository-authorization.ts";
-import { getArtifactWithRevision, getArtifacts } from "./artifacts.ts";
+import { getArtifacts } from "./artifacts.ts";
+import { createArtifactRepository, getArtifactRepositoryBackend } from "./artifact-repository.ts";
 import { createKnowledgeRepository } from "./advisor-knowledge-services.ts";
 import { createWorkflowDefinitionRepository } from "./workflow-services.ts";
 
@@ -16,14 +17,39 @@ export function isGitReference(reference: { kind: string }): reference is GitRef
   return ["agent", "workflow", "artifact", "knowledge"].includes(reference.kind);
 }
 
+async function currentArtifacts(access: RepositoryAccessContext, references: GitReference[]) {
+  if (references.some(reference => reference.kind === "artifact") && getArtifactRepositoryBackend() === "github")
+    return createArtifactRepository(access).loadCatalogue();
+}
+
+/** Check the resource in the currently authorised repository. Its historical body stays in Runtime. */
+export async function authorizeHistoricalGitReferences(access: RepositoryAccessContext, references: GitReference[]) {
+  if (!references.length) return;
+  const definitions = createWorkflowDefinitionRepository(access);
+  const artifacts = await currentArtifacts(access, references).catch(() => undefined);
+  const unique = new Map(references.map(reference => [`${reference.kind}:${reference.id}`, reference]));
+  await Promise.all(Array.from(unique.values(), async ({ kind, id }) => {
+    const resource = await (async () => {
+      switch (kind) {
+        case "artifact": return artifacts?.artifacts.some(value => value.id === id);
+        case "knowledge": return createKnowledgeRepository(access).read(id);
+        case "agent": return definitions.getAgent(id);
+        case "workflow": return definitions.getWorkflow(id);
+      }
+    })().catch(() => undefined);
+    if (!resource) throw new Error("conversation_historical_reference_unavailable");
+  }));
+}
+
 export async function resolveGitReferences(access: RepositoryAccessContext, references: GitReference[]): Promise<GitReferences> {
   if (!references.length) return [];
   const repository = createWorkflowDefinitionRepository(access);
+  const artifacts = await currentArtifacts(access, references);
   return Promise.all(references.map(async reference => {
     const source = await (async () => {
       if (reference.kind === "artifact") {
-        const value = await getArtifactWithRevision(access, reference.id);
-        return value && { revision: value.currentFileSha, label: value.artifact.title, text: value.artifact.body };
+        const value = artifacts?.artifacts.find(item => item.id === reference.id);
+        return value && artifacts && { revision: artifacts.fileShas[reference.id], label: value.title, text: value.body };
       }
       if (reference.kind === "knowledge") {
         const value = await createKnowledgeRepository(access).read(reference.id);

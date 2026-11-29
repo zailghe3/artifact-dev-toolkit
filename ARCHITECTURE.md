@@ -85,11 +85,12 @@ Current Workflow behaviour: [Agent Workflows specification](specs/agent-workflow
 - Conversations bind a Git-backed execution target to ordered user messages and Runs. Runtime admits a turn together with its Run and freezes the assembled history at that boundary.
 - A launch freezes the validated definitions, effective Agent settings, authorised references, and authority for that Run.
 - Conversation branches reference a bounded prefix of immutable exchanges. Soft deletion hides a Conversation while retaining the operational ledger and admitted branch context.
-- Runtime projects repository-scoped search and notifications from visible content and committed execution events. Provisional presentation has its own bounded retention and cannot change execution or follow-up context.
+- Alternatives reuse the admitted reference revision and explicit exchange selections. The Worker checks current authority for Git resources and Runtime checks stored conversation, passage, and writing sources. Each new execution receives fresh admission.
+- Runtime projects repository-scoped search and notifications from visible content and committed execution events. The provisional response store reconciles against durable attempts, leases, and committed outputs using revisioned snapshots. Its payloads expire independently of the Run, with a payload-free cursor recording removals.
 - PostgreSQL is authoritative for editable writing revisions and accepted AI revision proposals. The Run output that originated a draft remains immutable.
 - ADT Runtime owns scheduling, recovery, checkpoints, attempts, Workflow interaction requests and responses, tool journals, provider-safety state, and durable run outcomes in PostgreSQL.
 - Workflow interactions bind the exact request and response to a frozen activation. Tool authorization uses its own exact-call authority.
-- Conversation and standalone Run views read the same interaction history. Displayed output and activity use committed checkpoint and attempt evidence.
+- Conversation and standalone Run views read the same interaction history. Quotes resolve through that public view, and follow-up form context keeps Workflow-authored field definitions distinct from accepted human values. Displayed output and activity use committed checkpoint and attempt evidence.
 - LangGraph sequences the frozen ADT graph but does not define ADT's domain model.
 - Provider work with a durable external identity is observed or reconciled. Synchronous or otherwise ambiguous side effects are not automatically repeated.
 

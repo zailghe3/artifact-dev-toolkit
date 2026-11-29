@@ -1,6 +1,6 @@
 import { executionOverridesSchema } from "../adt-runtime/src/conversation-execution-contract.ts";
-import { referencePartSchema, type ConversationReference, type ReferenceOption, type ResolvedReference } from "../adt-runtime/src/conversation-reference-contract.ts";
-import { MAX_CONVERSATION_INPUT_BYTES, type ConversationCursor, type ConversationFilters, type ConversationFork,
+import { MAX_CONVERSATION_REFERENCES, referencePartSchema, type ConversationReference, type ReferenceOption, type ResolvedReference } from "../adt-runtime/src/conversation-reference-contract.ts";
+import { MAX_CONVERSATION_INPUT_BYTES, MAX_EXACT_TURNS, type ConversationCursor, type ConversationFilters, type ConversationFork,
   type ConversationPreferences, type ConversationSubmission, type ConversationTarget } from "../adt-runtime/src/conversation-contract.ts";
 import type { PostgresWorkflowDatabase } from "../adt-runtime/src/workflow-database.ts";
 import { agentDigest } from "./agent-journal.ts";
@@ -10,6 +10,8 @@ import { isTerminalTurn, type ConversationDetail, type ConversationLaunch, type 
 import { D1WorkflowApprovalStore } from "./workflow-approvals.ts";
 import { D1WorkflowRunStorage } from "./workflow-d1-storage.ts";
 import { WorkflowRunContent } from "./workflow-run-content.ts";
+import { WorkflowInteractions } from "./workflow-interactions.ts";
+import { workflowInteractionPassages } from "./workflow-interaction-passages.ts";
 import { WorkflowResponseActions } from "./workflow-response-actions.ts";
 import { manualRetryEligibility, type RunDetail, type RunRepositoryContext, type RunStatus, type WorkflowRun } from "./workflow-storage.ts";
 
@@ -40,6 +42,19 @@ function view(row: ConversationRow, actorId?: number): ConversationSummary {
 
 function requestDigest(submission: ConversationSubmission) {
   return agentDigest({ ...submission, exactTurnIds: [...submission.exactTurnIds].sort() });
+}
+
+function historicalSelections(fork: NonNullable<ConversationSubmission["fork"]>, original: StoredConversationContext) {
+  const previous = original.version === CONVERSATION_CONTEXT_VERSION ? original : undefined;
+  const references = previous?.references ?? [];
+  const exactTurnIds = previous?.requestedExactTurnIds ?? [];
+  const removeReferences = fork.mode === "edit" ? fork.removeReferences ?? [] : [];
+  const removeExactTurns = fork.mode === "edit" ? fork.removeExactTurns ?? [] : [];
+  if (removeReferences.some(index => index >= references.length) || removeExactTurns.some(id => !exactTurnIds.includes(id)))
+    throw new Error("conversation_branch_unavailable");
+  return { references: references.filter((_, index) => !removeReferences.includes(index)),
+    exactTurnIds: exactTurnIds.filter(id => !removeExactTurns.includes(id)),
+    incomplete: !previous || previous.historicalContextIncomplete === true };
 }
 
 function definitionDigest(run: WorkflowRun) {
@@ -75,9 +90,9 @@ export class ConversationStore {
     const source = await this.get(fork.sourceId);
     if (!source) throw new Error("conversation_not_found");
     if (source.lineage_depth >= 32) throw new Error("conversation_branch_limit");
-    const point = await this.db.prepare(`SELECT t.ordinal,t.message,r.workflow_generation,r.status
+    const point = await this.db.prepare(`SELECT t.ordinal,t.message,t.context_json,r.workflow_generation,r.status
       FROM conversation_timeline(?) t JOIN workflow_runs r ON r.id=t.run_id WHERE t.id=?`)
-      .bind(source.id, fork.point.id).first<{ ordinal: number; message: string; workflow_generation: number; status: RunStatus }>();
+      .bind(source.id, fork.point.id).first<{ ordinal: number; message: string; context_json: string; workflow_generation: number; status: RunStatus }>();
     if (!point || point.workflow_generation !== fork.point.generation ||
         (point.status !== "succeeded" && (point.status !== "rejected" || fork.mode === "regenerate")))
       throw new Error("conversation_branch_unavailable");
@@ -122,8 +137,12 @@ export class ConversationStore {
         throw new Error("conversation_target_fixed");
       if (submission.fork.mode === "regenerate" && submission.message !== origin.point.message)
         throw new Error("conversation_branch_unavailable");
+      const historical = historicalSelections(submission.fork, JSON.parse(origin.point.context_json) as StoredConversationContext);
+      const exactTurnIds = [...new Set([...historical.exactTurnIds, ...submission.exactTurnIds])];
+      if (exactTurnIds.length > MAX_EXACT_TURNS || historical.references.length + (submission.references?.length ?? 0) > MAX_CONVERSATION_REFERENCES)
+        throw new Error("conversation_selection_limit");
       const head = await this.head(origin.source.id, origin.through);
-      return { head, create: true, origin, historyId: origin.source.id };
+      return { head, create: true, origin, historyId: origin.source.id, historical, exactTurnIds };
     }
     const prior = await this.db.prepare("SELECT run_id,request_digest FROM conversation_turns WHERE conversation_id=? AND id=?")
       .bind(id, submission.turnId).first<{ run_id: string; request_digest: string }>();
@@ -164,7 +183,7 @@ export class ConversationStore {
   async history(id: string, head: TurnHead | null, exact: string[]) {
     if (!head) return { history: [], rollingCandidates: [], totalSucceeded: 0 };
     const previous = JSON.parse(head.context_json) as StoredConversationContext;
-    const previousSummary = previous.version === CONVERSATION_CONTEXT_VERSION ? previous.summary : undefined;
+    const previousSummary = previous.version !== 1 ? previous.summary : undefined;
     const through = head.ordinal;
     const summarisedThrough = previousSummary?.throughOrdinal ?? 0;
     const select = `SELECT t.id,t.ordinal,t.message,t.run_id,
@@ -198,35 +217,59 @@ export class ConversationStore {
       previousSummary, totalSucceeded: (previousSummary?.coveredTurns ?? 0) + (count?.total ?? 0) };
   }
 
+  async requireHistoricalReference(reference: Extract<ConversationReference, { kind: "conversation" | "turn" | "section" }>,
+    revision: string, sourceTurnId?: string) {
+    if (reference.kind === "section") {
+      await this.reference({ ...reference, revision });
+      return;
+    }
+    const id = reference.kind === "conversation" ? reference.id : reference.conversationId;
+    if (!await this.get(id)) throw new Error("conversation_reference_unavailable");
+    const turnId = reference.kind === "turn" ? reference.turnId : sourceTurnId;
+    if (turnId && !await this.db.prepare("SELECT 1 FROM conversation_timeline(?) WHERE id=?").bind(id, turnId).first())
+      throw new Error("conversation_reference_unavailable");
+  }
+
   async reference(reference: Extract<ConversationReference, { kind: "conversation" | "turn" | "section" }>): Promise<ResolvedReference> {
     const id = reference.kind === "conversation" ? reference.id : reference.conversationId;
     const conversation = await this.get(id);
     if (!conversation) throw new Error("conversation_reference_unavailable");
     const turnId = reference.kind === "conversation" ? undefined : reference.turnId;
-    const turn = await this.db.prepare(`SELECT t.message,t.ordinal,t.run_id,r.workflow_generation
+    const turn = await this.db.prepare(`SELECT t.id,t.message,t.ordinal,t.run_id,r.workflow_generation
       FROM conversation_timeline(?) t JOIN workflow_runs r ON r.id=t.run_id
       ${turnId ? "WHERE t.id=?" : ""} ORDER BY t.ordinal DESC LIMIT 1`)
-      .bind(id, ...(turnId ? [turnId] : [])).first<{ message: string; ordinal: number; run_id: string; workflow_generation: number }>();
+      .bind(id, ...(turnId ? [turnId] : [])).first<{ id: string; message: string; ordinal: number; run_id: string; workflow_generation: number }>();
     if (!turn && turnId) throw new Error("conversation_reference_unavailable");
     if (reference.kind === "section") {
-      const source = await this.db.prepare(`SELECT content FROM conversation_public_run_content(?) WHERE section_id=? AND kind=?`)
-        .bind(turn!.run_id, reference.sectionId, reference.part).first<{ content: string }>();
+      const { sectionId, part, itemId } = reference;
+      const runId = turn!.run_id;
+      let source = itemId === undefined ? await this.db.prepare(`SELECT content FROM conversation_public_run_content(?) WHERE section_id=? AND kind=?`)
+        .bind(runId, sectionId, part).first<{ content: string; label?: string }>() : null;
+      if (!source && (itemId !== undefined || ["question", "reviewed", "outcome"].includes(part))) {
+        const item = await new WorkflowInteractions(this.db).read(runId, sectionId).catch(error => {
+          if (error instanceof Error && error.message === "interaction_not_found") throw new Error("conversation_reference_unavailable");
+          throw error;
+        });
+        const passage = workflowInteractionPassages(item).find(value => value.part === part && value.itemId === itemId);
+        if (passage) source = { content: passage.text, label: passage.label };
+      }
       if (!source) throw new Error("conversation_reference_unavailable");
-      const revision = agentDigest([turn!.run_id, reference.sectionId, reference.part, source.content]);
+      const revision = agentDigest([runId, sectionId, part, ...(itemId === undefined ? [] : [itemId]), source.content]);
       if (reference.revision && reference.revision !== revision || reference.quote && !source.content.includes(reference.quote))
         throw new Error("conversation_reference_unavailable");
       const text = reference.quote ?? utf8Prefix(source.content, 16_384);
-      return { reference, revision, label: conversation.title, text, shortened: !reference.quote && text !== source.content };
+      return { reference, revision, label: source.label ?? conversation.title, text, shortened: !reference.quote && text !== source.content };
     }
     const content = turn ? await this.db.prepare(`SELECT left(content,4096) AS text,
       length(content)>4096 AS shortened FROM conversation_public_run_content(?)
-      WHERE kind IN ('assistant','display','question','answer','decision-title','decision-value','guidance')
+      WHERE kind IN ('assistant','display','question','answer','decision-title','decision-value','guidance','form-fields')
       ORDER BY CASE kind WHEN 'assistant' THEN 0 WHEN 'display' THEN 1 ELSE 2 END,section_id LIMIT 9`)
       .bind(turn.run_id).all<{ text: string; shortened: boolean }>() : undefined;
     const raw = [conversation.title, turn ? `User message\n${turn.message}` : "",
       ...(content?.results.slice(0, 8).map(item => item.text) ?? [])].filter(Boolean).join("\n\n");
     const text = utf8Prefix(raw, 16_384);
     return { reference, revision: agentDigest([turn?.run_id, turn?.workflow_generation, raw]), label: conversation.title, text,
+      ...(reference.kind === "conversation" && turn ? { sourceTurnId: turn.id } : {}),
       shortened: (reference.kind === "conversation" && (turn?.ordinal ?? 0) > 1) || raw !== text ||
         Boolean(content && (content.results.length > 8 || content.results.some(item => item.shortened))) };
   }
@@ -362,8 +405,7 @@ export class ConversationStore {
         SELECT t.id,t.message,t.ordinal,t.conversation_id,t.run_id,t.target_name,t.definition_digest,t.context_json,
         r.status,r.workflow_generation,r.created_at,r.failure_message,r.final_output,r.final_external_url,r.execution_overrides,
         EXISTS (SELECT 1 FROM json_array_elements(r.execution_plan_json->'nodes') node
-          WHERE node->>'blockType' IN ('human-decision','human-input','human-edit','display-output')
-            OR node->>'blockType'='approval' AND node->>'blockVersion'='2'
+          WHERE node->>'blockType' IN ('human-decision','human-input','human-edit','display-output','approval')
             OR node->>'blockType'='agent' AND node->'config'->>'responseVisibility'='visible') AS interactive,
         CASE WHEN t.conversation_id=? AND t.ordinal=? THEN COALESCE(original.definition_digest,p.definition_digest)
           ELSE p.definition_digest END AS previous_definition_digest
@@ -382,7 +424,7 @@ export class ConversationStore {
     const selected = page.results.slice(0, TURNS_PER_PAGE).reverse();
     const turns = await Promise.all(selected.map(async row => {
       const context = JSON.parse(row.context_json) as StoredConversationContext;
-      const summaryUsed = context.version === CONVERSATION_CONTEXT_VERSION ? context.summaryIncluded : Boolean(context.summary);
+      const summaryUsed = context.version === 1 ? Boolean(context.summary) : context.summaryIncluded;
       const [sections, content] = await Promise.all([
         row.status === "succeeded" ? actions.sections(row.run_id, row.final_output) : [],
         row.interactive ? contentStore.page(row.run_id, undefined, row.id === focus && before === undefined ? section : undefined) : undefined,
@@ -391,9 +433,12 @@ export class ConversationStore {
       return { id: row.id, ordinal: row.ordinal, message: row.message, runId: row.run_id, status: row.status,
         generation: row.workflow_generation, createdAt: row.created_at, targetName: row.target_name, inherited: row.conversation_id !== id,
         definitionChanged: Boolean(row.previous_definition_digest && row.previous_definition_digest !== row.definition_digest),
-        summaryUsed, summaryLimited: context.version === CONVERSATION_CONTEXT_VERSION && summaryUsed && context.summary?.detailsOmitted,
+        summaryUsed, summaryLimited: context.version !== 1 && summaryUsed && context.summary?.detailsOmitted,
         omittedHistory: context.omittedHistory,
-        ...(context.version === CONVERSATION_CONTEXT_VERSION ? { references: context.references, omittedReferences: context.omittedReferences } : {}),
+        ...(context.version !== 1 ? { references: context.references?.map(({ reference, revision, label, included, shortened }) =>
+          ({ reference, revision, label, included, shortened })), omittedReferences: context.omittedReferences } : {}),
+        ...(context.version === CONVERSATION_CONTEXT_VERSION ? { requestedExactTurnIds: context.requestedExactTurnIds,
+          historicalContextIncomplete: context.historicalContextIncomplete } : {}),
         settings: row.execution_overrides ? executionOverridesSchema.parse(JSON.parse(row.execution_overrides)) : undefined,
         failureMessage: row.failure_message ?? undefined, externalUrl: row.final_external_url ?? undefined,
         sections: hasDisplayedTerminal ? sections.filter(section => section.id !== row.run_id + ":output") : sections,

@@ -9,8 +9,8 @@ import { ADVISOR_WORKFLOW_ID, conversationSubmissionSchema, MAX_EXACT_TURNS,
   type ConversationSubmission, type ConversationTarget } from "../adt-runtime/src/conversation-contract";
 import { AgentToolInspector } from "@/components/AgentToolInspector";
 import { ConversationExecutionSettings } from "./ConversationExecutionSettings";
-import { ConversationReferences, type ReferenceContext } from "./ConversationReferences";
-import { conversationReferenceSchema, type ReferenceOption } from "../adt-runtime/src/conversation-reference-contract";
+import { ConversationReferences, QuotePassage, referenceQuote, type ReferenceContext } from "./ConversationReferences";
+import { conversationReferenceSchema, MAX_CONVERSATION_REFERENCES, type ReferenceOption } from "../adt-runtime/src/conversation-reference-contract";
 import type { ExecutionOverride } from "../adt-runtime/src/conversation-execution-contract";
 import { ContentLoading } from "@/components/ContentLoading";
 import { buttonStyles } from "@/components/Ui";
@@ -191,6 +191,9 @@ function Turn({ turn, selected, onSelect, showSelection, onChanged, onEvidenceAd
         {turn.summaryLimited && "Some details in the summary were shortened. "}
         {turn.omittedHistory > 0 && `${turn.omittedHistory} earlier ${turn.omittedHistory === 1 ? "exchange was" : "exchanges were"} omitted to fit the context limit.`}
       </p>}
+      {turn.historicalContextIncomplete && <p className="mb-3 text-xs text-muted-foreground">
+        The original turn predates saved context selections. Some historical references or exact selections could not be restored.
+      </p>}
       {turn.references?.length ? <details className="mb-3 text-xs">
         <summary className="cursor-pointer text-muted-foreground">{turn.references.length} selected {turn.references.length === 1 ? "reference" : "references"}
           {turn.omittedReferences ? ` · ${turn.omittedReferences} shortened or omitted` : ""}</summary>
@@ -227,24 +230,48 @@ function Turn({ turn, selected, onSelect, showSelection, onChanged, onEvidenceAd
   </article>;
 }
 
-function AlternativeActions({ conversation, view, turn, alternatives, onChanged }: {
+function AlternativeActions({ conversation, view, turn, earlierTurns, alternatives, onChanged }: {
   conversation: ConversationSummary; view: ConversationView; turn: ConversationTurn;
+  earlierTurns: ConversationTurn[];
   alternatives: NonNullable<ConversationDetail["alternatives"]>; onChanged: () => void;
 }) {
   const router = useRouter();
   const [edit, setEdit] = useState<string>();
+  const [removedReferences, setRemovedReferences] = useState<number[]>([]);
+  const [addedReferences, setAddedReferences] = useState<ReferenceOption[]>([]);
+  const [removedExactTurns, setRemovedExactTurns] = useState<string[]>([]);
+  const [addedExactTurns, setAddedExactTurns] = useState<string[]>([]);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const request = useRef<{ key: string; id: string; turnId: string }>(undefined);
+  const hasStoredSelections = turn.requestedExactTurnIds !== undefined;
+  const selectedReferences = [
+    ...(hasStoredSelections ? turn.references ?? [] : []).flatMap((option, index) => removedReferences.includes(index) ? [] :
+      [{ option: { ...option, label: `${option.label}${option.included ? "" : " (previously omitted)"}` }, originalIndex: index }]),
+    ...addedReferences.map(option => ({ option, originalIndex: undefined })),
+  ];
+  const selectedExactTurns = [...(turn.requestedExactTurnIds ?? []).filter(id => !removedExactTurns.includes(id)), ...addedExactTurns];
+  const availableExactTurns = earlierTurns.filter(item => item.ordinal < turn.ordinal &&
+    (item.status === "succeeded" || item.status === "rejected") && !selectedExactTurns.includes(item.id));
+  function beginEdit() {
+    setEdit(turn.message);
+    setRemovedReferences([]);
+    setAddedReferences([]);
+    setRemovedExactTurns([]);
+    setAddedExactTurns([]);
+    setError("");
+  }
   async function create(mode: ConversationFork["mode"]) {
     const message = mode === "edit" ? edit ?? "" : turn.message;
-    const key = JSON.stringify([mode, message, turn.generation]);
+    const changes = mode === "edit" ? { removeReferences: removedReferences, removeExactTurns: removedExactTurns } : {};
+    const additions = mode === "edit" ? { exactTurnIds: addedExactTurns, references: addedReferences.map(item => item.reference) } : {};
+    const key = JSON.stringify([mode, message, turn.generation, changes, additions]);
     if (request.current?.key !== key) request.current = { key, id: crypto.randomUUID(), turnId: crypto.randomUUID() };
     const { id, turnId } = request.current;
-    const fork = { sourceId: conversation.id, point: { id: turn.id, generation: turn.generation }, mode } as const;
+    const fork = { sourceId: conversation.id, point: { id: turn.id, generation: turn.generation }, mode, ...changes } as const;
     const submission = mode === "branch" ? undefined : conversationSubmissionSchema.safeParse({
       conversationId: id, turnId, after: null, message, target: conversation.target, fork, settings: conversation.preferences?.settings,
-      references: turn.references?.map(item => item.reference),
+      ...additions,
     }).data;
     if (!submission && mode !== "branch") { setError("Enter a message within the 64 KiB input limit."); return; }
     setPending(true);
@@ -262,13 +289,47 @@ function AlternativeActions({ conversation, view, turn, alternatives, onChanged 
     <summary className="cursor-pointer text-muted-foreground">Conversation alternatives{alternatives.length > 0 ? ` (${alternatives.length})` : ""}</summary>
     <div className="mt-2 flex flex-wrap gap-1">
       <button type="button" className={buttonStyles.subtle} disabled={pending} onClick={() => void create("branch")}>Branch from here</button>
-      <button type="button" className={buttonStyles.subtle} disabled={pending} onClick={() => setEdit(turn.message)}>Edit message</button>
+      <button type="button" className={buttonStyles.subtle} disabled={pending || edit !== undefined} onClick={beginEdit}>Edit message</button>
       {turn.status === "succeeded" && <button type="button" className={buttonStyles.subtle} disabled={pending}
         onClick={() => void create("regenerate")}>Regenerate response</button>}
     </div>
+    {!hasStoredSelections && <p className="mt-2 text-muted-foreground">
+      This turn predates saved context selections. Add references or exact exchanges when editing to include them in the new turn.
+    </p>}
     {edit !== undefined && <div className="my-2 grid gap-2">
       <label>Revised message<textarea className="adt-field" rows={3} maxLength={65_536} value={edit} disabled={pending}
         onChange={event => setEdit(event.target.value)} /></label>
+      <ConversationReferences disabled={pending} options={selectedReferences.map(item => item.option)} add={option => {
+        if (selectedReferences.length >= MAX_CONVERSATION_REFERENCES || selectedReferences.some(item =>
+          JSON.stringify(item.option.reference) === JSON.stringify(option.reference))) return;
+        setAddedReferences(previous => [...previous, option]);
+      }} remove={index => {
+        const originalIndex = selectedReferences[index].originalIndex;
+        if (originalIndex !== undefined) setRemovedReferences(previous => [...previous, originalIndex]);
+        else setAddedReferences(previous => previous.filter(item => item !== selectedReferences[index].option));
+      }} />
+      {!!selectedExactTurns.length && <ul className="flex flex-wrap gap-1" aria-label="Selected exact exchanges">{selectedExactTurns.map((id, index) => {
+        const ordinal = earlierTurns.find(item => item.id === id)?.ordinal;
+        const label = ordinal ? `Exchange ${ordinal}` : `Earlier selection ${index + 1}`;
+        return <li className="flex items-center gap-1 rounded-md border border-border px-2" key={id}>
+          <Link className="underline" href={conversationHref(view, conversation.id, undefined, { turnId: id })}>{label}</Link>
+          <button type="button" className={buttonStyles.subtle} aria-label={`Remove ${label}`} disabled={pending} onClick={() => {
+            if (addedExactTurns.includes(id)) setAddedExactTurns(previous => previous.filter(item => item !== id));
+            else setRemovedExactTurns(previous => [...previous, id]);
+          }}>×</button>
+        </li>;
+      })}</ul>}
+      {availableExactTurns.length > 0 && selectedExactTurns.length < MAX_EXACT_TURNS && <label>Add exact exchange
+        <select className="adt-field" value="" disabled={pending} onChange={event => {
+          const id = event.target.value;
+          if (!id) return;
+          if (removedExactTurns.includes(id)) setRemovedExactTurns(previous => previous.filter(item => item !== id));
+          else setAddedExactTurns(previous => [...previous, id]);
+        }}>
+          <option value="">Choose a loaded earlier exchange</option>
+          {availableExactTurns.map(item => <option key={item.id} value={item.id}>Exchange {item.ordinal} · {item.message.slice(0, 70)}</option>)}
+        </select>
+      </label>}
       <div className="flex gap-2">
         <button type="button" className={buttonStyles.primary} onClick={() => void create("edit")} disabled={pending}>Send in new branch</button>
         <button type="button" className={buttonStyles.subtle} disabled={pending} onClick={() => setEdit(undefined)}>Discard edit</button>
@@ -592,7 +653,7 @@ function ConversationThread({ view, id, preselected, draftScope, focus, onChange
             onEvidenceAdvanced={turn.id === newest?.id ? scrollToEndIfPinned : undefined}
             showSelection={!exactTurns.length || exactTurns.includes(turn.id) || exactTurns.length < MAX_EXACT_TURNS}
             onSelect={() => setExactTurns(keys => keys.includes(turn.id) ? keys.filter(key => key !== turn.id) : [...keys, turn.id])}>
-            {data && <AlternativeActions conversation={data.conversation} turn={turn} view={view}
+            {data && <AlternativeActions conversation={data.conversation} turn={turn} view={view} earlierTurns={turns}
               alternatives={data.alternatives?.filter(item => item.sourceTurnId === turn.id) ?? []} onChanged={onChanged} />}
             {turn.id === newest?.id && !turn.inherited && <>
               {data?.approval && <div className="mt-3 space-y-2 rounded-md border border-border bg-muted p-3">
@@ -601,6 +662,8 @@ function ConversationThread({ view, id, preselected, draftScope, focus, onChange
                 <details><summary className="cursor-pointer text-sm">Review input</summary>
                   <WorkflowResponse runId={turn.runId} sections={[{ id: data.approval.requestId, markdown: data.approval.reviewText }]} />
                 </details>
+                {id && <QuotePassage label="reviewed content" getText={() => data.approval!.reviewText} onQuote={quote =>
+                  referenceQuote({ conversationId: id, turnId: turn.id, add: addReference }, data.approval!.requestId, "reviewed", "Reviewed content", quote)} />}
                 <WorkflowApprovalAction runId={turn.runId} requestId={data.approval.requestId} onAction={() => void reload()} />
               </div>}
               {data?.awaitingToolReview && <div className="space-y-2">

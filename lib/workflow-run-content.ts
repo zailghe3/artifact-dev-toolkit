@@ -85,6 +85,12 @@ export class WorkflowRunContent {
         false,NULL,NULL
       FROM workflow_approvals a JOIN workflow_runs r ON r.id=a.run_id
       WHERE a.run_id=? AND a.interaction_version IS NOT NULL
+      UNION ALL
+      SELECT a.request_id,'interaction',a.node_id,activity.sequence,NULL,a.message,'approval','Approved',
+        false,true,false,false,NULL,NULL
+      FROM committed_workflow_activities(?) activity JOIN workflow_approvals a ON a.run_id=? AND a.activation_id=activity.activation_id
+        AND a.node_id=activity.node_id
+      WHERE a.interaction_version IS NULL AND a.status='approved' AND a.consumed_at IS NOT NULL
     )
     SELECT page.*,snapshot.revision,
       to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS observed_at FROM (
@@ -94,7 +100,7 @@ export class WorkflowRunContent {
         COALESCE((SELECT max(sequence) FROM events WHERE id=?),2147483647)` : ""}
       ORDER BY sequence DESC,id COLLATE "C" DESC LIMIT ?
     ) page ON true ORDER BY page.sequence DESC,page.id COLLATE "C" DESC`)
-      .bind(runId, runId, runId, ...(before ? [before.sequence, before.id] : focus ? [focus] : []), PAGE_SIZE + 1)
+      .bind(runId, runId, runId, runId, runId, ...(before ? [before.sequence, before.id] : focus ? [focus] : []), PAGE_SIZE + 1)
       .all<ContentRow & { revision: string; observed_at: string }>();
     const rows = results.filter(row => row.id !== null);
     const selected = rows.slice(0, PAGE_SIZE);
@@ -132,6 +138,8 @@ export class WorkflowRunContent {
           CASE a.request_json->>'kind'
             WHEN 'approval' THEN concat('Reviewed Workflow content: ',a.request_json->>'reviewed')
             WHEN 'edit' THEN concat('Original Workflow content: ',a.request_json->>'original')
+            WHEN 'form' THEN concat('Workflow issued form fields (preset defaults and unselected choices omitted): ',
+              conversation_form_fields(a.request_json->'fields',a.response_json->'values'))
             WHEN 'input' THEN CASE WHEN a.request_json->>'showContext'='true'
               THEN concat('Displayed Workflow context: ',a.request_json->>'sourceContext') END END,
           CASE a.response_json->>'kind'
@@ -143,14 +151,18 @@ export class WorkflowRunContent {
               concat('Selected option value (Workflow content): ',COALESCE(selected.choice->>'value',selected.choice->>'title')))
             WHEN 'approval' THEN concat('Human outcome: ',${outcomeLabel})
             WHEN 'edit' THEN concat('Exact text confirmed by human: ',a.response_json->>'text')
-            WHEN 'form' THEN concat('Human form response: ',a.response_json->>'values')
+            WHEN 'form' THEN concat('Human form response (only submitted fields are present): ',a.response_json->>'values')
             ELSE concat('Human response: ',a.response_json->>'text') END,
           CASE WHEN a.response_json->>'feedback' IS NOT NULL THEN concat('Human feedback: ',a.response_json->>'feedback')
             WHEN a.response_json->>'guidance' IS NOT NULL THEN concat('Human guidance: ',a.response_json->>'guidance') END,
           CASE WHEN a.request_json->>'kind'='decision' THEN '[Other offered options omitted from conversation context.]' END,
           CASE WHEN a.request_json->>'kind'='input' AND a.request_json->>'showContext'='false' AND a.request_json->>'sourceContext'<>''
             THEN '[Hidden input context omitted from conversation context.]' END),
-        false,'interaction',a.request_json->>'kind'<>'decision' OR selected.choice IS NOT NULL
+        false,'interaction',CASE a.request_json->>'kind'
+          WHEN 'decision' THEN selected.choice IS NOT NULL
+          WHEN 'form' THEN COALESCE(a.response_json->>'kind'='form' AND json_typeof(a.request_json->'fields')='array'
+            AND json_typeof(a.response_json->'values')='object',false)
+          ELSE true END
       FROM workflow_approvals a LEFT JOIN LATERAL (${selectedDecision}) selected ON true
       WHERE a.run_id=ANY(?::text[]) AND a.response_json IS NOT NULL AND a.consumed_at IS NOT NULL
     ), bounded AS (

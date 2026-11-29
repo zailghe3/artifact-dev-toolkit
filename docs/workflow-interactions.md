@@ -48,6 +48,8 @@ Example Agent instruction
 
 Human Input v2 accepts text, multiline text, numbers, ISO dates, Boolean choices, single selection, and multiple selection. Fields take a stable lowercase ID, a label, an optional description, a required flag, and a value of the same type for the optional default. Text uses `minLength` and `maxLength`. Numbers and dates use `minimum` and `maximum`. Selection fields use `options` with `id` and `label`. Multiple selection supports `minSelected` and `maxSelected`. Omitted optional fields stay absent from the resulting JSON.
 
+Give each field a clear label and describe its unit or expected answer when useful. Conversation history carries the issued question, explanation, field definitions, and selected option labels alongside the submitted values. The history identifies its exclusions for preset defaults and unselected choices. Large forms can exceed the exact-exchange budget. The conversation quote picker also offers individual field labels and recorded answers.
+
 ```json
 [
   { "id": "audience", "type": "text", "label": "Audience", "required": true },

@@ -1,9 +1,10 @@
-import { conversationReferencesSchema } from "./conversation-reference-contract.ts";
+import { conversationReferencesSchema, MAX_CONVERSATION_REFERENCES } from "./conversation-reference-contract.ts";
 import { z } from "zod";
 import { executionOverridesSchema } from "./conversation-execution-contract.ts";
 
 const validText = (value: string) => !value.includes("\0") && !/[\uD800-\uDFFF]/u.test(value);
 const definitionId = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80);
+const unique = (values: (string | number)[]) => new Set(values).size === values.length;
 export const ADVISOR_WORKFLOW_ID = "advisor";
 export const MAX_CONVERSATION_INPUT_BYTES = 65_536;
 export const MAX_EXACT_TURNS = 8;
@@ -35,8 +36,15 @@ export const conversationSubmissionSchema = z.object({
   exactTurnIds: z.array(conversationIdSchema).max(MAX_EXACT_TURNS).default([]),
   settings: executionOverridesSchema.optional(),
   references: conversationReferencesSchema.optional(),
-  fork: conversationForkSchema.extend({ mode: z.enum(["edit", "regenerate"]) }).optional(),
-}).strict().refine(value => new Set(value.exactTurnIds).size === value.exactTurnIds.length);
+  fork: z.discriminatedUnion("mode", [
+    conversationForkSchema.extend({ mode: z.literal("regenerate") }),
+    conversationForkSchema.extend({ mode: z.literal("edit"),
+      removeReferences: z.array(z.number().int().min(0).max(MAX_CONVERSATION_REFERENCES - 1)).max(MAX_CONVERSATION_REFERENCES).refine(unique).optional(),
+      removeExactTurns: z.array(conversationIdSchema).max(MAX_EXACT_TURNS).refine(unique).optional(),
+    }),
+  ]).optional(),
+}).strict().refine(value => unique(value.exactTurnIds) && (value.fork?.mode !== "regenerate" ||
+  (!value.exactTurnIds.length && !value.references?.length)));
 export const conversationCursorSchema = z.object({ updatedAt: z.iso.datetime(), id: conversationIdSchema, pinned: z.boolean().optional() }).strict();
 export const workflowActionIdSchema = z.string().regex(/^[0-9a-f]{64}$/);
 export const knowledgeProposalBlockConfigSchema = z.object({ label: z.string().trim().min(1).max(120).optional() }).strict();

@@ -50,11 +50,11 @@ For recovery, keep the database and keys together. Use a Runtime build that supp
 ## Deploy the conversation workspace
 
 1. Back up the PostgreSQL database and matching Runtime keys.
-2. Deploy the Runtime image with the conversation workspace migrations. Runtime applies the additive schema changes, indexes committed conversation content, and retains the existing execution ledger.
+2. Deploy the Runtime image with the conversation workspace migrations. Runtime applies the schema changes, indexes committed conversation content and issued forms, and retains the existing execution ledger.
 3. Verify Runtime readiness and an existing conversation. Deploy the corresponding Worker once Runtime can serve workspace and response updates.
-4. Commission one streaming provider and a Workflow with a structured form and writing block. Check that reconnecting or restarting Runtime preserves the outcomes supported by the existing execution contracts.
+4. Commission one streaming provider and a Workflow with a structured form and writing block. Check that an open conversation reconciles interrupted responses after a Runtime restart and that reconnecting shows the same state. Check that a form answer can be quoted and retains its field meaning in follow-up context.
 
-Use incremental polling when a browser or proxy cannot keep an event stream open. Runtime prunes provisional response snapshots after 24 hours and notifications after 45 days. Historical Runs without a recorded initiator do not generate personal completion notifications.
+Use polling when a browser or proxy cannot keep an event stream open. Runtime prunes provisional response payloads after 24 hours and retains a payload-free revision marker so returning clients can clear expired text. It prunes notifications after 45 days. Historical Runs without a recorded initiator do not generate personal completion notifications.
 
 Current streaming supports eligible OpenAI Agents, Anthropic Messages, and Ollama Runtime requests. Journaled OpenAI Chat Completions can stream before a tool cycle. Completed output remains available on other execution paths, including legacy background OpenAI Responses and Codex Runner.
 

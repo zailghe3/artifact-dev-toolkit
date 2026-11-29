@@ -47,20 +47,8 @@ function InteractionEntry({ runId, entry, active, onChanged, focused, references
 
   const quoteQuestion = references && <QuotePassage label="question" getText={() => entry.question}
     onQuote={quote => referenceQuote(references, entry.id, "question", "Workflow question", quote)} />;
-  if (item) {
-    const answer = item.response && ("text" in item.response ? item.response.text : "values" in item.response
-      ? JSON.stringify(item.response.values) : undefined);
-    const guidance = item.response && ("guidance" in item.response ? item.response.guidance : "feedback" in item.response ? item.response.feedback : undefined);
-    return <>
-      <WorkflowInteraction runId={runId} item={{ ...item, actionable: Boolean(active?.actionable && item.actionable) }}
-        onAccepted={setReview} onChanged={onChanged} />
-      {quoteQuestion}
-      {references && answer && item.response?.kind !== "form" && <QuotePassage label="answer" getText={() => answer}
-        onQuote={quote => referenceQuote(references, entry.id, "answer", "Human answer", quote)} />}
-      {references && guidance && <QuotePassage label="guidance" getText={() => guidance}
-        onQuote={quote => referenceQuote(references, entry.id, "guidance", "Human guidance", quote)} />}
-    </>;
-  }
+  if (item) return <WorkflowInteraction runId={runId} item={{ ...item, actionable: Boolean(active?.actionable && item.actionable) }}
+    onAccepted={setReview} onChanged={onChanged} references={references} />;
   return <section className="space-y-2 rounded-lg border border-border p-4">
     <h4 className="text-sm font-semibold">{interactionLabels[entry.interactionKind] ?? "Workflow interaction"}</h4>
     <p className="whitespace-pre-wrap wrap-anywhere">{entry.question}</p>

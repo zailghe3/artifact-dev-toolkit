@@ -4,13 +4,16 @@ import { useId, useRef, useState, type FormEvent } from "react";
 import { formDefaults, validateFormValues } from "../adt-runtime/src/workflow-form-contract";
 import { WorkflowForm } from "./WorkflowForm";
 import {
-  approvalOutcomeLabels, decisionOptionValue, interactionResponseSchema, MAX_INTERACTION_FEEDBACK_BYTES, MAX_INTERACTION_TEXT_BYTES,
+  approvalOutcomeLabels, decisionOptionValue, interactionResponseSchema, recordedApprovalOutcomeLabels,
+  MAX_INTERACTION_FEEDBACK_BYTES, MAX_INTERACTION_TEXT_BYTES,
   type ApprovalOutcome, type DecisionOption, type InteractionResponse,
 } from "../adt-runtime/src/workflow-interaction-contract";
 import { buttonStyles } from "@/components/Ui";
 import { WorkflowResponse } from "@/components/WorkflowResponse";
 import { conversationRequest, ConversationRequestError, jsonTurnRequest } from "@/lib/conversation-client";
 import type { WorkflowInteractionView } from "@/lib/workflow-interactions";
+import { workflowInteractionPassages } from "@/lib/workflow-interaction-passages";
+import { QuotePassage, referenceQuote, type ReferenceContext } from "./ConversationReferences";
 
 export const interactionLabels: Record<string, string> = {
   decision: "Human Decision", input: "Human Input", edit: "Human Edit", approval: "Workflow Approval", form: "Human form",
@@ -59,11 +62,27 @@ function RecordedDecision({ runId, options, response }: {
   </>;
 }
 
+function InteractionQuotes({ item, references }: { item: WorkflowInteractionView; references: ReferenceContext }) {
+  const [selected, setSelected] = useState("");
+  const choices = workflowInteractionPassages(item);
+  const key = (passage: typeof choices[number]) => `${passage.part}:${passage.itemId ?? ""}`;
+  const passage = choices.find(value => key(value) === selected) ?? choices[0];
+  if (!passage) return null;
+  return <details className="min-w-0 space-y-2 text-sm">
+    <summary className="cursor-pointer text-muted-foreground">Quote interaction passage</summary>
+    <label className="block">Passage<select className="adt-field" value={key(passage)} onChange={event => setSelected(event.target.value)}>
+      {choices.map(value => <option key={key(value)} value={key(value)}>{value.label}</option>)}
+    </select></label>
+    <QuotePassage key={key(passage)} label={passage.label} sourceText={passage.text}
+      onQuote={quote => referenceQuote(references, item.id, passage.part, passage.label, quote, passage.itemId)} />
+  </details>;
+}
+
 export function WorkflowInteraction({
-  runId, item, onAccepted, onChanged,
+  runId, item, onAccepted, onChanged, references,
 }: {
   runId: string; item: WorkflowInteractionView;
-  onAccepted: (item: WorkflowInteractionView) => void; onChanged?: () => void;
+  onAccepted: (item: WorkflowInteractionView) => void; onChanged?: () => void; references?: ReferenceContext;
 }) {
   const { id, request, response } = item;
   const fieldId = useId();
@@ -150,8 +169,7 @@ export function WorkflowInteraction({
       {response.kind === "decision" && request.kind === "decision" &&
         <RecordedDecision runId={runId} options={request.options} response={response} />}
       {response.kind === "approval" && <>
-        <p className="text-sm font-medium">{response.outcome === "revise" ? "Revision requested"
-          : response.outcome === "reject" ? "Rejected" : "Approved"}</p>
+        <p className="text-sm font-medium">{recordedApprovalOutcomeLabels[response.outcome]}</p>
         {response.feedback && <ReviewText runId={runId} label="Human feedback" text={response.feedback} />}
       </>}
       {(response.kind === "input" || response.kind === "edit") && (
@@ -206,5 +224,6 @@ export function WorkflowInteraction({
             : request.kind === "form" ? "Submit form" : draft || request.kind === "input" && request.required ? "Submit answer" : "Continue without an answer"}
       </button>
     </form> : <p className="text-sm text-muted-foreground">This request closed without a response.</p>}
+    {references && <InteractionQuotes item={item} references={references} />}
   </section>;
 }

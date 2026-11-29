@@ -59,4 +59,10 @@ test("context records exact selected text and reports oversized references", () 
   assert.ok(assembled.initialInput.endsWith("Explain the passage"));
   assert.deepEqual(assembled.metadata.references.map(item => [item.revision, item.included]), [["quoted", true], ["oversized", false]]);
   assert.equal(assembled.metadata.omittedReferences, 1);
+  assert.equal(assembled.metadata.references[0].text, references[0].text);
+  assert.equal(assembled.metadata.references[1].text, null);
+  const reused = planConversationContext({ history: [], rollingCandidates: [], totalSucceeded: 0, turnId: "alternative",
+    message: "Explain the same passage", exactTurnIds: [], references: assembled.metadata.references, settings: { historyBytes: 20_000, recentTurns: 3 } }).assemble();
+  assert.equal(reused.metadata.references[1].included, false);
+  assert.ok(reused.initialInput.includes(references[0].text));
 });

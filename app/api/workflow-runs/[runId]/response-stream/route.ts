@@ -34,7 +34,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ runI
           let next = initial;
           try {
             while (!stopped && Date.now() - start < 22_000) {
-              if (next.entries.length) controller.enqueue(encoder.encode(`id: ${next.revision}\ndata: ${JSON.stringify(next)}\n\n`));
+              if (next.entries.length || next.snapshot) controller.enqueue(encoder.encode(`id: ${next.revision}\ndata: ${JSON.stringify(next)}\n\n`));
               else controller.enqueue(encoder.encode(": heartbeat\n\n"));
               await new Promise<void>(resolve => { resume = resolve; pause = setTimeout(resolve, 750); });
               if (!stopped) next = await load(next.revision);

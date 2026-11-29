@@ -1,4 +1,4 @@
-import { admitReferences } from "./conversation-reference-admission.ts";
+import { admitHistoricalReferences, admitReferences, historicalGitReferences } from "./conversation-reference-admission.ts";
 import { agentDigest } from "./agent-journal.ts";
 import { validateConversationExecution } from "./conversation-execution.ts";
 import { createWorkflowExecutionConnectionResolver } from "./workflow-worker-runtime.ts";
@@ -130,7 +130,10 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
     switch (command.operation) {
       case "conversations.prepare": {
         const prepared = await new ConversationStore(db, command.scope).prepare(command.submission);
-        return prepared.replay ?? null;
+        if (prepared.replay) return prepared.replay;
+        if (!prepared.historical) return null;
+        if (!command.historicalContext) throw new Error("conversation_runtime_unavailable");
+        return { historicalGitReferences: historicalGitReferences(prepared.historical.references) };
       }
       case "conversations.list":
         return new ConversationStore(db, command.scope, command.actorId).list(command.query, command.target, command.before, command.filters);
@@ -324,7 +327,16 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
             : entry?.blockType === "agent" && entry.config.agentId === target.id && plan?.nodes.length === 1;
         };
         const conversations = new ConversationStore(db, context, command.initiatorId);
-        let referenceDigest: string | undefined;
+        const resolveSelections = async (store: ConversationStore, prepared: Awaited<ReturnType<ConversationStore["prepare"]>>,
+          database: PostgresWorkflowDatabase) => {
+          if (prepared.historical && !command.historicalGitReferences) throw new Error("conversation_runtime_unavailable");
+          const blocks = new WritingBlockStore(database, context, command.initiatorId ?? 0);
+          const preserved = await admitHistoricalReferences(prepared.historical?.references ?? [], command.historicalGitReferences ?? [], store, blocks);
+          const added = await admitReferences(submission?.references ?? [], command.gitReferences ?? [], store, blocks);
+          return { references: [...preserved, ...added], exactTurnIds: prepared.exactTurnIds ?? submission!.exactTurnIds,
+            historicalContextIncomplete: prepared.historical?.incomplete };
+        };
+        let selectionDigest: string | undefined;
         let assembled: ReturnType<ReturnType<typeof planConversationContext>["assemble"]> | undefined;
         if (submission) {
           if (!forTarget(submission.target) || run.initialInput !== submission.message || run.clientIdempotencyKey !== conversationRunKey(submission) || run.advisorContext) {
@@ -340,11 +352,10 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
               await models.validateForPolicy(requireProviderConnectionType(snapshot.adapter), live.credential, model, snapshot.providerConfiguration);
             });
           }
-          const history = await conversations.history(prepared.historyId, prepared.head, submission.exactTurnIds);
-          const references = await admitReferences(submission.references ?? [], command.gitReferences ?? [], conversations,
-            new WritingBlockStore(db, context, command.initiatorId ?? 0));
-          if (references.length) referenceDigest = agentDigest(references);
-          const contextPlan = planConversationContext({ ...history, references, turnId: submission.turnId, message: submission.message, exactTurnIds: submission.exactTurnIds,
+          const selections = await resolveSelections(conversations, prepared, db);
+          selectionDigest = agentDigest(selections);
+          const history = await conversations.history(prepared.historyId, prepared.head, selections.exactTurnIds);
+          const contextPlan = planConversationContext({ ...history, ...selections, turnId: submission.turnId, message: submission.message,
             settings: conversationContextSettings(env) });
           const summary = prepared.head?.conversation_id === submission.conversationId
             ? await summarizeConversation(db, run, submission, contextPlan.providerInput, contextPlan.summaryLimit, vault, env, options.providerFetcher)
@@ -364,10 +375,9 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
             throw new Error("invalid_run_snapshot");
           const prepared = submission && await conversationStore.prepare(submission);
           if (prepared?.replay) return prepared.replay;
-          if (submission?.references?.length) {
-            const current = await admitReferences(submission.references, command.gitReferences ?? [], conversationStore,
-              new WritingBlockStore(database, context, command.initiatorId ?? 0));
-            if (agentDigest(current) !== referenceDigest) throw new Error("conversation_reference_unavailable");
+          if (prepared) {
+            const current = await resolveSelections(conversationStore, prepared, database);
+            if (agentDigest(current) !== selectionDigest) throw new Error("conversation_reference_unavailable");
           }
           const saved = await scoped.createRun(run);
           if (!sameRepositoryContext(saved.run.repositoryContext, context) || saved.run.workflowId !== run.workflowId ||
@@ -408,7 +418,8 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
     const context = run.repositoryContext;
     if (command.operation === "runs.detail") {
       const conversation = context && await new ConversationStore(db, context).link(run.id);
-      const content = run.executionPlan && "planVersion" in run.executionPlan && usesInteractiveBlocks(run.executionPlan)
+      const content = run.executionPlan && "planVersion" in run.executionPlan && (usesInteractiveBlocks(run.executionPlan) ||
+        run.executionPlan.nodes.some(node => node.blockType === "approval"))
         ? await new WorkflowRunContent(db).page(run.id) : undefined;
       return { ...detail, ...(conversation ? { conversation } : {}), ...(content ? { content } : {}) };
     }
