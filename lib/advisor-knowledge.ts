@@ -38,11 +38,15 @@ export function parseKnowledge(markdown:string,path:string):KnowledgeDocument{
 }
 export type KnowledgeQuery=z.infer<typeof knowledgeQuerySchema>;
 export function knowledgeApplicability(metadata: KnowledgeEntry["metadata"], query: KnowledgeQuery) {
- const applicable = (metadata.applicableRevisions??[]).filter(item => item.kind === "workflow" && item.id === query.workflowId && query.workflowRevision ||
-  item.kind === "agent" && item.id === query.agentId && query.agentRevision);
- if (!applicable.length) return "revision_unspecified";
- return applicable.every(item => item.revision === (item.kind === "workflow" ? query.workflowRevision : query.agentRevision))
-  ? "matching_revision" : "review_revision";
+ const subjects = [
+  { kind: "workflow", id: query.workflowId, revision: query.workflowRevision },
+  { kind: "agent", id: query.agentId, revision: query.agentRevision },
+ ].flatMap(subject => {
+   if (!subject.id || !subject.revision) return [];
+   const entries = metadata.applicableRevisions?.filter(item => item.kind === subject.kind && item.id === subject.id) ?? [];
+   return entries.length ? [entries.some(item => item.revision === subject.revision)] : [];
+ });
+ return subjects.length ? subjects.every(Boolean) ? "matching_revision" : "review_revision" : "revision_unspecified";
 }
 export function searchKnowledge(entries:KnowledgeEntry[],query:KnowledgeQuery){
  const {offset=0,limit=10}=query,terms=(query.query??"").toLowerCase().split(/\s+/).filter(Boolean);

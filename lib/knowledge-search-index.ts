@@ -53,7 +53,7 @@ export class KnowledgeSearchIndex {
       context.repository.toLowerCase(), context.branch, context.root]);
   }
 
-  async sync() {
+  async sync(rebuild = false) {
     const { results: cached } = await this.db.prepare(`SELECT h.revision,d.document FROM knowledge_search_heads h
       LEFT JOIN knowledge_search_documents d USING (repository_scope) WHERE h.repository_scope=?`)
       .bind(this.scope).all<{ revision: string; document: string | null }>();
@@ -65,11 +65,11 @@ export class KnowledgeSearchIndex {
     }
     const previousRevision = cached[0]?.revision;
     const snapshot = await this.source.snapshot(entries);
-    if (snapshot.revision === previousRevision) return snapshot;
+    if (!rebuild && snapshot.revision === previousRevision) return snapshot;
     await this.db.transaction(async db => {
       const previous = await db.prepare("SELECT revision FROM knowledge_search_heads WHERE repository_scope=?")
         .bind(this.scope).first<string>("revision");
-      if (previous === snapshot.revision) return;
+      if (!rebuild && previous === snapshot.revision) return;
       if ((previous ?? undefined) !== previousRevision) throw new Error("knowledge_index_head_changed");
       const ids = snapshot.documents.map(({ metadata }) => metadata.id);
       await db.prepare(`INSERT INTO knowledge_search_heads(repository_scope,revision,invalid_count) VALUES (?,?,?)
@@ -78,7 +78,7 @@ export class KnowledgeSearchIndex {
       await db.prepare("DELETE FROM knowledge_search_documents WHERE repository_scope=? AND NOT (knowledge_id=ANY(?::text[]))")
         .bind(this.scope, ids).run();
       for (const entry of snapshot.documents) {
-        if (entries.get(entry.path)?.fileSha === entry.fileSha) continue;
+        if (!rebuild && entries.get(entry.path)?.fileSha === entry.fileSha) continue;
         const id = entry.metadata.id;
         await db.prepare(`INSERT INTO knowledge_search_documents(repository_scope,knowledge_id,file_sha,document)
           VALUES (?,?,?,?::jsonb) ON CONFLICT (repository_scope,knowledge_id)
@@ -212,7 +212,7 @@ export class KnowledgeSearchIndex {
   }
 
   async manage(action: "status" | "refresh" | "rebuild"): Promise<IndexStatus> {
-    const { revision } = await this.sync();
+    const { revision } = await this.sync(action === "rebuild");
     return (await this.semantic(revision, action)).status;
   }
 
