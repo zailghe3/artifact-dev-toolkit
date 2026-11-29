@@ -122,20 +122,17 @@ test('normal Runner source plus release bump selects both production consumers a
   assert.equal(result.runner_release_barrier, true);
 });
 
-test('Runner proxy policy and stack configuration do not build an unchanged Runner image', () => {
-  for (const filename of ['codex-runner/squid.conf', 'codex-runner/squid-executor.conf', 'codex-runner/scripts/smoke-proxy-policy.sh']) {
+test('Runner proxy policies and the split stack select the proxy smoke', () => {
+  for (const filename of [
+    'codex-runner/squid.conf', 'codex-runner/squid-executor.conf',
+    'codex-runner/scripts/smoke-proxy-policy.sh', 'codex-runner/docker-stack.split.example.yml',
+  ]) {
     const result = classifyChanges([{ filename }]);
     assert.equal(result.verify_runner, true, filename);
     assert.equal(result.smoke_runner_proxy_policy, true, filename);
     assert.equal(result.smoke_runner_image, false, filename);
     assert.equal(result.publish_runner, false, filename);
   }
-
-  const stack = classifyChanges([{ filename: 'codex-runner/docker-stack.split.example.yml' }]);
-  assert.equal(stack.verify_runner, true);
-  assert.equal(stack.smoke_runner_proxy_policy, false);
-  assert.equal(stack.smoke_runner_image, false);
-  assert.equal(stack.publish_runner, false);
 });
 
 test('workflow, script, and root test changes use root verification without production publication', () => {
