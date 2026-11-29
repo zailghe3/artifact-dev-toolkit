@@ -13,6 +13,7 @@ import { PostgresWorkflowDatabase } from '../../adt-runtime/dist/workflow-databa
 import { recordManagementNonce } from '../../adt-runtime/dist/operational-settings.js';
 import { reconcileResponseStreams } from '../../adt-runtime/src/response-stream-contract.ts';
 import { conversationRunKey } from '../../adt-runtime/src/conversation-contract.ts';
+import { usesInteractiveBlocks, WORKFLOW_INTERACTION_VERSION } from '../../adt-runtime/src/workflow-interaction-contract.ts';
 import { InMemoryWorkflowDefinitionRepository } from '../../lib/workflow-definition-repository.ts';
 import { compileWorkflowV2ExecutionPlan } from '../../lib/workflow-definitions.ts';
 import { runtimeControl } from '../../lib/runtime-service-client.ts';
@@ -204,7 +205,8 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
     const deps = {
       workflowRuntimeCommand: input => runtimeControl(config, input),
       getWorkflowRunStorage: async () => ({ createConversationRun: (snapshot, conversation, initiatorId, gitReferences, historicalGitReferences) =>
-        command('runs.launch', { snapshot, conversation, initiatorId, gitReferences, historicalGitReferences }) }),
+        command('runs.launch', { snapshot, conversation, initiatorId, gitReferences, historicalGitReferences,
+          interactionVersion: usesInteractiveBlocks(snapshot.executionPlan) ? WORKFLOW_INTERACTION_VERSION : undefined }) }),
       createWorkflowDefinitionRepository: () => repo,
       listWorkflowConnectionIdentityDescriptors: async () => [savedConnection, deterministic],
       listWorkflowConnectionDescriptors: async () => [savedConnection, deterministic],
@@ -226,7 +228,7 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
       for (let index = 0; index < 125; index++) {
         conversation = await detail(id);
         const observed = conversation?.turns.at(-1);
-        if (observed?.status === status) return conversation;
+        if (observed?.status === status && (status !== 'waiting_approval' || conversation.approval)) return conversation;
         if (observed?.status === 'failed' && status !== 'failed') break;
         await new Promise(resolve => setTimeout(resolve, 110));
       }

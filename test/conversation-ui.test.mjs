@@ -133,15 +133,15 @@ test('the interaction quote picker identifies each offered option and retains ex
 test('a connected response view applies state-only snapshots and refuses out-of-order remnants', async () => {
   const oldDocument = globalThis.document;
   const oldEventSource = globalThis.EventSource;
-  let source, view;
+  let receive, view;
   const urls = [];
   globalThis.document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} };
   globalThis.EventSource = class {
-    constructor(url) { source = this; urls.push(url); }
+    constructor(url) { receive = event => this.onmessage(event); urls.push(url); }
     close() {}
   };
   const entry = { activationId: 'first', nodeId: 'agent', iteration: 1, attempt: 1, turn: 1, generation: 1, text: 'Only a draft' };
-  const publish = batch => act(async () => source.onmessage({ data: JSON.stringify(batch) }));
+  const publish = batch => act(async () => receive({ data: JSON.stringify(batch) }));
   try {
     await act(async () => { view = create(wrap(React.createElement(WorkflowResponseStream, { runId: 'run', generation: 1, status: 'running' }))); });
     await publish({ revision: 1, snapshot: true, entries: [{ ...entry, revision: 1, state: 'provisional' }] });
