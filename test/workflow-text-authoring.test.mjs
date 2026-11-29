@@ -71,7 +71,7 @@ test('context is deterministic and projects only stable references and safe capa
 test('context includes all registered block contracts, ports and valid configuration guidance',()=>{
  const context=createWorkflowAuthoringContext(agents,reusable),metadata=workflowBlockRegistry.metadata().sort((a,b)=>a.type.localeCompare(b.type)||a.version-b.version);
  assert.deepEqual(context.blocks,metadata);
- assert.deepEqual(context.blocks.map(block=>`${block.type}@${block.version}`).sort(),['agent@1','agent@2','agent@3','agent@4','approval@1','approval@2','condition@1','display-output@1','human-decision@1','human-edit@1','human-input@1','join@1','knowledge-proposal@1','publish-github-pr@1','subworkflow@1'].sort());
+ assert.deepEqual(context.blocks.map(block=>`${block.type}@${block.version}`).sort(),['agent@1','agent@2','agent@3','agent@4','approval@1','approval@2','condition@1','display-output@1','display-output@2','human-decision@1','human-edit@1','human-input@1','human-input@2','join@1','knowledge-proposal@1','publish-github-pr@1','subworkflow@1'].sort());
  for(const block of context.blocks){assert.ok(block.authoring.guide.length>10);assert.doesNotThrow(()=>workflowBlockRegistry.validate(block.type,block.version,block.authoring.configTemplate));assert.ok(block.interface.inputs.some(port=>port.default));assert.ok(block.interface.outputs.some(port=>port.default))}
  assert.equal(context.blocks.find(block=>block.type==='join').interface.inputs[0].multiple,true);
  const proposal=context.blocks.find(block=>block.type==='knowledge-proposal');
@@ -114,4 +114,13 @@ test('missing references retain actual IDs; repair and compatibility preflight a
  const repaired=structuredClone(definition);repaired.id='unique';repaired.nodes[0].config.agentId='actual-agent';repaired.nodes[1].config.workflowId='actual-reusable';assert.deepEqual(workflowAuthoringPreflight(repaired,agents,reusable),[]);
  assert.ok(workflowAuthoringPreflight(repaired,[{...agents[0],publishEligible:false}],reusable).some(error=>error.includes('not eligible')));
  const semantics=workflowDefinitionFromEditor({...state.fields,id:'renamed'},state.nodes,state.edges),savedLayout=normalizeWorkflowLayout(semantics,Object.fromEntries(state.nodes.map(node=>[node.id,node.position])),state.viewport,state.edgeWaypoints);assert.equal(semantics.id,'renamed');assert.equal(savedLayout.workflowId,'renamed');
+});
+
+
+test('copy, import and editor hydration preserve v2 forms and presentation settings',()=>{
+ roundTrip(workflow([
+  {id:'brief',blockType:'human-input',blockVersion:2,config:{question:'Supply the brief',fields:[{id:'length',type:'number',label:'Length',minimum:0,default:0}]}},
+  agentNode('write','actual-agent',4,{responseVisibility:'visible',executionOverrides:['model','reasoningEffort']}),
+  {id:'result',blockType:'display-output',blockVersion:2,config:{label:'Draft',presentation:{mode:'writing',format:'markdown',documentType:'Proposal'}}},
+ ]));
 });

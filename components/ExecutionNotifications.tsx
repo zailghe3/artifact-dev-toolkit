@@ -2,7 +2,7 @@
 
 import { Bell } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ExecutionNotification, NotificationPage, NotificationUpdate } from "../adt-runtime/src/execution-notification-contract";
 import { conversationHref, conversationRequest, jsonTurnRequest } from "@/lib/conversation-client";
 import { LocalizedTime } from "./LocalizedTime";
@@ -18,12 +18,20 @@ export function ExecutionNotifications() {
   const [page, setPage] = useState<NotificationPage>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const version = useRef<string>(undefined);
   const refresh = useCallback((signal?: AbortSignal) => {
-    void conversationRequest<NotificationPage>(endpoint, { signal }).then(data => {
+    void (async () => {
+      const response = await fetch(endpoint, { cache: "no-store", signal,
+        headers: version.current ? { "if-none-match": version.current } : undefined });
+      if (response.status === 304) return;
+      if (!response.ok) throw new Error("Notifications could not be loaded.");
+      const data = await response.json() as NotificationPage;
+      if (signal?.aborted) return;
+      version.current = response.headers.get("etag") ?? undefined;
       setPage(current => current && current.items.length > data.items.length ?
         { ...data, items: [...data.items, ...current.items.filter(item => item.id < (data.items.at(-1)?.id ?? 0))], before: current.before } : data);
       setError("");
-    }, failure => { if (!signal?.aborted) setError(failure.message ?? "Notifications could not be loaded."); });
+    })().catch(failure => { if (!signal?.aborted) setError(failure.message ?? "Notifications could not be loaded."); });
   }, []);
   useEffect(() => {
     const controller = new AbortController();
@@ -36,7 +44,10 @@ export function ExecutionNotifications() {
     if (busy) return;
     setBusy(true);
     setError("");
-    try { setPage(await conversationRequest<NotificationPage>(endpoint, jsonTurnRequest(input, "PATCH"))); }
+    try {
+      setPage(await conversationRequest<NotificationPage>(endpoint, jsonTurnRequest(input, "PATCH")));
+      version.current = undefined;
+    }
     catch (failure) { setError(failure instanceof Error ? failure.message : "Notification state could not be saved."); }
     finally { setBusy(false); }
   }

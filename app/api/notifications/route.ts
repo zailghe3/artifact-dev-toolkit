@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { notificationCursorSchema, notificationUpdateSchema } from "../../../adt-runtime/src/execution-notification-contract";
 import { requireApiRepositoryAccess } from "@/lib/auth";
 import { noStoreHeaders } from "@/lib/auth-core";
@@ -17,7 +18,11 @@ async function notifications(request: Request, update: boolean) {
       before: raw === null ? undefined : notificationCursorSchema.parse(Number(raw)),
       update: update ? notificationUpdateSchema.parse(await readBoundedJson(request, 512)) : undefined,
     });
-    return Response.json(result, { headers: noStoreHeaders });
+    const body = JSON.stringify(result);
+    const etag = `"${createHash("sha256").update(body).digest("base64url")}"`;
+    const headers = { ...noStoreHeaders, etag };
+    if (!update && request.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers });
+    return new Response(body, { headers: { ...headers, "content-type": "application/json; charset=utf-8" } });
   } catch (error) { return workflowError(error); }
 }
 
