@@ -10,6 +10,8 @@ import { useRuntimeDiagnosticDomains } from "./ADTRuntimeExecutionPathDiagnostic
 import { operationalContributors, operationalOverall, withArtifactValidation, type DiagnosticDomain } from "@/lib/operational-diagnostics";
 import type { RepositoryDiagnostics } from "@/lib/repository-diagnostics";
 import { apiErrorMessage, apiRequest } from "@/lib/api-request";
+import { failureCauseLabel } from "@/lib/failure-cause-label";
+import { executionFailureEvidenceSchema } from "../adt-runtime/src/provider-execution.ts";
 import { ARTIFACT_VALIDATION_TIMEOUT_MS, GitHubRequestTimeoutError, withGitHubDeadline } from "@/lib/github-request";
 
 type Validation = RepositoryDiagnostics["validation"];
@@ -19,7 +21,7 @@ const ValidationContext = createContext<{
   pending: boolean;
   setPending: (pending: boolean) => void;
 } | null>(null);
-const validationSchema = z.object({state:z.enum(["valid","invalid","unavailable"]),revision:z.string().optional(),validCount:z.number().int().nonnegative().optional(),invalidCount:z.number().int().nonnegative().optional(),errors:z.array(z.object({path:z.string(),code:z.string(),message:z.string()})).max(50).optional(),omittedErrorCount:z.number().int().nonnegative().optional()});
+const validationSchema = z.object({state:z.enum(["valid","invalid","unavailable"]),revision:z.string().optional(),validCount:z.number().int().nonnegative().optional(),invalidCount:z.number().int().nonnegative().optional(),errors:z.array(z.object({path:z.string(),code:z.string(),message:z.string()})).max(50).optional(),omittedErrorCount:z.number().int().nonnegative().optional(),executionDiagnostic:executionFailureEvidenceSchema.optional()});
 export function ArtifactValidationProvider({ initial, children }: { initial?: Validation; children: React.ReactNode }) {
   const [validation, setValidation] = useState(initial);
   const [pending, setPending] = useState(false);
@@ -80,7 +82,15 @@ export function ArtifactValidationAction({ completed = false, initial, revision,
           {schema:z.object({validation:validationSchema}),maxBytes:131_072});
         return result.validation;
       }, ARTIFACT_VALIDATION_TIMEOUT_MS+5_000,controller.signal);
-      if(active.current===controller) {setValidation(value);if(value.state==="unavailable")setMessage("Repository validation is temporarily unavailable. Try again.");}
+      if(active.current===controller) {
+        setValidation(value);
+        if(value.state==="unavailable"){
+          const evidence=value.executionDiagnostic;
+          setMessage(evidence
+            ? `Repository validation is unavailable. ${failureCauseLabel(evidence.cause)}${evidence.upstreamStatus===undefined?"":` (HTTP ${evidence.upstreamStatus})`}.`
+            : "Repository validation is temporarily unavailable.");
+        }
+      }
     } catch (failure) {
       if(active.current===controller){
         setValidation({state:"unavailable",revision});

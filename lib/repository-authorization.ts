@@ -1,5 +1,9 @@
 import { noStoreHeaders, type SessionRecord } from "./auth-core.ts";
-import { createGitHubAppJwt, getConfiguredRepository, getRepositoryInstallation, mintInstallationToken, type GitHubAppConfig, type RepositoryCredential, type RepositoryCredentialCapability } from "./github-app.ts";
+import { createGitHubAppJwt, getConfiguredRepository, getRepositoryInstallation, GitHubResponseShapeError, mintInstallationToken, type GitHubAppConfig, type RepositoryCredential, type RepositoryCredentialCapability } from "./github-app.ts";
+import { ResponseJsonError } from "./bounded-json.ts";
+import { GitHubHttpError, GitHubRequestTimeoutError } from "./github-request.ts";
+import { classifyTransportException } from "./safe-transport-exception.ts";
+import type { ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
 import { AuthenticationConfigurationError, requireAuthenticationValues } from "./auth-configuration.ts";
 import {DEFAULT_ARTIFACT_ROOT} from "./artifact-contract.ts";
 
@@ -7,7 +11,7 @@ export const authorizationFreshnessMs = 7 * 60 * 1000;
 export type RepositoryAuthorizationFailureReason = "configuration" | "allowlist" | "app_access" | "user_access" | "temporary_unavailable";
 export type RepositoryAuthorizationStatus =
   | { ok: true; owner: string; repo: string; login: string; githubId: number; repositoryId: number; installationId: number; checkedAt: number; installationCredentialProvider: (capability: RepositoryCredentialCapability) => Promise<RepositoryCredential> }
-  | { ok: false; reason: RepositoryAuthorizationFailureReason; message: string; temporary?: boolean };
+  | { ok: false; reason: RepositoryAuthorizationFailureReason; message: string; temporary?: boolean; executionDiagnostic?: ExecutionFailureEvidence };
 export type RepositoryAccessContext = Extract<RepositoryAuthorizationStatus, { ok: true }>;
 
 export function authorizationRequiresRevalidation(authorization: SessionRecord["repositoryAuthorization"], now = Date.now()) {
@@ -51,6 +55,16 @@ function classify(error: unknown): RepositoryAuthorizationFailureReason {
   return "configuration";
 }
 
+function requestDiagnostic(error: unknown): ExecutionFailureEvidence | undefined {
+  const context = { component: "github", operation: "repository_authorization" } as const;
+  if (error instanceof GitHubHttpError) return { ...context, cause: "http_rejected", upstreamStatus: error.status };
+  if (error instanceof GitHubRequestTimeoutError) return { ...context, cause: "timeout" };
+  if (error instanceof ResponseJsonError) return { ...context, cause: error.causeCode, upstreamStatus: error.upstreamStatus };
+  if (error instanceof GitHubResponseShapeError) return { ...context, cause: "response_schema_invalid" };
+  const { reason } = classifyTransportException(error);
+  if (reason !== "unknown") return { ...context, cause: reason };
+}
+
 export async function verifyRepositoryAuthorization(user: { id: number; login: string }, userAccessToken: string, config = getRepositoryAuthorizationConfig(), fetchImpl: typeof fetch = fetch, now = Date.now()): Promise<RepositoryAuthorizationStatus> {
   const login = user.login.toLowerCase();
   if (config.allowedLogins.length > 0 && !config.allowedLogins.includes(login)) return { ok: false, reason: "allowlist", message: repositoryAccessDeniedMessages.allowlist };
@@ -77,7 +91,9 @@ export async function verifyRepositoryAuthorization(user: { id: number; login: s
   } catch (error) {
     if (error instanceof AuthenticationConfigurationError) throw error;
     const reason = classify(error);
-    return { ok: false, reason, message: repositoryAccessDeniedMessages[reason], temporary: reason === "temporary_unavailable" };
+    const executionDiagnostic = reason === "temporary_unavailable" ? requestDiagnostic(error) : undefined;
+    return { ok: false, reason, message: repositoryAccessDeniedMessages[reason], temporary: reason === "temporary_unavailable",
+      ...(executionDiagnostic ? { executionDiagnostic } : {}) };
   }
 }
 
@@ -94,7 +110,9 @@ export function storedAuthorizationMatchesConfig(session: SessionRecord, config 
   return auth.githubId === session.githubId && auth.login.toLowerCase() === session.login.toLowerCase() && auth.owner.toLowerCase() === config.owner.toLowerCase() && auth.repo.toLowerCase() === config.repo.toLowerCase();
 }
 
-export function authorizationDeniedResponse(reason: RepositoryAuthorizationFailureReason) {
+export function authorizationDeniedResponse(reason: RepositoryAuthorizationFailureReason, executionDiagnostic?: ExecutionFailureEvidence) {
   const status = reason === "temporary_unavailable" ? 503 : 403;
-  return Response.json({ error: "Repository authorisation required", reason, message: repositoryAccessDeniedMessages[reason] }, { status, headers: noStoreHeaders });
+  return Response.json({ error: "Repository authorisation required", reason, message: repositoryAccessDeniedMessages[reason],
+    ...(reason === "temporary_unavailable" && executionDiagnostic ? { executionDiagnostic: { ...executionDiagnostic, outcome: "not_started" } } : {}),
+  }, { status, headers: noStoreHeaders });
 }

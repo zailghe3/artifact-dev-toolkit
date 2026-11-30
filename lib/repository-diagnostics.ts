@@ -4,7 +4,8 @@ import { getRepositoryAuthorizationConfig, verifyRepositoryAuthorization, type R
 import { getArtifactBaseRevision, getArtifactRepositoryDiagnostics, inspectArtifactCatalogueCache, inspectCatalogueCacheBinding } from "./artifacts.ts";
 import { validateGitHubAppPrivateKey, type RepositoryCredential, type RepositoryCredentialCapability } from "./github-app.ts";
 import { getPublicRepositoryConfiguration, storedRepositoryMatchesPublicConfiguration } from "./public-repository-configuration.ts";
-import { ArtifactRepositoryAccessError, ArtifactRepositoryUnavailableError } from "./artifact-repository.ts";
+import { artifactReadDiagnostic, ArtifactRepositoryAccessError, ArtifactRepositoryContentError, ArtifactRepositoryUnavailableError } from "./artifact-repository.ts";
+import type { ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
 import { classifyCapabilityResult, unknownPermissionCheck as unknownCheck, type PermissionCheck } from "./diagnostics-model.ts";
 import { deriveOverallDiagnosticsState } from "./diagnostics-overall.ts";
 
@@ -16,12 +17,12 @@ type SettingState = "configured" | "missing" | "invalid";
 export type RepositoryDiagnostics = {
   generatedAt: string; identity: { login: string; githubId: number; sessionState: "valid" };
   configuration: { backend: "github" | "file" | "invalid"; owner?: string; repository?: string; branch: string; artifactRoot: string; cacheBinding: SettingState; authSecrets: Record<string, SettingState> };
-  authorization: { storedState: "authorized"; lastCheckedAt: string; repositoryMatches: boolean | "unknown"; repositoryIdPresent: boolean; installationIdPresent: boolean; liveState: "authorized" | "denied" | "temporarily_unavailable" | "not_checked"; reason?: string };
+  authorization: { storedState: "authorized"; lastCheckedAt: string; repositoryMatches: boolean | "unknown"; repositoryIdPresent: boolean; installationIdPresent: boolean; liveState: "authorized" | "denied" | "temporarily_unavailable" | "not_checked"; reason?: string; executionDiagnostic?: ExecutionFailureEvidence };
   installation: { state: "detected" | "missing" | "unavailable" | "unknown"; repositoryId?: number; installationId?: number };
   permissions: { contentsRead: PermissionCheck; contentsWrite: PermissionCheck; checkedAt?: string };
-  repositoryRevision: { state: "available" | "unavailable" | "unknown"; value?: string; reason?: string };
+  repositoryRevision: { state: "available" | "unavailable" | "unknown"; value?: string; reason?: string; executionDiagnostic?: ExecutionFailureEvidence };
   cache: { configured: boolean; state: "fresh" | "stale" | "missing" | "degraded" | "corrupt" | "unavailable"; revision?: string; refreshedAt?: string; ageSeconds?: number; artifactCount?: number; currentRevisionMatches?: boolean | "unknown"; reason?: string };
-  validation: { state: "valid" | "invalid" | "unavailable" | "not_run"; revision?: string; validCount?: number; invalidCount?: number; errors?: Array<{ path: string; code: string; message: string }>; omittedErrorCount?: number; reason?: string };
+  validation: { state: "valid" | "invalid" | "unavailable" | "not_run"; revision?: string; validCount?: number; invalidCount?: number; errors?: Array<{ path: string; code: string; message: string }>; omittedErrorCount?: number; reason?: string; executionDiagnostic?: ExecutionFailureEvidence };
   overall: "healthy" | "degraded" | "misconfigured" | "unauthorized" | "invalid_content" | "unavailable";
 };
 
@@ -78,6 +79,7 @@ async function observeRepositoryAccess(session: SessionRecord) {
       storedState: "authorized", lastCheckedAt: new Date(stored.checkedAt).toISOString(),
       repositoryMatches, repositoryIdPresent: Boolean(stored.repositoryId), installationIdPresent: Boolean(stored.installationId),
       liveState, ...(!live?.ok && live ? { reason: live.reason } : {}),
+      ...(!live?.ok && live?.executionDiagnostic ? { executionDiagnostic: live.executionDiagnostic } : {}),
     },
     installation: {
       state: live?.ok ? "detected" : live && live.reason === "app_access" ? "missing" : liveState === "temporarily_unavailable" ? "unavailable" : "unknown",
@@ -93,20 +95,48 @@ async function observeRepositoryCatalogue(base: ReturnType<typeof observeReposit
   const { foundation, access, definitiveDenial } = await base;
   const { permissions } = foundation;
   let revision: string | undefined; let revisionReason: string | undefined;
-  if (access && permissions.contentsRead.effective === true) try { revision = await getArtifactBaseRevision(access); } catch (error) { revisionReason = error instanceof ArtifactRepositoryAccessError ? "access_denied" : error instanceof ArtifactRepositoryUnavailableError && error.status === 429 ? "rate_limited" : error instanceof ArtifactRepositoryUnavailableError ? "temporarily_unavailable" : "repository_revision_unavailable"; }
+  let revisionDiagnostic: ExecutionFailureEvidence | undefined;
+  if (access && permissions.contentsRead.effective === true) {
+    try {
+      revision = await getArtifactBaseRevision(access);
+    } catch (error) {
+      revisionReason = error instanceof ArtifactRepositoryAccessError ? "access_denied"
+        : error instanceof ArtifactRepositoryUnavailableError && error.status === 429 ? "rate_limited"
+        : error instanceof ArtifactRepositoryUnavailableError ? "temporarily_unavailable" : "repository_revision_unavailable";
+      if (error instanceof ArtifactRepositoryContentError || error instanceof ArtifactRepositoryUnavailableError) {
+        revisionDiagnostic = artifactReadDiagnostic(error);
+      }
+    }
+  }
   const cache = access && !definitiveDenial ? await inspectArtifactCatalogueCache(access, revision) : { configured: foundation.configuration.cacheBinding === "configured", state: "unavailable" as const, reason: definitiveDenial ? "authorization_denied" : "repository_identity_invalid" };
   const configuration = {
     ...foundation.configuration,
     cacheBinding: cache.configured ? "configured" as const
       : cache.reason === "cache_binding_missing" ? "missing" as const : foundation.configuration.cacheBinding,
   };
-  let validation: RepositoryDiagnostics["validation"] = { state: includeValidation ? "unavailable" : "not_run", ...(definitiveDenial ? { reason: "authorization_denied" } : {}) };
-  if (includeValidation && access && revision && !definitiveDenial) try { const report = await getArtifactRepositoryDiagnostics(access, revision, signal); if (report) validation = { state: report.invalidCount ? "invalid" : "valid", ...report }; } catch (error) { validation = { state: "unavailable", revision, reason: error instanceof ArtifactRepositoryUnavailableError && error.status === 429 ? "rate_limited" : error instanceof ArtifactRepositoryAccessError ? "access_denied" : "repository_unavailable" }; }
+  let validation: RepositoryDiagnostics["validation"] = {
+    state: includeValidation ? "unavailable" : "not_run",
+    ...(definitiveDenial ? { reason: "authorization_denied" }
+      : includeValidation && revisionReason ? { reason: revisionReason, executionDiagnostic: revisionDiagnostic } : {}),
+  };
+  if (includeValidation && access && revision && !definitiveDenial) {
+    try {
+      const report = await getArtifactRepositoryDiagnostics(access, revision, signal);
+      if (report) validation = { state: report.invalidCount ? "invalid" : "valid", ...report };
+    } catch (error) {
+      const executionDiagnostic = error instanceof ArtifactRepositoryUnavailableError || error instanceof ArtifactRepositoryContentError
+        ? artifactReadDiagnostic(error) : undefined;
+      const reason = error instanceof ArtifactRepositoryUnavailableError && error.status === 429 ? "rate_limited"
+        : error instanceof ArtifactRepositoryAccessError ? "access_denied" : "repository_unavailable";
+      validation = { state: "unavailable", revision, reason, ...(executionDiagnostic ? { executionDiagnostic } : {}) };
+    }
+  }
   const partial = {
     ...foundation,
     configuration,
     repositoryRevision: revision ? { state: "available" as const, value: revision }
-      : { state: access && !definitiveDenial ? "unavailable" as const : "unknown" as const, ...(revisionReason ? { reason: revisionReason } : {}) },
+      : { state: access && !definitiveDenial ? "unavailable" as const : "unknown" as const,
+        ...(revisionReason ? { reason: revisionReason } : {}), ...(revisionDiagnostic ? { executionDiagnostic: revisionDiagnostic } : {}) },
     cache: cache as RepositoryDiagnostics["cache"],
     validation,
   };

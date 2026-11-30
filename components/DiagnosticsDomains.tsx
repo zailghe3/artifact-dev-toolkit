@@ -16,6 +16,7 @@ import {
   useRunnerControl,
 } from "@/components/DiagnosticsObservations";
 import { LocalizedTime } from "@/components/LocalizedTime";
+import { failureCauseLabel } from "@/lib/failure-cause-label";
 import {
   getDeploymentDisplayModel,
   type DeploymentMetadata,
@@ -292,6 +293,11 @@ export function AuthenticationDomain({
                   repository.authorization.liveState,
                 )}
               />
+              {repository.authorization.executionDiagnostic && <p className="text-sm">
+                {failureCauseLabel(repository.authorization.executionDiagnostic.cause)}
+                {repository.authorization.executionDiagnostic.upstreamStatus !== undefined &&
+                  ` (HTTP ${repository.authorization.executionDiagnostic.upstreamStatus})`}.
+              </p>}
               <Status
                 label="GitHub App"
                 presentation={installationStatusPresentation(

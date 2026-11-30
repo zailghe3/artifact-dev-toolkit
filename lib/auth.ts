@@ -211,7 +211,16 @@ async function resolveRepositoryAccess(session: SessionRecord, now = Date.now(),
     status = await verifyRepositoryAuthorization({ id: session.githubId, login: session.login }, token, config, fetch, now);
     refreshed = true;
     session.repositoryAuthorization = status.ok ? createRepositoryAuthorizationRecord(status, now) : createDeniedAuthorizationRecord(session, status.reason, config, now);
-    try { await persistAuthorization(session); } catch { return { session, failure: { ok: false, reason: "temporary_unavailable", message: "Repository authorisation is temporarily unavailable." }, refreshed }; }
+    try {
+      await persistAuthorization(session);
+    } catch {
+      const existing = status.ok ? undefined : status.executionDiagnostic;
+      const executionDiagnostic = existing
+        ? { ...existing, secondaryCause: "repository_authorization_storage_failed" as const }
+        : { component: "worker" as const, operation: "repository_authorization" as const, cause: "repository_authorization_storage_failed" as const };
+      return { session, failure: { ok: false, reason: "temporary_unavailable",
+        message: "Repository authorisation is temporarily unavailable.", executionDiagnostic }, refreshed };
+    }
     console.info(JSON.stringify({ event: "repository_authorization_refreshed", owner: config.owner, repository: config.repo, authorizationState: session.repositoryAuthorization.state, refreshed: true, reason: status.ok ? undefined : status.reason }));
     if (!status.ok) return { session, failure: status, refreshed };
   } else {
@@ -269,9 +278,11 @@ export async function requireApiRepositoryAccess(request: Request, options: {fre
   if (rejected) return withApiMutationOutcome(rejected,"rejected");
   const session = await getSession();
   if (session) {
+    const canSeeDiagnostics = hasStoredDiagnosticsAccess(session);
     const result = await resolveRepositoryAccess(session, Date.now(), options.fresh === true);
     if (result.access) return { access: result.access, session: result.session };
-    if (!result.reauthenticate) return withApiMutationOutcome(authorizationDeniedResponse(result.failure?.reason??"configuration"),"rejected");
+    if (!result.reauthenticate) return withApiMutationOutcome(authorizationDeniedResponse(
+      result.failure?.reason ?? "configuration", canSeeDiagnostics ? result.failure?.executionDiagnostic : undefined), "rejected");
   }
   const signInUrl = new URL("/sign-in", request.url);
   const requestUrl = new URL(request.url);

@@ -423,3 +423,28 @@ test("repository authorisation sessions and protected routes carry repository de
   const artifactsRoute = await fs.readFile(new URL("../app/api/artifacts/route.ts", import.meta.url), "utf8");
   assert.equal(artifactsRoute.includes("requireApiRepositoryAccess(request)"), true);
 });
+
+test("authenticated repository admission retains a bounded GitHub cause", async () => {
+  const { authorizationDeniedResponse } = await import("../lib/repository-authorization.ts");
+  const { apiRequest, withApiMutationOutcome } = await import("../lib/api-request.ts");
+  const config = appConfig({ privateKey: await testPrivateKeyPem() });
+  const cases = [
+    [() => new Response("synthetic-private-response", { status: 503 }), "http_rejected", 503],
+    [() => new Response("synthetic-private-response", { status: 200 }), "response_json_invalid", 200],
+    [() => Response.json({ id: "synthetic-private-response" }), "response_schema_invalid", undefined],
+  ];
+  for (const [fetcher, cause, upstreamStatus] of cases) {
+    const decision = await verifyRepositoryAuthorization({ id: 123, login: "octocat" }, "synthetic-private-token", config, async () => fetcher());
+    assert.equal(decision.reason, "temporary_unavailable");
+    assert.equal(decision.executionDiagnostic.cause, cause);
+    await assert.rejects(apiRequest("/api/artifacts", { method: "POST" }, async () => withApiMutationOutcome(
+      authorizationDeniedResponse(decision.reason, decision.executionDiagnostic), "rejected")), error => {
+      assert.equal(error.outcome, "rejected");
+      assert.equal(error.dispatch, "not_started");
+      assert.equal(error.execution.cause, cause);
+      assert.equal(error.execution.upstreamStatus, upstreamStatus);
+      assert.doesNotMatch(JSON.stringify(error), /synthetic-private/);
+      return true;
+    });
+  }
+});

@@ -10,7 +10,7 @@ import { z } from "zod";
 import { ArtifactMarkdownParseError, DEFAULT_ARTIFACT_BRANCH, DEFAULT_ARTIFACT_ROOT, MAX_SERIALIZED_ARTIFACT_BYTES, normalizeArtifactMetadata, parseArtifactMarkdown, serializeArtifactMarkdown, trimSlashes, validateUniqueArtifactIds, type ArtifactMetadata, type ArtifactModel } from "./artifact-contract.ts";
 import { MarkdownFrontMatterError } from "./markdown-front-matter.ts";
 import type { RepositoryAccessContext } from "./repository-authorization.ts";
-import type { RepositoryCredential, RepositoryCredentialCapability } from "./github-app.ts";
+import { InstallationCredentialError, type RepositoryCredential, type RepositoryCredentialCapability } from "./github-app.ts";
 import { slugify } from "./artifact-id.ts";
 import { canonicalArtifactWritePath, classifyArtifactPath, isArtifactMarkdownCandidate, isSupportedArtifactMutationPath, isSupportedArtifactPath } from "./repository-layout.ts";
 export { slugify } from "./artifact-id.ts";
@@ -265,10 +265,12 @@ export class ArtifactRepositoryAccessError extends Error { constructor() { super
 export class ArtifactRepositoryNotFoundError extends Error { constructor() { super("The configured artifact repository was not found."); } }
 export class ArtifactBranchNotFoundError extends Error { constructor() { super("The configured artifact repository branch was not found."); } }
 export class ArtifactRepositoryContentError extends Error {
- readonly parseCode?: ArtifactMarkdownParseError["code"]|ExecutionFailureCause;
- constructor(parseCode?: ArtifactMarkdownParseError["code"]|ExecutionFailureCause) {
+ readonly parseCode?: ExecutionFailureCause;
+ readonly status?: number;
+ constructor(parseCode?: ExecutionFailureCause, status?: number) {
   super("The artifact repository contains invalid content.");
   this.parseCode = parseCode;
+  this.status = status;
  }
 }
 export class ArtifactWriteValidationError extends Error { constructor() { super("Artifact metadata or content is invalid."); } }
@@ -290,7 +292,7 @@ export function artifactReadDiagnostic(error:ArtifactRepositoryUnavailableError|
  return executionFailureEvidenceSchema.safeParse({
   component:"github",
   cause,
-  ...(!content&&error.status!==undefined?{upstreamStatus:error.status}:{}),
+  ...(error.status!==undefined?{upstreamStatus:error.status}:{}),
   ...(error instanceof ArtifactMutationUncertainError?{outcome:"unconfirmed"}:{}),
  }).data;
 }
@@ -398,7 +400,9 @@ export class GitHubArtifactRepository implements ArtifactRepository {
           return this.diagnoseSnapshot(revision, operation);
         }, this.config.validationTimeoutMs ?? ARTIFACT_VALIDATION_TIMEOUT_MS, this.config.signal);
       } catch (error) {
-        if (error instanceof GitHubRequestTimeoutError || this.config.signal?.aborted) throw new ArtifactRepositoryUnavailableError();
+        if (error instanceof GitHubRequestTimeoutError || this.config.signal?.aborted) {
+          throw new ArtifactRepositoryUnavailableError(undefined, this.config.signal?.aborted ? "aborted" : "timeout");
+        }
         throw error;
       }
     });
@@ -584,7 +588,18 @@ export class GitHubArtifactRepository implements ArtifactRepository {
 
   private async writeCredential(operation?: ArtifactOperation) {
     try { return operation ? await operation.run("write_credential", () => this.credential("write")) : await this.credential("write"); }
-    catch (error) { if (error instanceof ArtifactWritePermissionError) throw error; const status = (error as { status?: number }).status; if (status === 401 || status === 403 || status === 404) throw new ArtifactWriteAuthenticationError(); if (status === 429 || status === undefined || status >= 500) throw new ArtifactRepositoryUnavailableError(status); throw new ArtifactRepositoryConfigurationError("Installation credential could not be created."); }
+    catch (error) {
+      if (error instanceof ArtifactWritePermissionError) throw error;
+      const status = (error as { status?: number }).status;
+      if (status === 401 || status === 403 || status === 404) throw new ArtifactWriteAuthenticationError();
+      if (error instanceof InstallationCredentialError && error.causeCode) {
+        throw new ArtifactRepositoryUnavailableError(status, error.causeCode);
+      }
+      if (error instanceof GitHubRequestTimeoutError || status === 429 || status === undefined || status >= 500) {
+        throw new ArtifactRepositoryUnavailableError(status, error instanceof GitHubRequestTimeoutError ? "timeout" : undefined);
+      }
+      throw new ArtifactRepositoryConfigurationError("Installation credential could not be created.");
+    }
   }
 
   private async credential(capability: RepositoryCredentialCapability): Promise<string> {
@@ -623,13 +638,16 @@ export class GitHubArtifactRepository implements ArtifactRepository {
     } catch (error) {
       if (error instanceof ArtifactWritePermissionError || error instanceof ArtifactRepositoryAccessError || error instanceof ArtifactWriteAuthenticationError || error instanceof ArtifactRepositoryUnavailableError) throw error;
       const status = (error as { status?: number }).status;
-      if (status === 429 || (typeof status === "number" && status >= 500) || status === undefined) throw new ArtifactRepositoryUnavailableError(status);
       if (status === 401 || status === 403 || status === 404) throw new ArtifactRepositoryAccessError();
+      if (error instanceof InstallationCredentialError && error.causeCode) throw new ArtifactRepositoryUnavailableError(status, error.causeCode);
+      if (status === 429 || (typeof status === "number" && status >= 500) || status === undefined) {
+        throw new ArtifactRepositoryUnavailableError(status, error instanceof GitHubRequestTimeoutError ? "timeout" : undefined);
+      }
       throw new ArtifactRepositoryConfigurationError("Installation credential could not be created.");
     }
     const started = Date.now(), stage = operation === "tree" ? "preflight_tree" : "preflight_blob";
     for (let attempt = 1; attempt <= githubMaxAttempts; attempt++) {
-      if (parentSignal?.aborted) throw new ArtifactRepositoryUnavailableError();
+      if (parentSignal?.aborted) throw new ArtifactRepositoryUnavailableError(undefined, "aborted");
       let response: Response | undefined;
       try {
         const value = await withGitHubDeadline(async signal => {
@@ -666,7 +684,7 @@ export class GitHubArtifactRepository implements ArtifactRepository {
         if (status === 404 && operation === "blob" && filePath) throw new ArtifactBlobDiagnosticError("blob_unavailable");
         if (status === 404 && notFound === "branch") throw new ArtifactBranchNotFoundError();
         if (status === 404 && notFound === "repository") throw new ArtifactRepositoryNotFoundError();
-        throw new ArtifactRepositoryContentError();
+        throw new ArtifactRepositoryContentError("unexpected_http_status", status);
       }
       if (attempt < githubMaxAttempts) {
         this.logRetry(operation, status, attempt + 1);

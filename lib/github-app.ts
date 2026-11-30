@@ -99,16 +99,27 @@ export async function githubJson<T>(fetchImpl: typeof fetch, url: string, init: 
   return withGitHubDeadline(async signal => {
     const response = await fetchImpl(url, { ...init, redirect: "manual", signal });
     if (!response.ok) { void response.body?.cancel().catch(() => undefined); throw new GitHubHttpError(response.status); }
-    return response.json() as Promise<T>;
+    return readResponseJson(response, 131_072) as Promise<T>;
   }, undefined, init.signal ?? undefined);
 }
 
 export async function getConfiguredRepository(config: Pick<GitHubAppConfig, "owner" | "repo">, token: string, fetchImpl: typeof fetch = fetch) {
-  return githubJson<GitHubRepository>(fetchImpl, `${githubApiBaseUrl}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}`, { headers: githubHeaders(token) });
+  const result = await githubJson<Partial<GitHubRepository> | null>(fetchImpl,
+    `${githubApiBaseUrl}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}`, { headers: githubHeaders(token) });
+  if (!result || !Number.isSafeInteger(result.id) || Number(result.id) <= 0 ||
+      typeof result.name !== "string" || typeof result.owner?.login !== "string") throw new GitHubResponseShapeError();
+  return result as GitHubRepository;
 }
 
 export async function getRepositoryInstallation(config: Pick<GitHubAppConfig, "owner" | "repo">, appJwt: string, fetchImpl: typeof fetch = fetch) {
-  return githubJson<GitHubInstallation>(fetchImpl, `${githubApiBaseUrl}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/installation`, { headers: githubHeaders(appJwt) });
+  const result = await githubJson<Partial<GitHubInstallation> | null>(fetchImpl,
+    `${githubApiBaseUrl}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/installation`, { headers: githubHeaders(appJwt) });
+  if (!result || !Number.isSafeInteger(result.id) || Number(result.id) <= 0) throw new GitHubResponseShapeError();
+  return result as GitHubInstallation;
+}
+
+export class GitHubResponseShapeError extends Error {
+  constructor() { super("response_schema_invalid"); }
 }
 
 export async function mintInstallationToken(installationId: number, repositoryId: number, appJwt: string, capability: RepositoryCredentialCapability, fetchImpl: typeof fetch = fetch): Promise<RepositoryCredential> {

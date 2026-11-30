@@ -120,9 +120,11 @@ export async function readApiFailure(response: Response, mutation: boolean): Pro
   }
   const explicitOutcome = response.redirected ? null : response.headers.get(operationOutcomeHeader);
   const execution = executionFailureEvidenceSchema.safeParse(value.executionDiagnostic).data;
-  const hasExecution = Boolean(diagnostic?.execution ?? execution);
+  const executionEvidence = diagnostic?.execution ?? execution;
+  const hasExecution = Boolean(executionEvidence && executionEvidence.outcome !== "not_started");
   const dispatched = diagnostic?.dispatched === true;
   const contradictory = response.redirected || response.type === "cors" || value.diagnostic !== undefined && !diagnostic ||
+    value.executionDiagnostic !== undefined && !execution ||
     diagnostic?.dispatched === false && (diagnostic.accepted === true || hasExecution) ||
     dispatched && (diagnostic.accepted === false || diagnostic.authenticated === false || diagnostic.noncePersisted === false);
   const trustedPreAdmission = diagnostic?.dispatched === false && diagnostic.accepted === false &&
