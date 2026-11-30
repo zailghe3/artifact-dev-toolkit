@@ -1,3 +1,4 @@
+import { filesystemFailure, SafeError } from "./errors.js";
 import {access,mkdir,open,readFile,realpath,rm,stat} from "node:fs/promises";
 import {constants} from "node:fs";
 import {isAbsolute,join} from "node:path";
@@ -14,15 +15,20 @@ const exact=(value:Record<string,unknown>,keys:string[])=>Object.keys(value).eve
 
 export async function loadRunnerEnvironments(file:string|undefined,probeFilesystem=true):Promise<RunnerEnvironment[]>{
  if(!file)return[];
- let parsed:unknown;try{parsed=JSON.parse(await readFile(file,"utf8"));}catch{throw new Error("invalid_environments_configuration")}
- if(!parsed||typeof parsed!=="object"||Array.isArray(parsed)||!exact(parsed as Record<string,unknown>,["schemaVersion","environments"])||(parsed as Record<string,unknown>).schemaVersion!==1||!Array.isArray((parsed as Record<string,unknown>).environments)||(parsed as {environments:unknown[]}).environments.length>100)throw new Error("invalid_environments_configuration");
+ let source:string;
+ try{source=await readFile(file,"utf8")}
+ catch(error){throw new SafeError("invalid_environments_configuration",503,{failureCause:filesystemFailure(error)??"environment_configuration_unreadable"})}
+ let parsed:unknown;
+ try{parsed=JSON.parse(source)}
+ catch{throw new SafeError("invalid_environments_configuration",503,{failureCause:"environment_configuration_json_invalid"})}
+ if(!parsed||typeof parsed!=="object"||Array.isArray(parsed)||!exact(parsed as Record<string,unknown>,["schemaVersion","environments"])||(parsed as Record<string,unknown>).schemaVersion!==1||!Array.isArray((parsed as Record<string,unknown>).environments)||(parsed as {environments:unknown[]}).environments.length>100)throw new SafeError("invalid_environments_configuration",503,{failureCause:"environment_configuration_schema_invalid"});
  const keys=new Set<string>(),result:RunnerEnvironment[]=[];
  for(const raw of (parsed as {environments:unknown[]}).environments){
-  if(!raw||typeof raw!=="object"||Array.isArray(raw)||Object.keys(raw as object).some(k=>!["key","name","cwd","enabled","sandbox","repository"].includes(k))||!["key","name","cwd","enabled","sandbox"].every(k=>Object.hasOwn(raw as object,k)))throw new Error("invalid_environments_configuration");
+  if(!raw||typeof raw!=="object"||Array.isArray(raw)||Object.keys(raw as object).some(k=>!["key","name","cwd","enabled","sandbox","repository"].includes(k))||!["key","name","cwd","enabled","sandbox"].every(k=>Object.hasOwn(raw as object,k)))throw new SafeError("invalid_environments_configuration",503,{failureCause:"environment_configuration_schema_invalid"});
   const {key,name,cwd,enabled,sandbox,repository}=raw as Record<string,unknown>;
-  if(typeof key!=="string"||key.length>80||!ID.test(key)||keys.has(key)||typeof name!=="string"||!name.trim()||name.length>120||typeof cwd!=="string"||!isAbsolute(cwd)||typeof enabled!=="boolean"||(sandbox!=="read-only"&&sandbox!=="workspace-write"))throw new Error("invalid_environments_configuration");
-  let managed:ManagedRepositoryConfiguration|undefined;if(repository!==undefined){if(sandbox!=="workspace-write"||!repository||typeof repository!=="object"||Array.isArray(repository)||!exact(repository as Record<string,unknown>,["managed","owner","repo","baseBranch"]))throw new Error("invalid_environments_configuration");const r=repository as Record<string,unknown>;if(r.managed!==true||typeof r.owner!=="string"||!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(r.owner)||typeof r.repo!=="string"||!/^[A-Za-z0-9._-]{1,100}$/.test(r.repo)||r.repo==="."||r.repo===".."||typeof r.baseBranch!=="string"||!/^[A-Za-z0-9](?:[A-Za-z0-9._/-]{0,98}[A-Za-z0-9])?$/.test(r.baseBranch)||r.baseBranch.includes("..")||r.baseBranch.includes("//")||r.baseBranch.startsWith("adt/codex/"))throw new Error("invalid_environments_configuration");managed={managed:true,owner:r.owner,repo:r.repo,baseBranch:r.baseBranch}}
-  keys.add(key);let canonical=cwd;if(probeFilesystem&&!managed)try{canonical=await realpath(cwd);if(!(await stat(canonical)).isDirectory())throw new Error()}catch{throw new Error("invalid_environments_configuration")}
+  if(typeof key!=="string"||key.length>80||!ID.test(key)||keys.has(key)||typeof name!=="string"||!name.trim()||name.length>120||typeof cwd!=="string"||!isAbsolute(cwd)||typeof enabled!=="boolean"||(sandbox!=="read-only"&&sandbox!=="workspace-write"))throw new SafeError("invalid_environments_configuration",503,{failureCause:"environment_configuration_schema_invalid"});
+  let managed:ManagedRepositoryConfiguration|undefined;if(repository!==undefined){if(sandbox!=="workspace-write"||!repository||typeof repository!=="object"||Array.isArray(repository)||!exact(repository as Record<string,unknown>,["managed","owner","repo","baseBranch"]))throw new SafeError("invalid_environments_configuration",503,{failureCause:"environment_configuration_schema_invalid"});const r=repository as Record<string,unknown>;if(r.managed!==true||typeof r.owner!=="string"||!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(r.owner)||typeof r.repo!=="string"||!/^[A-Za-z0-9._-]{1,100}$/.test(r.repo)||r.repo==="."||r.repo===".."||typeof r.baseBranch!=="string"||!/^[A-Za-z0-9](?:[A-Za-z0-9._/-]{0,98}[A-Za-z0-9])?$/.test(r.baseBranch)||r.baseBranch.includes("..")||r.baseBranch.includes("//")||r.baseBranch.startsWith("adt/codex/"))throw new SafeError("invalid_environments_configuration",503,{failureCause:"environment_configuration_schema_invalid"});managed={managed:true,owner:r.owner,repo:r.repo,baseBranch:r.baseBranch}}
+  keys.add(key);let canonical=cwd;if(probeFilesystem&&!managed)try{canonical=await realpath(cwd);if(!(await stat(canonical)).isDirectory())throw new Error()}catch(error){throw new SafeError("invalid_environments_configuration",503,{failureCause:filesystemFailure(error)??"workspace_validation_failed"})}
   result.push({key,name:name.trim(),cwd:canonical,enabled,sandbox,ready:enabled&&!managed&&probeFilesystem?await workspaceReadiness(canonical,sandbox):false,...(managed?{repository:managed}:{})});
  }
  return result.sort((a,b)=>a.name.localeCompare(b.name)||a.key.localeCompare(b.key));

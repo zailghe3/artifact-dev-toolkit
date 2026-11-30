@@ -66,6 +66,8 @@
 - Runner readiness, execution controls, and copied reports use the same current control evidence. State-dependent controls require a confirmed latch state. After an uncertain control operation, a fresh observation is required to verify the current latch state.
 - Degraded optional detail does not invalidate separately established healthy core functionality.
 - Operational failures provide concise safe recovery guidance where possible.
+- Authenticated failure feedback can include a bounded cause, the service stage, and a reference that an operator can match to diagnostics.
+- Mutation feedback distinguishes a confirmed rejection from an outcome that requires reconciliation.
 - Status does not rely on colour alone.
 - Copyable diagnostic summaries use explicit safe fields and exclude secrets, prompts, private artifact bodies, raw upstream payloads, and internal exception text.
 

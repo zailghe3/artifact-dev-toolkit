@@ -108,6 +108,7 @@ export function ADTRuntimeExecutionPathDiagnostic({ domain, report, scope }: {
         <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
           <dt>Correlation ID</dt><dd className="break-all font-mono">{management.requestId}</dd>
           <dt>Stage</dt><dd>{management.stage}</dd>
+          {management.cause && <><dt>Cause</dt><dd>{management.cause.replaceAll("_", " ")}</dd></>}
           <dt>HTTP response</dt><dd>{management.httpStatus ?? "Not verified"}</dd>
           <dt>Management endpoint</dt><dd>{management.accepted !== null ? "Reached" :
             management.result === "unreachable" ? "Unreachable" : "Not verified"}</dd>
@@ -124,7 +125,8 @@ export function ADTRuntimeExecutionPathDiagnostic({ domain, report, scope }: {
                 : check.result === "storage_data_invalid" ? " · Stored data could not be read" : check.result ? " · Query unavailable" : ""}</dd></div>;
           })}
           {history && <><dt>History request correlation ID</dt><dd className="break-all font-mono">{history.requestId}</dd>
-            <dt>History HTTP response</dt><dd>{history.httpStatus ?? "Not verified"}</dd></>}
+            <dt>History HTTP response</dt><dd>{history.httpStatus ?? "Not verified"}</dd>
+            {history.cause && <><dt>History cause</dt><dd>{history.cause.replaceAll("_", " ")}</dd></>}</>}
         </dl>
       </details>
     </div>}

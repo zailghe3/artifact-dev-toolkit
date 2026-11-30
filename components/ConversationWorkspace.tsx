@@ -20,6 +20,7 @@ import { WorkflowRunContentView } from "@/components/WorkflowRunContent";
 import { WorkflowResponseStream } from "./WorkflowResponseStream";
 import { WorkflowRunActivity } from "@/components/WorkflowRunActivity";
 import { WorkflowResponse, safeResponseHref } from "@/components/WorkflowResponse";
+import { apiErrorMessage } from "@/lib/api-request";
 import { conversationHref, conversationRequest, ConversationRequestError, jsonTurnRequest, type ConversationView } from "@/lib/conversation-client";
 import { isTerminalTurn, type ConversationDetail, type ConversationLaunch, type ConversationList, type ConversationSummary,
   type ConversationTargetOption, type ConversationTurn } from "@/lib/conversation-types";
@@ -54,7 +55,7 @@ const detailUrl = (id: string, before?: number, focus?: Focus) => {
   return `/api/conversations/${id}${params.size ? `?${params}` : ""}`;
 };
 const targetKey = (target: ConversationTarget) => `${target.kind}:${target.id}`;
-const textError = (error: unknown, fallback: string) => error instanceof ConversationRequestError ? error.message : fallback;
+const textError = (error: unknown, fallback: string) => apiErrorMessage(error, fallback);
 const activeItem = "bg-accent text-accent-foreground font-medium";
 
 function ConversationHistory({ view, id, refresh }: { view: ConversationView; id?: string; refresh: number }) {
@@ -516,11 +517,12 @@ function ConversationThread({ view, id, preselected, draftScope, focus, onChange
       if (!id || focus) router.replace(conversationHref(view, result.conversationId));
       else { await reload(); setAccepted(undefined); }
     } catch (failure) {
-      const rejected = failure instanceof ConversationRequestError && failure.status < 500 && failure.status !== 408 &&
+      const rejected = failure instanceof ConversationRequestError && failure.outcome === "rejected" && failure.status >= 400 && failure.status < 500 && failure.status !== 408 &&
         failure.status !== 429 && failure.code !== "conversation_summary_pending" &&
         !(pending && [401, 403].includes(failure.status));
       if (rejected) { remember(); if (id) void reload(); }
-      setError(textError(failure, "Submission could not be confirmed. Retry this submission to check its status."));
+      setError(apiErrorMessage(failure, "Submission could not be confirmed. Retry this submission to check its status.",
+        "Retry this submission to check its status."));
     } finally {
       sendingRef.current = false;
       setSending(false);

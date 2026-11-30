@@ -1,6 +1,6 @@
-import {runtimeControlOperationErrorResponse} from "../adt-runtime/src/runtime-control-contract.ts";
+import {managementObservationSchema, runtimeControlOperationErrorResponse, type ManagementFailureCause} from "../adt-runtime/src/runtime-control-contract.ts";
 import {RuntimeOperationalSettingsError} from "./adt-runtime-client.ts";
-import {isRuntimeServiceFailure,RuntimeManagementError} from "./runtime-service-client.ts";
+import {RuntimeManagementError} from "./runtime-service-client.ts";
 import {ProviderModelCompatibilityError} from "./provider-connection-types.ts";
 import {NextResponse} from "next/server";import {ZodError} from "zod";import {noStoreHeaders} from "./auth-core.ts";import {DefinitionConflictError,DefinitionLayoutCollisionError,DefinitionNotFoundError} from "./workflow-definition-repository.ts";
 export {readBoundedJson} from "./bounded-json.ts";
@@ -24,14 +24,133 @@ const settingsErrors = {
  runtime_settings_conflict: {status:409,error:"This submission key belongs to a different settings change."},
 } satisfies Record<RuntimeOperationalSettingsError["code"],{status:number;error:string}>;
 
+
+const managementCauses: Partial<Record<ManagementFailureCause, { status?: number; message: string }>> = {
+ runtime_url_missing: {message:"Set the Worker’s ADT Runtime URL."},
+ runtime_url_invalid: {message:"Check the Worker’s ADT Runtime URL and HTTPS configuration."},
+ runtime_authentication_missing: {message:"Configure the Worker’s ADT Runtime authentication secret."},
+ runtime_authentication_invalid: {message:"Check the Worker’s ADT Runtime authentication secret configuration."},
+ request_signing_failed: {message:"The Worker could not sign the Runtime request. Check service configuration."},
+ request_timeout: {status:504,message:"ADT Runtime did not respond before the deadline. Check Runtime readiness and the operation’s current state."},
+ request_aborted: {status:502,message:"The request to ADT Runtime was interrupted."},
+ dns_failure: {status:502,message:"The Runtime hostname could not be resolved. Check the configured URL and DNS."},
+ connection_refused: {status:502,message:"The connection to ADT Runtime was refused. Check Runtime and ingress readiness."},
+ tls_failure: {status:502,message:"The TLS connection to ADT Runtime failed. Check the ingress certificate and hostname."},
+ network_connection_lost: {status:502,message:"The connection to ADT Runtime was lost. Check the operation’s current state."},
+ cross_request_io: {status:502,message:"The Worker could not send this request from its current request context."},
+ invalid_request_context: {status:502,message:"The Worker had no valid request context for the Runtime request."},
+ platform_subrequest_limit: {status:502,message:"The Worker reached its subrequest limit before it could contact Runtime."},
+ unexpected_redirect: {status:502,message:"Runtime ingress returned a redirect. Check routing and service authentication."},
+ unexpected_html: {status:502,message:"Runtime ingress returned an HTML page. Check routing and service authentication."},
+ response_too_large: {status:502,message:"ADT Runtime returned a response above the permitted size."},
+ response_body_unreadable: {status:502,message:"The Worker could not finish reading the ADT Runtime response."},
+ response_json_invalid: {status:502,message:"ADT Runtime returned invalid JSON. Check the Runtime endpoint and ingress."},
+ response_schema_invalid: {status:502,message:"The ADT Runtime response did not match the expected format."},
+ response_correlation_mismatch: {status:502,message:"The ADT Runtime response could not be matched to this request."},
+ response_fields_inconsistent: {status:502,message:"ADT Runtime returned contradictory response fields."},
+ response_evidence_invalid: {status:502,message:"ADT Runtime returned invalid management evidence."},
+ workflow_history_invalid: {status:502,message:"ADT Runtime returned Workflow history in an invalid format."},
+ replay_rejected: {status:502,message:"ADT Runtime rejected the signed request as a replay."},
+ postgres_connection_failed: {message:"ADT Runtime could not connect to PostgreSQL. Check database readiness."},
+ postgres_permission_denied: {message:"PostgreSQL denied the Runtime storage operation. Check the Runtime database role."},
+ postgres_query_failed: {message:"An ADT Runtime storage query failed."},
+ postgres_transaction_failed: {message:"An ADT Runtime storage transaction failed. Check the operation’s current state."},
+ postgres_timeout: {status:504,message:"The ADT Runtime storage operation exceeded its database deadline."},
+ unexpected_dispatch_failure: {status:500,message:"ADT Runtime encountered an unexpected error while processing the request."},
+ broker_replay_storage_unavailable: {message:"The GitHub credential broker could not verify replay protection storage."},
+ github_app_configuration_invalid: {message:"The GitHub credential broker could not use the GitHub App configuration."},
+ github_installation_missing: {message:"GitHub could not find the App installation needed for this repository."},
+ github_credential_rejected: {message:"GitHub rejected the scoped installation credential request."},
+ github_authentication_rejected: {message:"GitHub rejected the App authentication used by the credential broker."},
+ github_rate_limited: {status:429,message:"GitHub rate limited the repository credential request."},
+ github_timeout: {status:504,message:"GitHub did not respond to the credential broker before the deadline."},
+ github_unavailable: {message:"The GitHub credential broker could not reach a healthy GitHub endpoint."},
+ github_response_invalid: {status:502,message:"GitHub returned an invalid response to the credential broker."},
+};
+const managementFailures: Record<string, { status: number; message: string }> = {
+ runtime_not_configured: {status:503,message:"Configure the Worker’s ADT Runtime connection."},
+ runtime_transport_unavailable: {status:503,message:"The Worker could not reach ADT Runtime. Check Runtime readiness."},
+ runtime_response_invalid: {status:502,message:"ADT Runtime returned an invalid response."},
+ runtime_authentication_failed: {status:502,message:"ADT Runtime rejected the signed request. Check service authentication."},
+ protocol_incompatible: {status:502,message:"The Worker and ADT Runtime use incompatible management protocols."},
+ runtime_request_rejected: {status:502,message:"The Runtime management endpoint rejected the request."},
+ invalid_request: {status:502,message:"ADT Runtime rejected the management request format."},
+ permission_denied: {status:403,message:"The operation was denied by repository authority."},
+ nonce_persistence_unavailable: {status:503,message:"ADT Runtime could not verify replay protection storage."},
+ storage_query_unavailable: {status:503,message:"ADT Runtime could not query operational storage."},
+ storage_data_invalid: {status:503,message:"ADT Runtime could not validate the stored Workflow state."},
+};
+const executionMessages: Partial<Record<import("../adt-runtime/src/provider-execution.ts").ExecutionFailureCause,string>> = {
+ mcp_endpoint_invalid:"Check the MCP endpoint URL and its permitted network settings.",
+ mcp_destination_denied:"The MCP endpoint resolved to a destination blocked by network policy.",
+ mcp_catalogue_invalid:"The MCP server returned an invalid tool catalogue.",
+ mcp_initialization_failed:"The MCP session could not be initialized. Check the server’s Streamable HTTP support.",
+ mcp_redirect_denied:"The MCP endpoint redirected to an unapproved destination.",
+ response_too_large:"The upstream response exceeded the permitted size.",
+};
+const validationMessages: Record<string,string> = {
+ invalid_type:"Use the expected value type.", invalid_value:"Choose a supported value.", too_small:"The value is below the permitted minimum.",
+ too_big:"The value exceeds the permitted limit.", invalid_format:"Use the expected format.", unrecognized_keys:"Remove unsupported fields.",
+};
+const validationFields = new Set([
+ "nodes","edges","limits","steps","result","id","name","description","schemaVersion","status","executionPolicy","config",
+ "agentId","workflowId","displayName","connectionKey","connectionType","configuration","adapterOptions","securityProfileId",
+ "type","path","source","target","sourcePort","targetPort","url","endpointUrl","transport","decisionTimeoutMs","fileSha","workflowFileSha",
+ "prompt","masterPrompt","provider","credential","credentials","model","input","inputText","initialInput","requestId","response","layout",
+ "body","title","tags","data","definition","enabled","revision","reasoningEffort","idempotencyKey","context","conversation","sourceNodeId",
+ "includeNodeOutputs","maxStepExecutions","sourceReference","references","versions","tools","defaultModel",
+]);
+
+const json = (body: Record<string,unknown>, status: number) => NextResponse.json(body, {status,headers:noStoreHeaders});
+const knownMapping = (code: string) => Object.hasOwn(expected, code) ? expected[code] : undefined;
+function unexpectedWorkflowError() {
+ const requestId = crypto.randomUUID();
+ console.info(JSON.stringify({event:"workflow_api_failure",code:"operation_failed",requestId}));
+ return json({error:"The workflow operation could not be completed.",code:"operation_failed",requestId},500);
+}
+
 export function workflowError(error:unknown){
  if(error instanceof RuntimeOperationalSettingsError){
   const {status,error:message}=settingsErrors[error.code];
-  return NextResponse.json({code:error.code,error:message,requestId:error.requestId},{status,headers:noStoreHeaders});
+  return json({code:error.code,error:message,requestId:error.requestId},status);
  }
- if(isRuntimeServiceFailure(error))return NextResponse.json({code:error.code,error:expected.runtime_unavailable.error},{status:503,headers:noStoreHeaders});
  if(error instanceof RuntimeManagementError){
-  const response=runtimeControlOperationErrorResponse(error.code);
-  if(response)return NextResponse.json({code:error.code,error:response.error},{status:response.status,headers:noStoreHeaders});
+  const {code}=error,observation=managementObservationSchema.safeParse(error.observation).data;
+  const operation=runtimeControlOperationErrorResponse(code)??knownMapping(code)??expected.runtime_unavailable;
+  const mapped=Object.hasOwn(managementFailures,code)?managementFailures[code]:{status:operation.status,message:operation.error};
+  const cause=observation?.cause?managementCauses[observation.cause]:undefined;
+  const execution=observation?.execution;
+  const dependencyMessage=execution?.upstreamStatus===401?"The upstream service rejected its credential.":
+   execution?.upstreamStatus===403?"The upstream service denied this operation.":
+   execution?.upstreamStatus===429?"The upstream service rate limited this operation.":
+   execution?executionMessages[execution.cause]:undefined;
+  const status=execution?.upstreamStatus===401||execution?.upstreamStatus===403?502:
+   execution?.cause==="timeout"?504:cause?.status??mapped.status;
+  return json({code,error:dependencyMessage??cause?.message??mapped.message,requestId:observation?.requestId,diagnostic:observation},status);
  }
- if(error instanceof ProviderModelCompatibilityError)return NextResponse.json({code:error.code,error:error.message},{status:422,headers:noStoreHeaders});if(error instanceof ZodError){const semantic=error.issues.some(issue=>issue.code==="custom"&&(issue.path[0]==="nodes"||issue.path[0]==="edges"||issue.path[0]==="limits"));if(semantic)return NextResponse.json({code:"unsupported_workflow_topology",error:expected.unsupported_workflow_topology.error},{status:422,headers:noStoreHeaders});const fieldErrors=error.flatten().fieldErrors;return NextResponse.json({code:"validation_failed",error:"Request validation failed.",fieldErrors},{status:400,headers:noStoreHeaders});}if(error instanceof DefinitionLayoutCollisionError)return NextResponse.json({error:"A definition ID exists in both repository layouts.",code:"definition_layout_collision",identity:error.identity,paths:error.paths},{status:409,headers:noStoreHeaders});if(error instanceof DefinitionConflictError)return NextResponse.json({error:"The definition changed since it was loaded.",code:"conflict"},{status:409,headers:noStoreHeaders});if(error instanceof DefinitionNotFoundError)return NextResponse.json({error:"Definition not found.",code:"not_found"},{status:404,headers:noStoreHeaders});const message=error instanceof Error?error.message:"";const operation=runtimeControlOperationErrorResponse(message);if(operation)return NextResponse.json({code:message,error:operation.error},{status:operation.status,headers:noStoreHeaders});const prefix=message.split(":",1)[0],objectCode=error&&typeof error==="object"&&"code" in error&&typeof error.code==="string"?error.code:"",code=expected[message]?message:expected[prefix]?prefix:expected[objectCode]?objectCode:"operation_failed",mapping=expected[code]??{status:500,error:"The workflow operation could not be completed."};return NextResponse.json({error:mapping.error,code},{status:mapping.status,headers:noStoreHeaders});}
+ if(error instanceof ProviderModelCompatibilityError)return json({code:error.code,error:error.message},422);
+ if(error instanceof ZodError){
+  const topology=error.issues.some(issue=>issue.code==="custom"&&["nodes","edges","limits"].includes(String(issue.path[0])));
+  const fieldErrors: Record<string,string[]>={};
+  for(const issue of error.issues.slice(0,20)){
+   const path=issue.path.filter(value=>typeof value==="number"||typeof value==="string"&&validationFields.has(value)).slice(0,5).join(".")||"request";
+   const message=issue.code==="custom"&&issue.params?.safeTopology===true?issue.message:
+    validationMessages[issue.code]??"Check this field against the supported configuration.";
+   (fieldErrors[path]??=[]).push(message);
+  }
+  return topology?json({code:"unsupported_workflow_topology",error:expected.unsupported_workflow_topology.error,fieldErrors},422):
+   json({code:"validation_failed",error:"Request validation failed.",fieldErrors},400);
+ }
+ if(error instanceof DefinitionLayoutCollisionError)return json({error:"A definition ID exists in both repository layouts.",code:"definition_layout_collision",identity:error.identity,paths:error.paths},409);
+ if(error instanceof DefinitionConflictError)return json({error:"The definition changed since it was loaded.",code:"conflict"},409);
+ if(error instanceof DefinitionNotFoundError)return json({error:"Definition not found.",code:"not_found"},404);
+ const message=error instanceof Error?error.message:"";
+ const operation=runtimeControlOperationErrorResponse(message);
+ if(operation)return json({code:message,error:operation.error},operation.status);
+ const prefix=message.split(":",1)[0],objectCode=error&&typeof error==="object"&&"code" in error&&typeof error.code==="string"?error.code:"";
+ for(const code of [message,prefix,objectCode]){
+  const mapping=knownMapping(code);
+  if(mapping)return json({error:mapping.error,code},mapping.status);
+ }
+ return unexpectedWorkflowError();
+}

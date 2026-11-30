@@ -258,7 +258,13 @@ export class ArtifactRepositoryUnavailableError extends Error {
 export class ArtifactRepositoryAccessError extends Error { constructor() { super("Artifact repository access is denied."); } }
 export class ArtifactRepositoryNotFoundError extends Error { constructor() { super("The configured artifact repository was not found."); } }
 export class ArtifactBranchNotFoundError extends Error { constructor() { super("The configured artifact repository branch was not found."); } }
-export class ArtifactRepositoryContentError extends Error { constructor() { super("The artifact repository contains invalid content."); } }
+export class ArtifactRepositoryContentError extends Error {
+ readonly parseCode?: ArtifactMarkdownParseError["code"];
+ constructor(parseCode?: ArtifactMarkdownParseError["code"]) {
+  super("The artifact repository contains invalid content.");
+  this.parseCode = parseCode;
+ }
+}
 export class ArtifactWriteValidationError extends Error { constructor() { super("Artifact metadata or content is invalid."); } }
 export class ArtifactWriteTooLargeError extends Error { constructor() { super("Artifact exceeds the maximum allowed size."); } }
 export class ArtifactSecretRejectedError extends Error { constructor() { super("Artifact content was rejected by the secret safety check."); } }
@@ -317,7 +323,7 @@ export class GitHubArtifactRepository implements ArtifactRepository {
       async (file) => {
         if (!file.sha) throw new Error(`${file.path}: GitHub tree entry is missing a blob SHA.`);
         const raw = await this.fetchBlob(file.sha, file.path!, "read");
-        try { return parseArtifactMarkdown(raw, file.path!, classifyArtifactPath(file.path!, this.rootPath)); } catch (error) { if (error instanceof ArtifactMarkdownParseError) throw new ArtifactRepositoryContentError(); throw error; }
+        try { return parseArtifactMarkdown(raw, file.path!, classifyArtifactPath(file.path!, this.rootPath)); } catch (error) { if (error instanceof ArtifactMarkdownParseError) throw new ArtifactRepositoryContentError(error.code); throw error; }
       },
     );
 
@@ -523,7 +529,7 @@ export class GitHubArtifactRepository implements ArtifactRepository {
         const raw = await this.fetchBlob(file.sha, file.path, capability, operation);
         const parse = async () => parseArtifactMarkdown(raw, file.path!, layout);
         return operation ? await operation.run("content_validation", parse) : await parse();
-      } catch (error) { if (error instanceof ArtifactMarkdownParseError) throw new ArtifactRepositoryContentError(); throw error; }
+      } catch (error) { if (error instanceof ArtifactMarkdownParseError) throw new ArtifactRepositoryContentError(error.code); throw error; }
     });
     if (operation) await operation.run("content_validation", async () => validateUniqueArtifactIds(artifacts));
     else validateUniqueArtifactIds(artifacts);

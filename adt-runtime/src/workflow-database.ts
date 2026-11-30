@@ -1,5 +1,6 @@
 import { types, type Pool, type PoolClient, type QueryResultRow } from "pg";
-import { inTransaction } from "./postgres.js";
+import { inTransaction, postgresFailureCause, PostgresOperationError } from "./postgres.js";
+import { classifyTransportException } from "./transport-diagnostics.js";
 
 type StatementResult<T> = { results: T[]; meta: { changes: number } };
 const postgresTypes = {
@@ -31,8 +32,15 @@ class Statement {
   async execute<T>(connection: Pool | PoolClient): Promise<StatementResult<T>> {
     const { text, count } = parameterized(this.sql);
     if (count !== this.values.length) throw new Error("postgres_parameter_count_mismatch");
-    const result = await connection.query<QueryResultRow>({ text, values: this.values, types: postgresTypes });
-    return { results: result.rows as T[], meta: { changes: result.rowCount ?? 0 } };
+    try {
+      const result = await connection.query<QueryResultRow>({ text, values: this.values, types: postgresTypes });
+      return { results: result.rows as T[], meta: { changes: result.rowCount ?? 0 } };
+    } catch (error) {
+      const { reason } = classifyTransportException(error);
+      const transport = reason === "timeout" ? "postgres_timeout" :
+        ["connection_refused", "network_connection_lost", "dns_failure", "tls_failure"].includes(reason) ? "postgres_connection_failed" : undefined;
+      throw new PostgresOperationError(postgresFailureCause(error) ?? transport ?? "postgres_query_failed", error);
+    }
   }
 
   all<T>() {

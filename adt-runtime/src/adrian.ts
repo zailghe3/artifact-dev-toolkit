@@ -1,10 +1,43 @@
+import type { ExecutionFailureCause, ExecutionFailureEvidence } from "./provider-execution.js";
 import {adrian,Mode,gateToolCallIds,shouldHalt,type EventHandler,type InitOptions,type LlmEndData,type ToolCallRecord,type TokenUsage,type WebSocketClient} from "@secureagentics/adrian";
 import type {AgentInputItem,AgentOutputItem,ModelRequest,ModelResponse} from "@openai/agents";
 import type {ModelTurnInstrumentation} from "./model-instrumentation.js";
 import type {SecurityDecision,ToolSecurityContext,ToolSecurityGate} from "./tools.js";
 
-export class AdrianExecutionLeaseUnavailableError extends Error{readonly category="security_unavailable";readonly safeMessage="Security enforcement is temporarily unavailable.";readonly retryable=false;constructor(){super("adrian_execution_lease_unavailable")}}
-export class SecurityDecisionError extends Error{readonly retryable=false;readonly category;readonly safeMessage;constructor(readonly outcome:Exclude<SecurityDecision["outcome"],"allow">){const category=outcome==="deny"?"security_denied":`security_${outcome}`;super(category);this.category=category;this.safeMessage=outcome==="deny"?"The tool call was denied by the security policy.":outcome==="timeout"?"The security decision timed out.":"Security enforcement is unavailable."}}
+const securityCauses:Partial<Record<ExecutionFailureCause,string>>={
+ adrian_lease_contended:"Another protected execution holds the Adrian lease.",
+ adrian_client_missing:"The Adrian enforcement client is unavailable.",
+ adrian_call_identity_missing:"The exact tool call identity is unavailable for the security decision.",
+ adrian_login_unverified:"Adrian did not acknowledge the enforcement session.",
+ adrian_policy_inactive:"Adrian did not report an active policy.",
+ adrian_policy_mode_unsupported:"Adrian did not verify Block policy for the tool call.",
+ adrian_invalid_verdict:"Adrian returned an invalid tool verdict.",
+ adrian_verdict_timeout:"The Adrian decision timed out.",
+ adrian_event_publication_failed:"ADT could not publish an event required for Adrian enforcement.",
+ adrian_policy_denied:"The tool call was denied by the security policy.",
+ adrian_sdk_failed:"Adrian enforcement could not initialize or complete the decision.",
+};
+export class AdrianSecurityUnavailableError extends Error {
+ readonly category="security_unavailable";
+ readonly retryable=false;
+ readonly evidence:ExecutionFailureEvidence;
+ readonly safeMessage:string;
+ constructor(cause:ExecutionFailureCause){super(cause);this.evidence={cause};this.safeMessage=securityCauses[cause]??"Adrian enforcement is unavailable."}
+}
+export class AdrianExecutionLeaseUnavailableError extends AdrianSecurityUnavailableError{
+ constructor(){super("adrian_lease_contended")}
+}
+export class SecurityDecisionError extends Error{
+ readonly retryable=false;
+ readonly category;
+ readonly safeMessage;
+ readonly evidence?:ExecutionFailureEvidence;
+ constructor(readonly outcome:Exclude<SecurityDecision["outcome"],"allow">,cause?:ExecutionFailureCause){
+  const category=outcome==="deny"?"security_denied":outcome==="timeout"?"security_timeout":"security_unavailable";
+  super(category);this.category=category;this.evidence=cause?{cause}:undefined;
+  this.safeMessage=cause&&securityCauses[cause]||"Adrian enforcement is unavailable.";
+ }
+}
 
 let leaseHeld=false;
 export function acquireAdrianExecutionLease(){if(leaseHeld)throw new AdrianExecutionLeaseUnavailableError();leaseHeld=true;let released=false;return()=>{if(!released){released=true;leaseHeld=false}}}
@@ -12,24 +45,30 @@ export async function withAdrianExecutionLease<T>(operation:()=>Promise<T>,shutd
 
 /** Uses only exact-call lower-level verdict evidence. The SDK's fail-open gate is intentionally not consulted. */
 export async function evaluateAdrianToolCall(client:Pick<WebSocketClient,"loginAcked"|"policyActive"|"waitForToolCallVerdict">|null,callId:string|undefined,timeoutMs:number):Promise<SecurityDecision>{
- const started=Date.now();if(!client||!callId||!client.loginAcked()||!client.policyActive())return{outcome:"unavailable",elapsedMs:Date.now()-started};
+ const started=Date.now();
+ const unavailable=(cause:ExecutionFailureCause):SecurityDecision=>({outcome:"unavailable",elapsedMs:Date.now()-started,cause});
+ if(!client)return unavailable("adrian_client_missing");
+ if(!callId)return unavailable("adrian_call_identity_missing");
  let timer:ReturnType<typeof setTimeout>|undefined;
  try{
+  if(!client.loginAcked())return unavailable("adrian_login_unverified");
+  if(!client.policyActive())return unavailable("adrian_policy_inactive");
   const verdict=await Promise.race([client.waitForToolCallVerdict(callId,timeoutMs/1000),new Promise<"timeout">(resolve=>{timer=setTimeout(()=>resolve("timeout"),timeoutMs)})]);
-  const elapsedMs=Date.now()-started;if(verdict==="timeout")return{outcome:"timeout",elapsedMs};
-  if(!verdict||typeof verdict!=="object"||typeof verdict.madCode!=="string"||!verdict.policy||verdict.policy.mode!==Mode.MODE_BLOCK)return{outcome:"unavailable",elapsedMs};
-  return{outcome:shouldHalt(verdict)?"deny":"allow",elapsedMs};
- }catch{return{outcome:"unavailable",elapsedMs:Date.now()-started}}finally{clearTimeout(timer)}
+  const elapsedMs=Date.now()-started;if(verdict==="timeout")return{outcome:"timeout",elapsedMs,cause:"adrian_verdict_timeout"};
+  if(!verdict||typeof verdict!=="object"||typeof verdict.madCode!=="string"||!verdict.policy)return unavailable("adrian_invalid_verdict");
+  if(verdict.policy.mode!==Mode.MODE_BLOCK)return unavailable("adrian_policy_mode_unsupported");
+  return shouldHalt(verdict)?{outcome:"deny",elapsedMs,cause:"adrian_policy_denied"}:{outcome:"allow",elapsedMs};
+ }catch{return unavailable("adrian_sdk_failed")}finally{clearTimeout(timer)}
 }
 
 export class ProductionAdrianSecurityGate implements ToolSecurityGate,ModelTurnInstrumentation{
  private readonly toolRuns=new WeakMap<ToolSecurityContext,string>();
  private terminalFailure:SecurityDecisionError|undefined;
  constructor(private handler:NonNullable<ReturnType<typeof adrian.getHandler>>,private client:WebSocketClient,private timeoutMs:number,private diagnostic?:(decision:SecurityDecision)=>void){}
- async modelTurnStarted({turnId,model,request}:{turnId:string;model:string;request:ModelRequest}){try{await this.handler.handleChatModelStart({name:model},[messages(request)],turnId,undefined,{metadata:{adt_turn_id:turnId}})}catch{throw new AdrianExecutionLeaseUnavailableError()}}
- async modelTurnCompleted({turnId,response}:{turnId:string;model:string;response:ModelResponse}){const data:LlmEndData={output:outputText(response.output),toolCalls:response.output.map(toolCall).filter((call):call is ToolCallRecord=>call!==null),usage:usage(response)};try{await this.handler.handleLLMEnd(data,turnId)}catch{throw new AdrianExecutionLeaseUnavailableError()}}
+ async modelTurnStarted({turnId,model,request}:{turnId:string;model:string;request:ModelRequest}){try{await this.handler.handleChatModelStart({name:model},[messages(request)],turnId,undefined,{metadata:{adt_turn_id:turnId}})}catch{throw new AdrianSecurityUnavailableError("adrian_event_publication_failed")}}
+ async modelTurnCompleted({turnId,response}:{turnId:string;model:string;response:ModelResponse}){const data:LlmEndData={output:outputText(response.output),toolCalls:response.output.map(toolCall).filter((call):call is ToolCallRecord=>call!==null),usage:usage(response)};try{await this.handler.handleLLMEnd(data,turnId)}catch{throw new AdrianSecurityUnavailableError("adrian_event_publication_failed")}}
  async modelTurnFailed({turnId}:{turnId:string;model:string;error:unknown}){await this.handler.handleLLMError(safeError("model"),turnId)}
- async authorize(input:ToolSecurityContext){const runId=`tool:${input.callId??crypto.randomUUID()}`;this.toolRuns.set(input,runId);try{await this.handler.handleToolStart({name:input.name},safeText(input.arguments),runId,undefined,{tool_call_id:input.callId})}catch{this.toolRuns.delete(input);throw new AdrianExecutionLeaseUnavailableError()}const decision=await evaluateAdrianToolCall(this.client,input.callId,this.timeoutMs);this.diagnostic?.(decision);if(decision.outcome!=="allow"){try{await this.handler.handleToolError(safeError("tool"),runId)}catch{}this.toolRuns.delete(input);this.terminalFailure=new SecurityDecisionError(decision.outcome);throw this.terminalFailure}}
+ async authorize(input:ToolSecurityContext){const runId=`tool:${input.callId??crypto.randomUUID()}`;this.toolRuns.set(input,runId);try{await this.handler.handleToolStart({name:input.name},safeText(input.arguments),runId,undefined,{tool_call_id:input.callId})}catch{this.toolRuns.delete(input);throw new AdrianSecurityUnavailableError("adrian_event_publication_failed")}const decision=await evaluateAdrianToolCall(this.client,input.callId,this.timeoutMs);this.diagnostic?.(decision);if(decision.outcome!=="allow"){try{await this.handler.handleToolError(safeError("tool"),runId)}catch{}this.toolRuns.delete(input);this.terminalFailure=new SecurityDecisionError(decision.outcome,decision.cause);throw this.terminalFailure}}
  assertNoFailure(){if(this.terminalFailure)throw this.terminalFailure}
  async completed(input:ToolSecurityContext,result:string){await this.handler.handleToolEnd(safeText(result),this.toolRuns.get(input)??`tool:${input.callId??"uncorrelated"}`);this.toolRuns.delete(input)}
  async failed(input:ToolSecurityContext){await this.handler.handleToolError(safeError("tool"),this.toolRuns.get(input)??`tool:${input.callId??"uncorrelated"}`);this.toolRuns.delete(input)}
@@ -111,10 +150,12 @@ export type {EventHandler};
 /** Rebuilds an invocation-local enforcement context from ADT's durable journal. */
 export async function authorizeJournaledTool(handler:NonNullable<ReturnType<typeof adrian.getHandler>>,client:WebSocketClient,context:{model:string;instructions:string;conversation:import("./agent-contract.js").Conversation;call:import("./agent-contract.js").ToolProposal;id:string},timeoutMs:number){
  const turnId=`adt:${context.id}`;
- if(!client.loginAcked()||!client.policyActive()||client.blockTimeout(timeoutMs/1000)!==timeoutMs/1000)throw new AdrianExecutionLeaseUnavailableError();
+ if(!client.loginAcked())throw new AdrianSecurityUnavailableError("adrian_login_unverified");
+ if(!client.policyActive())throw new AdrianSecurityUnavailableError("adrian_policy_inactive");
+ if(client.blockTimeout(timeoutMs/1000)!==timeoutMs/1000)throw new AdrianSecurityUnavailableError("adrian_policy_mode_unsupported");
  try{
   await handler.handleChatModelStart({name:context.model},[[{role:"system",content:safeText(context.instructions)},...context.conversation.map(turn=>({role:turn.role,content:safeText(turn)}))]],turnId);
   await handler.handleLLMEnd({output:"",toolCalls:[{id:context.call.id,name:context.call.name,args:safeValue(context.call.arguments) as ToolCallRecord["args"]}],usage:{promptTokens:0,completionTokens:0,totalTokens:0}},turnId);
- }catch{throw new AdrianExecutionLeaseUnavailableError()}
+ }catch{throw new AdrianSecurityUnavailableError("adrian_event_publication_failed")}
  const gate=new ProductionAdrianSecurityGate(handler,client,timeoutMs);await gate.authorize({name:context.call.name,arguments:context.call.arguments,callId:context.call.id});return{outcome:"allow" as const};
 }

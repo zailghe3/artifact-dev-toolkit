@@ -122,9 +122,12 @@ test('Workflow API and page loader keep Runtime service failures separate from r
         error.observation.result === reply.result && error.observation.requestId === lastRequest.requestId);
       const response = await workflowRuns(request);
       const body = await response.json();
-      assert.equal(response.status, reply.status === 403 ? 403 : 503);
+      assert.equal(response.status, reply.status === 403 ? 403 : 502);
       assert.equal(body.code, reply.code);
-      assert.doesNotMatch(JSON.stringify(body), /private response content|requestId|workflow-route-test-secret/);
+      assert.equal(body.requestId, lastRequest.requestId);
+      assert.equal(body.diagnostic.stage, reply.stage);
+      assert.equal(body.diagnostic.httpStatus, reply.status);
+      assert.doesNotMatch(JSON.stringify(body), /private response content|workflow-route-test-secret/);
       assert.deepEqual(lastRequest.command, command);
       assert.equal(lastRequest.validSignature, true);
       if (reply.status === 403) await assert.rejects(realWorkflowServices.readWorkflowRunHistory(42, 50), { code: 'permission_denied' });

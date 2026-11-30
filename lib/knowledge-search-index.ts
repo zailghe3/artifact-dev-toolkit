@@ -242,18 +242,22 @@ export class KnowledgeSearchIndex {
     try {
       snapshot = await this.sync();
     } catch {
-      return { ...await this.source.search(query), retrieval: { mode: "lexical", semantic: "index_unavailable" } };
+      return { ...await this.source.search(query), retrieval: { mode: "lexical", semantic: "index_unavailable", reason: "index_refresh_failed" } };
     }
     try {
       const text = query.query?.trim() ?? "";
       const indexed = await this.semantic(snapshot.revision, "status");
       let vector: string | undefined;
+      let reason: string | undefined;
       let mode = indexed.status.semantic;
       if (text && indexed.embedder) {
         try {
+          reason = "query_rejected_by_secret_safety";
           assertNoSecrets(text);
+          reason = "embedding_request_failed";
           const [embedding] = await indexed.embedder.embed([text]);
           vector = JSON.stringify(embedding);
+          reason = undefined;
         } catch {
           mode = "embedding_unavailable";
         }
@@ -261,10 +265,10 @@ export class KnowledgeSearchIndex {
       const ranked = await this.ranked(query, snapshot.revision, snapshot.documents, text, vector,
         vector ? indexed.embedder!.key : undefined);
       return { ...ranked, revision: snapshot.revision, invalidCount: snapshot.invalidCount,
-        retrieval: { mode: vector ? "hybrid" : "lexical", semantic: mode } };
+        retrieval: { mode: vector ? "hybrid" : "lexical", semantic: mode, ...(reason ? { reason } : {}) } };
     } catch {
       return { ...searchKnowledge(snapshot.documents, query), revision: snapshot.revision, invalidCount: snapshot.invalidCount,
-        retrieval: { mode: "lexical", semantic: "index_unavailable" } };
+        retrieval: { mode: "lexical", semantic: "index_unavailable", reason: "index_query_failed" } };
     }
   }
 

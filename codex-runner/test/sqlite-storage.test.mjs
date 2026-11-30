@@ -46,3 +46,17 @@ test("rollback uncertainty permanently poisons executor admission",async()=>{con
 test("partial rollback retains all originals and recovery marker blocks restart",async()=>{const f=await fixture();try{await mkdir(f.value.sqliteHome,{recursive:true});for(const [name,value] of [["one.sqlite","backup-one"],["two.sqlite","backup-two"]])sqlite(join(f.value.sqliteHome,name),`CREATE TABLE value(v); INSERT INTO value VALUES('${value}');`);const creator=new SqliteStorageManager(f.value,"0.159.3"),backup=await creator.createBackup();sqlite(join(f.value.sqliteHome,"one.sqlite"),"UPDATE value SET v='current-one';");sqlite(join(f.value.sqliteHome,"two.sqlite"),"UPDATE value SET v='current-two';");let safetyCopies=0;const operations={copyFile:async(source,target,mode)=>{if(source.includes(".adt-pre-restore-")&&++safetyCopies===2)throw new Error("injected after first");return copyFile(source,target,mode)},rename,rm,writeFile},manager=new SqliteStorageManager(f.value,"0.159.3",operations);await assert.rejects(manager.restore(backup.backupId,{closeAndWait:async()=>{},ready:async()=>false}),/restore_rollback_failed/);const safety=(await readdir(f.value.sqliteHome)).find(name=>name.startsWith(".adt-pre-restore-"));assert.ok(safety);assert.equal(sqlite(join(f.value.sqliteHome,safety,"one.sqlite"),"SELECT v FROM value;"),"current-one");assert.equal(sqlite(join(f.value.sqliteHome,safety,"two.sqlite"),"SELECT v FROM value;"),"current-two");await assert.rejects(new SqliteStorageManager(f.value,"0.159.3").initialize(),/restore_recovery_required/)}finally{await f.cleanup()}});
 
 test("failure while creating pre-restore safety rolls back without deleting unmoved originals",async()=>{const f=await fixture();try{await mkdir(f.value.sqliteHome,{recursive:true});for(const name of ["one.sqlite","two.sqlite"])sqlite(join(f.value.sqliteHome,name),`CREATE TABLE value(v); INSERT INTO value VALUES('current-${name}');`);const creator=new SqliteStorageManager(f.value,"0.159.3"),backup=await creator.createBackup();let safetyMoves=0;const operations={copyFile,rename:async(source,target)=>{if(target.includes(".adt-pre-restore-")&&++safetyMoves===2)throw new Error("injected safety move");return rename(source,target)},rm,writeFile},manager=new SqliteStorageManager(f.value,"0.159.3",operations);await assert.rejects(manager.restore(backup.backupId,{closeAndWait:async()=>{},ready:async()=>true}),/restore_failed_rolled_back/);for(const name of ["one.sqlite","two.sqlite"])assert.equal(sqlite(join(f.value.sqliteHome,name),"SELECT v FROM value;"),`current-${name}`);assert.equal((await readdir(f.value.sqliteHome)).some(name=>name.startsWith(".adt-pre-restore-")),false)}finally{await f.cleanup()}});
+
+test("backup status distinguishes empty inventory from an unavailable directory", async () => {
+  const f = await fixture();
+  try {
+    const storage = new SqliteStorageManager(f.value);
+    assert.equal((await storage.status()).retainedBackupCount, 0);
+    await rm(f.value.sqliteBackupRoot, { recursive: true, force: true });
+    await writeFile(f.value.sqliteBackupRoot, "synthetic-private-backup-file");
+    await assert.rejects(storage.status(), error => error.code === "backup_inventory_unavailable" &&
+      !JSON.stringify(error).includes("synthetic-private-backup-file"));
+  } finally {
+    await rm(f.root, { recursive: true, force: true });
+  }
+});

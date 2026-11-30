@@ -1,4 +1,4 @@
-import { withGitHubDeadline, GitHubRequestTimeoutError } from "./github-request.ts";
+import { withGitHubDeadline, GitHubHttpError, GitHubRequestTimeoutError } from "./github-request.ts";
 const githubApiBaseUrl = "https://api.github.com";
 import { AuthenticationConfigurationError } from "./auth-configuration.ts";
 
@@ -95,7 +95,7 @@ export function githubHeaders(token?: string) {
 export async function githubJson<T>(fetchImpl: typeof fetch, url: string, init: RequestInit = {}) {
   return withGitHubDeadline(async signal => {
     const response = await fetchImpl(url, { ...init, redirect: "manual", signal });
-    if (!response.ok) { void response.body?.cancel().catch(() => undefined); throw Object.assign(new Error(`GitHub request failed with ${response.status}`), { status: response.status }); }
+    if (!response.ok) { void response.body?.cancel().catch(() => undefined); throw new GitHubHttpError(response.status); }
     return response.json() as Promise<T>;
   }, undefined, init.signal ?? undefined);
 }

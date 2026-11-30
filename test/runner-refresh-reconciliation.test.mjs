@@ -268,7 +268,7 @@ test('failed mutations remain uncertain through failed rechecks and optional con
   await click(runnerSection(tree), 'Query operational details');
   expectControls(tree, true, false);
   has(runnerSection(tree), 'Runner operational readinessReady');
-  has(runnerSection(tree), 'Optional Runner workspace details are unavailable.');
+  has(runnerSection(tree), 'ADT returned an unreadable error response (HTTP 503).');
   assert.equal(calls.filter(call => call.method === 'POST').length, 1);
 });
 

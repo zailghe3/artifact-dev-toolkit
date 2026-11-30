@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
-import { Pool, type PoolClient, type PoolConfig } from "pg";
+import { DatabaseError, Pool, type PoolClient, type PoolConfig } from "pg";
 import { loadRuntimeRootKey, RuntimeKeyError } from "./runtime-key.js";
 
 const SCHEMA = "adt_runtime";
@@ -11,6 +11,28 @@ export class RuntimeDatabaseError extends Error {
   constructor(readonly code: "postgres_unavailable" | "postgres_migrations_invalid" | "postgres_installation_invalid") {
     super(code);
   }
+}
+
+export type PostgresFailureCause = "postgres_connection_failed" | "postgres_permission_denied" |
+  "postgres_query_failed" | "postgres_transaction_failed" | "postgres_timeout";
+
+// The scheduler application and HTTP server load PostgreSQL code in different bundles.
+const operationFailure = Symbol.for("adt.postgres-operation-failure");
+export class PostgresOperationError extends Error {
+  readonly [operationFailure] = true;
+  constructor(readonly code: PostgresFailureCause, cause: unknown) { super(code, { cause }); }
+}
+
+export function postgresFailureCause(error: unknown): PostgresFailureCause | undefined {
+  if (error instanceof Error && operationFailure in error && error[operationFailure] === true) {
+    return (error as PostgresOperationError).code;
+  }
+  if (!(error instanceof DatabaseError)) return;
+  if (error.code?.startsWith("08") || ["57P01", "57P02", "57P03", "53300"].includes(error.code ?? "")) return "postgres_connection_failed";
+  if (error.code === "42501") return "postgres_permission_denied";
+  if (error.code === "57014") return "postgres_timeout";
+  if (error.code?.startsWith("40")) return "postgres_transaction_failed";
+  return "postgres_query_failed";
 }
 
 export function runtimePostgresPool(config: PoolConfig) {
@@ -41,11 +63,16 @@ async function readMigrations(directory: URL) {
 }
 
 export async function inTransaction<T>(pool: Pool, execute: (client: PoolClient) => Promise<T>) {
-  const client = await pool.connect();
+  let client: PoolClient;
+  try { client = await pool.connect(); }
+  catch (error) { throw new PostgresOperationError("postgres_connection_failed", error); }
   let discard = false;
+  let transactionCommand = true;
   try {
     await client.query("BEGIN");
+    transactionCommand = false;
     const result = await execute(client);
+    transactionCommand = true;
     await client.query("COMMIT");
     return result;
   } catch (error) {
@@ -54,6 +81,7 @@ export async function inTransaction<T>(pool: Pool, execute: (client: PoolClient)
     } catch {
       discard = true;
     }
+    if (transactionCommand) throw new PostgresOperationError(postgresFailureCause(error) ?? "postgres_transaction_failed", error);
     throw error;
   } finally {
     client.release(discard);

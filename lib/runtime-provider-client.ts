@@ -1,5 +1,5 @@
 import type { ProviderManagementRequest, ProviderReadiness, RuntimeControlCommand } from "../adt-runtime/src/runtime-control-contract.ts";
-import { providerConnectionSnapshotSchema } from "../adt-runtime/src/runtime-control-contract.ts";
+import { providerConnectionSnapshotSchema, providerReadinessSchema } from "../adt-runtime/src/runtime-control-contract.ts";
 import { RemoteRuntimeFailure } from "./adt-runtime-client.ts";
 import { providerConnectionDescriptor } from "./git-workflow-provider-connection-store.ts";
 import { OpenAIModelError } from "./openai-models.ts";
@@ -20,8 +20,8 @@ export function runtimeProviderClient(repositoryId: number, send: ProviderComman
     if (result.openAI) throw new OpenAIModelError(result.openAI.code, result.openAI.httpStatus);
     if (result.runtime) {
       const failure = result.runtime;
-      throw new RemoteRuntimeFailure(failure.category, "Runtime model commissioning failed.", undefined, failure.runtimeCode,
-        undefined, failure.runtimeRevision, failure.securityDiagnostic, failure.runtimeReleaseRevision);
+      throw new RemoteRuntimeFailure(failure.category, "Runtime model commissioning failed.", failure.transportDiagnostics, failure.runtimeCode,
+        undefined, failure.runtimeRevision, failure.securityDiagnostic, failure.runtimeReleaseRevision, failure.executionEvidence);
     }
     throw new Error("runtime_unavailable");
   }
@@ -54,8 +54,13 @@ export function runtimeProviderConnectionStore(
     const result: ConnectionDescriptor[] = [];
     for (let start = 0; start < connections.length; start += 25) {
       const batch = connections.slice(start, start + 25);
-      const statuses = await client.describe(batch).catch(() => batch.map(() => ({ enabled: false, configured: false })));
-      result.push(...batch.map((connection, index) => ({ ...connection, ...statuses[index] })));
+      const statuses = await client.describe(batch).catch(() => undefined);
+      const checked = statuses === undefined ? undefined : providerReadinessSchema.array().length(batch.length).safeParse(statuses).data;
+      const unavailable: ProviderReadiness = { enabled: false, configured: undefined,
+        readinessCause: statuses === undefined ? "runtime_unavailable" : "response_invalid" };
+      result.push(...batch.map((connection, index) => ({
+        ...connection, ...(checked?.[index] ?? unavailable),
+      })));
     }
     return result;
   }

@@ -177,6 +177,9 @@
 - Workflow/run state is visible to authorised users without exposing credentials or unrestricted private execution content.
 - Failures preserve bounded safe categories and correlation evidence sufficient to distinguish relevant application, Runtime, provider, tool, and Runner boundaries.
 - Safe diagnostics never make raw external payloads, prompts, credentials, private paths, or arbitrary exception text authoritative application data.
+- Workflow scheduler diagnostics can retain the initial and latest known causes across recovery attempts.
+- Operational Runner diagnostics distinguish an execution result from the persistence of that result.
+- Failed provider verification leaves credential configuration unverified when the saved state cannot be established.
 - Provider-side failure is not presented as application authorisation failure when the distinction is known.
 - Runtime storage/readiness, provider readiness, tool readiness, Security Profile readiness, and Runner readiness remain independently observable where useful.
 - Sensitive native ADT observability reads require an explicit grant and exact-call human approval.

@@ -1,8 +1,9 @@
+import type { ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
 import type {McpAdmissionAuthority} from "./mcp-policy-authority.ts";
 import {hasToolRole} from "./agent-tool-roles.ts";
 import {AgentOperationFailure,RemoteRuntimeFailure} from "./adt-runtime-client.ts";
 import type {FailureCategory} from "./workflow-adapter.ts";
-import {parseJournaledAgentFailure,type AgentOperationDiagnostics} from "./workflow-agent-diagnostics.ts";
+import {parseJournaledAgentFailure,type AgentFailureCause,type AgentOperationDiagnostics} from "./workflow-agent-diagnostics.ts";
 import {AgentJournal,agentDigest,type ToolInvocation} from "./agent-journal.ts";
 import {approvalPolicySchema,blockToolsSchema,conversationSchema,evaluateToolPolicy,isAgentToolAllowed,modelProgressResultSchema,narrowLimits,validateToolArguments,type ApprovalPolicy,type Conversation,type ModelProgress,type ToolProposal} from "../adt-runtime/src/agent-contract.ts";
 import type {AgentDefinitionV1} from "./workflow-definitions.ts";
@@ -16,9 +17,9 @@ export async function progressDurableAgent(input:AgentExecutionDependencies):Pro
  let c=await journal.get(id);
  if(!c){if(!input.initialize)throw Error("historical_agent_requires_cutover");c=await journal.create({id,runId:input.runId,generation:input.generation,nodeId:input.nodeId,activationId:input.activationId,iteration:input.iteration,attempt:input.attempt,provider:input.provider,model:input.model,input:input.input,toolResultBytes:limits.toolResultBytes})}
  const conversation=()=>conversationSchema.parse(JSON.parse(c!.conversation_json));
- const fail=async(reason:string,category:FailureCategory="provider_rejected",diagnostics?:AgentOperationDiagnostics):Promise<AgentProgressOutcome>=>{
-  if(!await journal.transition(c!,c!.state,"failed",undefined,{category,safeMessage:reason,diagnostics}))return{state:"pending"};
-  await journal.event(id,"failure",undefined,{reason});return{state:"failed",safeMessage:reason,category};
+ const fail=async(reason:string,category:FailureCategory="provider_rejected",diagnostics?:AgentOperationDiagnostics,cause?:AgentFailureCause,execution?:ExecutionFailureEvidence):Promise<AgentProgressOutcome>=>{
+  if(!await journal.transition(c!,c!.state,"failed",undefined,{category,safeMessage:reason,diagnostics,cause,execution}))return{state:"pending"};
+  await journal.event(id,"failure",undefined,{reason,category,cause,execution});return{state:"failed",safeMessage:reason,category};
  };
  const pending=(waiting=false):AgentProgressOutcome=>({state:"pending",waiting});
  if(c.state==="failed"){
@@ -34,16 +35,35 @@ export async function progressDurableAgent(input:AgentExecutionDependencies):Pro
   if(c.active_ms>=limits.activeMs)return fail("The Agent active execution budget was reached.");
   if(c.model_turns>=limits.modelTurns)return fail("The Agent model turn budget was reached.");
   if(!await journal.claimModel(c,limits.modelTurns,limits.activeMs))return pending();c=(await journal.get(id))!;
+  let response: unknown;
   try{
-   const result=modelProgressResultSchema.parse(await input.progress({version:1,provider:input.provider,model:input.model,instructions:input.agent.masterPrompt,conversation:conversation(),turn:c.model_turns,tools:tools.map(tool=>({name:tool.alias,description:tool.description,schema:tool.schema})),options:{...providerOptions(input.agent.adapterOptions),maxOutputTokens:Math.min(providerOptions(input.agent.adapterOptions).maxOutputTokens??4096,limits.totalTokens-c.tokens_used)},timeoutMs:Math.max(1000,Math.min(input.timeoutMs,limits.activeMs-c.active_ms)),configuration:input.configuration,...(input.presentation?{presentation:{continuationId:c.id,revision:c.revision}}:{})}));
-   const priorIds=new Set(conversation().flatMap(turn=>turn.role==="assistant"?turn.calls.map(call=>call.id):[]));if(result.calls.some(call=>priorIds.has(call.id)))throw Error("provider_call_identity_reused");
-   const calls=result.calls.map(proposal=>{const tool=tools.find(tool=>tool.alias===proposal.name);if(!tool)throw Error("The model proposed an ungranted tool.");validateToolArguments(tool.schema,proposal.arguments);return{proposal,key:tool.key,frozen:tool.frozen,target:tool.target}});
-   if(!await journal.persistResponse(c,result.text,calls,limits.toolProposals,(result.usage?.inputTokens??0)+(result.usage?.outputTokens??0),result.usage!==undefined))return pending();await journal.event(id,"model_response_persisted",undefined,{turn:c.model_turns,calls:calls.length});return pending();
+   response=await input.progress({version:1,provider:input.provider,model:input.model,instructions:input.agent.masterPrompt,conversation:conversation(),turn:c.model_turns,tools:tools.map(tool=>({name:tool.alias,description:tool.description,schema:tool.schema})),options:{...providerOptions(input.agent.adapterOptions),maxOutputTokens:Math.min(providerOptions(input.agent.adapterOptions).maxOutputTokens??4096,limits.totalTokens-c.tokens_used)},timeoutMs:Math.max(1000,Math.min(input.timeoutMs,limits.activeMs-c.active_ms)),configuration:input.configuration,...(input.presentation?{presentation:{continuationId:c.id,revision:c.revision}}:{})});
   }catch(error){
-   if(error instanceof AgentOperationFailure)return fail(error.safeMessage,error.category,error.diagnostics);
+   if(error instanceof AgentOperationFailure)return fail(error.safeMessage,error.category,error.diagnostics,undefined,error.executionEvidence);
+   if(error instanceof RemoteRuntimeFailure)return fail(error.safeMessage,error.category,undefined,undefined,error.executionEvidence);
    const ambiguous=!!error&&typeof error==="object"&&(("ambiguous" in error&&error.ambiguous===true)||("category" in error&&error.category==="provider_start_ambiguous"));
-   return fail(error instanceof RemoteRuntimeFailure?error.safeMessage:"The model request failed or returned an invalid proposal. No automatic replay was made.",ambiguous?"provider_start_ambiguous":"provider_rejected");
+   return fail("ADT could not establish the model request result. The request was not repeated.",ambiguous?"provider_start_ambiguous":"internal_error",undefined,"model_failure_unknown");
   }
+  const parsed=modelProgressResultSchema.safeParse(response);
+  if(!parsed.success)return fail("The model returned a response in an unexpected format.","malformed_response",undefined,"provider_response_invalid");
+  const result=parsed.data;
+  const priorIds=new Set(conversation().flatMap(turn=>turn.role==="assistant"?turn.calls.map(call=>call.id):[]));
+  if(result.calls.some(call=>priorIds.has(call.id)))return fail("The model reused a previous tool call identity.","malformed_response",undefined,"provider_call_identity_reused");
+  const calls=[];
+  for(const proposal of result.calls){
+   const tool=tools.find(tool=>tool.alias===proposal.name);
+   if(!tool)return fail("The model proposed a tool outside this Agent’s grants.","permission_denied",undefined,"tool_proposal_unauthorized");
+   try{validateToolArguments(tool.schema,proposal.arguments)}catch{
+    return fail("The model proposed invalid arguments for a granted tool.","configuration_invalid",undefined,"tool_proposal_arguments_invalid");
+   }
+   calls.push({proposal,key:tool.key,frozen:tool.frozen,target:tool.target});
+  }
+  try{
+   if(!await journal.persistResponse(c,result.text,calls,limits.toolProposals,(result.usage?.inputTokens??0)+(result.usage?.outputTokens??0),result.usage!==undefined))return pending();
+  }catch{
+   return fail("ADT could not persist the model response. The model request was not repeated.","internal_error",undefined,"model_result_persistence_failed");
+  }
+  await journal.event(id,"model_response_persisted",undefined,{turn:c.model_turns,calls:calls.length});return pending();
  }
  const calls=await journal.calls(id);let call=calls.find(call=>!["completed","denied"].includes(call.state));
  if(!call){const history=conversation(),last=history.at(-1);if(last?.role!=="assistant"||!last.calls.length)throw Error("agent_continuation_invalid");const current=calls.filter(item=>item.turn===c!.model_turns);if(current.some(item=>item.result_json===null))return fail("A completed tool result is unavailable; the Agent did not continue.");const turns=current.map(item=>({role:"tool" as const,callId:item.provider_call_id,name:item.alias,text:item.result_json!,...(item.state==="denied"?{denied:true}:{})}));if(await journal.transition(c,c.state,"ready",[...history,...turns]))await journal.event(id,"resume");return pending()}
@@ -95,7 +115,9 @@ export async function progressDurableAgent(input:AgentExecutionDependencies):Pro
   const approvalDeadline=approval?Math.min(approval.expires_at,approval.created_at+Math.min(...policies.map(policy=>policy.expirySeconds))*1000):undefined;
   const admissionId=await journal.admit(c,call,limits.toolExecutions,approvalDeadline,input.admissionAuthority?.(tool));if(!admissionId)return pending();await journal.event(id,"execution_admitted",call.id,{admissionId});call=(await journal.call(call.id))!;if(call.state!=="admitted"||call.admission_id!==admissionId)return pending();
   let externalReturned=false;
-  try{const result=await input.execute(tool,call,admissionId);externalReturned=true;await journal.finish(call,admissionId,{ok:true,result})}
+  try{const result=await input.execute(tool,call,admissionId);externalReturned=true;
+   const reportedFailure=!!result&&typeof result==="object"&&"isError" in result&&result.isError===true;
+   await journal.finish(call,admissionId,reportedFailure?{ok:false,code:"tool_reported_failure"}:{ok:true,result})}
   catch(error){
    const ambiguous=externalReturned||!!error&&typeof error==="object"&&"ambiguous" in error&&error.ambiguous===true;
    if(ambiguous){
@@ -103,7 +125,11 @@ export async function progressDurableAgent(input:AgentExecutionDependencies):Pro
     await journal.markUnknown(call,externalReturned?"result_persistence":"transport_or_remote_uncertainty",false,evidence);
     return pending((await journal.call(call.id))?.state==="unknown");
    }
-   await journal.finish(call,admissionId,{ok:false,code:"tool_execution_failed"});
+   const category=error instanceof RemoteRuntimeFailure?error.category:undefined;
+   const codes:Partial<Record<FailureCategory,string>>={authentication_failed:"tool_authentication_failed",permission_denied:"tool_permission_denied",
+    configuration_invalid:"tool_arguments_or_configuration_invalid",rate_limited:"tool_rate_limited",provider_timeout:"tool_timeout",
+    connection_unavailable:"tool_unavailable",malformed_response:"tool_response_invalid",output_too_large:"tool_result_too_large"};
+   await journal.finish(call,admissionId,{ok:false,code:category?codes[category]??"tool_execution_failed":"tool_execution_failed"});
    if(error instanceof AgentOperationFailure)await journal.event(id,"runtime_operation_failed",call.id,error.diagnostics);
   }
 
@@ -111,7 +137,7 @@ export async function progressDurableAgent(input:AgentExecutionDependencies):Pro
  }catch(error){
   if(error instanceof AgentOperationFailure)await journal.event(id,"runtime_operation_failed",call.id,error.diagnostics);
   const category=error&&typeof error==="object"&&"category" in error?String(error.category):"";
-  if(["security_denied","security_timeout","security_unavailable"].includes(category)){const evidence={provider:"adrian",outcome:category.slice(9)};await journal.event(id,"security_decision",call.id,evidence);return deny(category,evidence)}
+  if(["security_denied","security_timeout","security_unavailable"].includes(category)){const evidence={provider:"adrian",outcome:category.slice(9),...(error instanceof RemoteRuntimeFailure&&error.executionEvidence?{cause:error.executionEvidence.cause}:{})};await journal.event(id,"security_decision",call.id,evidence);return deny(category,evidence)}
   return deny("mandatory_security_or_authority_unavailable")
  }finally{await journal.db.prepare("UPDATE agent_continuations SET active_ms=active_ms+? WHERE id=?").bind(Math.max(0,Math.min(journal.now(),call.execution_deadline_at??Infinity)-decisionStarted),id).run()}
 }

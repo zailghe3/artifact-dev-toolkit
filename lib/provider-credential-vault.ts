@@ -108,7 +108,7 @@ export class D1ProviderCredentialVault {
       await this.db.prepare(sql)
         .bind(secretId, encrypted.ciphertext, encrypted.iv, encrypted.encryptionVersion, encrypted.masterKeyVersion, now, now, ...this.repositoryParameters()).run();
     } catch {
-      if (await this.row(secretId)) throw new ProviderCredentialVaultServiceError("vault_secret_exists");
+      if (await this.row(secretId).catch(() => undefined)) throw new ProviderCredentialVaultServiceError("vault_secret_exists");
       throw new ProviderCredentialVaultServiceError("vault_persistence_failed");
     }
   }

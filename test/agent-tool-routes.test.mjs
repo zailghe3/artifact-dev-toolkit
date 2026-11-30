@@ -51,7 +51,11 @@ test('a GitHub definition outage keeps an MCP approval pending and returns a saf
  context.repository=new GitHubToolDefinitionRepository(async()=>new Response('private upstream details',{status:503}));
  const response=await route.POST(request({action:'approval',approvalId:approval.id,decisionId:crypto.randomUUID(),decision:'approved'}),params);
  assert.equal(response.status,503);
- assert.deepEqual(await response.json(),{code:'definition_repository_unavailable',error:'The definition repository is temporarily unavailable.'});
+ const failure=await response.json();
+ assert.equal(failure.code,'definition_repository_unavailable');
+ assert.equal(failure.error,'The definition repository is temporarily unavailable.');
+ assert.equal(failure.requestId,failure.diagnostic.requestId);
+ assert.doesNotMatch(JSON.stringify(failure),/private upstream details/);
  assert.equal((await f.approval()).approval.status,'pending');
  assert.equal(context.wakes,0);
  assert.equal(f.executions,0);

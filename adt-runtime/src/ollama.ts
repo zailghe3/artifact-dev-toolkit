@@ -3,9 +3,11 @@ import {Agent,fetch as nodeFetch} from "undici";
 import type {OllamaExecutionRequest} from "./protocol.js";
 import {assertOllamaEndpoint,type OllamaConfiguration} from "./ollama-configuration.js";
 import {boundedProviderOutput,RuntimeFailure} from "./provider-execution.js";
-import {providerPost,record,type ProviderHttpDependencies} from "./provider-http.js";
+import {providerHttpFailure,providerPost,providerTransportFailure,readProviderJson,record,type ProviderHttpDependencies} from "./provider-http.js";
 
-const fail=(category:string)=>new RuntimeFailure(category,"Ollama request failed safely.");
+const fail=(category:string)=>category==="malformed_response"
+ ?new RuntimeFailure(category,"Ollama returned a response in an unexpected format.",{cause:"response_schema_invalid"})
+ :new RuntimeFailure(category,"Ollama rejected the connection configuration.");
 export function approvedOllamaConfiguration(configuration:OllamaConfiguration,allowed:ReadonlySet<string>){try{return assertOllamaEndpoint(configuration,allowed)}catch{throw fail("configuration_invalid")}}
 function auth(configuration:OllamaConfiguration,credential:string):Record<string,string>{
  if(configuration.authMode==="none"){if(credential)throw fail("configuration_invalid");return{}}
@@ -29,14 +31,17 @@ export async function discoverOllamaModels(configuration:OllamaConfiguration,cre
  const dispatcher=dependencies.fetcher?undefined:new Agent({headersTimeout:timeoutMs,bodyTimeout:timeoutMs});let timer:ReturnType<typeof setTimeout>|undefined;
  try{return await Promise.race([(async()=>{
   let response:Response|Awaited<ReturnType<typeof nodeFetch>>;
-  try{const init={method:"GET",headers,redirect:"error" as const,signal:controller.signal};response=dependencies.fetcher?await dependencies.fetcher(safe.baseUrl+"/api/tags",init):await nodeFetch(safe.baseUrl+"/api/tags",{...init,dispatcher})}catch{throw fail(controller.signal.aborted?"provider_timeout":"provider_unavailable")}
-  if(!response.ok){await response.body?.cancel();throw fail(response.status===401?"authentication_failed":response.status===403?"permission_denied":response.status===429?"rate_limited":response.status>=500?"provider_unavailable":"provider_rejected")}
-  if(Number(response.headers.get("content-length"))>1_100_000){await response.body?.cancel();throw fail("output_too_large")}
-  const reader=response.body?.getReader();if(!reader)throw fail("malformed_response");const chunks:Uint8Array[]=[];let bytes=0;
-  try{for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>1_100_000){await reader.cancel();throw fail("output_too_large")}chunks.push(value)}}catch(error){if(error instanceof RuntimeFailure)throw error;throw fail(controller.signal.aborted?"provider_timeout":"provider_unavailable")}
-  let value:unknown;try{value=JSON.parse(Buffer.concat(chunks).toString("utf8"))}catch{throw fail("malformed_response")}
-  return parseOllamaModels(value);
- })(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(fail("provider_timeout"))},timeoutMs)})])}finally{clearTimeout(timer);await dispatcher?.destroy().catch(()=>undefined)}
+  try{const init={method:"GET",headers,redirect:"error" as const,signal:controller.signal};response=dependencies.fetcher?await dependencies.fetcher(safe.baseUrl+"/api/tags",init):await nodeFetch(safe.baseUrl+"/api/tags",{...init,dispatcher})}
+  catch(error){throw providerTransportFailure(error,controller.signal,true)}
+  if(!response.ok){
+   void response.body?.cancel().catch(()=>undefined);
+   const rejected=providerHttpFailure(response.status);
+   if(response.status>=500)throw new RuntimeFailure("provider_unavailable","Ollama returned a server error.",rejected.evidence);
+   if(rejected.category==="provider_start_ambiguous")throw new RuntimeFailure("provider_rejected","Ollama rejected model discovery.",rejected.evidence);
+   throw rejected;
+  }
+  return parseOllamaModels(await readProviderJson(response,1_100_000,false,"provider_unavailable"));
+ })(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(providerTransportFailure(undefined,controller.signal,true))},timeoutMs)})])}finally{clearTimeout(timer);await dispatcher?.destroy().catch(()=>undefined)}
 }
 
 export function ollamaChatRejection(status:number,body:unknown){

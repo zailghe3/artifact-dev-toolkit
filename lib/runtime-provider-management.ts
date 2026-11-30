@@ -15,15 +15,16 @@ type ManagedVault = Pick<D1ProviderCredentialVault, "resolve" | "resolveWithRevi
 type ModelService = Pick<ProviderModelService, "listForPolicy" | "validateForPolicy">;
 export type ProviderDiagnosticFailure = {
   category: FailureCategory; runtimeCode?: string; runtimeRevision?: string; runtimeReleaseRevision?: number;
-  securityDiagnostic?: AdrianTestDiagnostic;
+  securityDiagnostic?: AdrianTestDiagnostic; transportDiagnostics?: RemoteRuntimeFailure["transportDiagnostics"];
+  executionEvidence?: RemoteRuntimeFailure["executionEvidence"];
 };
 export type ProviderModelResult = { ok: true; models?: string[] } | {
   ok: false; openAI?: { code: OpenAIModelFailure; httpStatus?: number }; runtime?: ProviderDiagnosticFailure;
 };
 
 export function providerDiagnosticFailure(error: RemoteRuntimeFailure): ProviderDiagnosticFailure {
-  const { category, runtimeCode, runtimeRevision, runtimeReleaseRevision, securityDiagnostic } = error;
-  return { category, runtimeCode, runtimeRevision, runtimeReleaseRevision, securityDiagnostic };
+  const { category, runtimeCode, runtimeRevision, runtimeReleaseRevision, securityDiagnostic, transportDiagnostics, executionEvidence } = error;
+  return { category, runtimeCode, runtimeRevision, runtimeReleaseRevision, securityDiagnostic, transportDiagnostics, executionEvidence };
 }
 
 export async function manageProviderConnection(
@@ -34,14 +35,15 @@ export async function manageProviderConnection(
     connection.adapter === "work-iq-rest" ? resolveWorkIqSnapshotAuthorization(connection.key, connection, vault)
       : resolveApiKeySnapshotCredential(connection.key, connection, vault);
   async function readiness(connection: ConnectionDescriptor): Promise<ProviderReadiness> {
-    let configured = false;
+    let configured: boolean | undefined;
     try {
       const type = requireProviderConnectionType(connection.adapter);
       if (type.authentication === "delegated-oauth") {
-        if (!connection.credentialSecretRef || connection.credentialSource !== "adt-vault") return { configured, enabled: false };
+        if (!connection.credentialSecretRef || connection.credentialSource !== "adt-vault") return { configured: false, enabled: false, readinessCause: "credential_missing" };
         const { value } = await vault.resolveWithRevision(connection.credentialSecretRef);
         const bundle = parseWorkIqPrivateBundle(value);
-        return { configured: true, enabled: Boolean(bundle.refreshToken && bundle.authorizationContextId),
+        const enabled = Boolean(bundle.refreshToken && bundle.authorizationContextId);
+        return { configured: true, enabled, ...(!enabled ? { readinessCause: "account_disconnected" as const } : {}),
           ...(bundle.authorizationContextId ? { authorizationContextId: bundle.authorizationContextId } : {}) };
       }
       const resolved = await resolveApiKeySnapshotCredential(connection.key, connection, vault);
@@ -51,7 +53,18 @@ export async function manageProviderConnection(
         await models.validateForPolicy(type, resolved.credential, resolved.defaultModel, resolved.providerConfiguration);
       }
       return { configured, enabled: true };
-    } catch { return { configured, enabled: false }; }
+    } catch (error) {
+      const code = error instanceof OpenAIModelError ? error.code : error instanceof RemoteRuntimeFailure ? error.category :
+        error instanceof Error ? error.message : undefined;
+      const readinessCause = code === "authentication_failed" || code === "permission_denied" ? "provider_rejected" :
+        code === "model_unavailable" ? "provider_model_unavailable" :
+        code === "connection_unavailable" || code === "vault_secret_unavailable" || code === "vault_persistence_failed" ? "credential_unavailable" :
+        code === "configuration_invalid" ? "configuration_invalid" :
+        code === "malformed_response" ? "response_invalid" :
+        code === "provider_timeout" || code === "provider_unavailable" || code === "rate_limited" ? "provider_unavailable" :
+        "verification_failed";
+      return { configured, enabled: false, readinessCause };
+    }
   }
 
   switch (request.action) {

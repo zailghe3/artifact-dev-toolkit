@@ -153,6 +153,7 @@ test('Runtime management preserves known operation codes and keeps internal fail
     [publish, 'repository_publish_result_unknown', 503],
     [tools, 'permission_denied', 403],
     [tools, 'run_not_found', 404],
+    [publish, 'vault_decryption_failed', 503],
   ];
   let failure;
   const logs = [];
@@ -181,7 +182,7 @@ test('Runtime management preserves known operation codes and keeps internal fail
     failure = code;
     await check(command, code, status, 'operation_rejected');
   }
-  for (failure of ['internal_provider_marker', 'SELECT private data with credential', 'vault_decryption_failed',
+  for (failure of ['internal_provider_marker', 'SELECT private data with credential',
     'conversation_source_conflict', 'provider_task_conflict', 'diagnostic_mutation_conflict', 'agent_activation_conflict', 'agent_tool_budget_exceeded']) {
     await check(publish, 'runtime_unavailable', 503, 'management_unavailable');
   }

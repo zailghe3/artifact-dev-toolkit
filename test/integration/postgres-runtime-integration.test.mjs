@@ -199,7 +199,7 @@ async function verifyProductionStartup(t, keyPath, pool) {
       await pool.query('UPDATE provider_credential_vault SET encrypted_credential=$1 WHERE secret_id=$2',
         ['private-corrupt-ciphertext', secret]);
       await assert.rejects(vault('hasCredential', secret), error =>
-        error.code === 'runtime_unavailable' && error.observation.httpStatus === 503);
+        error.code === 'vault_decryption_failed' && error.observation.httpStatus === 503);
     } finally {
       await vault('delete', secret);
     }
@@ -258,7 +258,7 @@ async function verifyProductionStartup(t, keyPath, pool) {
     assert.equal(runnerCaps.result.codexAvailable, false);
     assert.equal(runnerAuth.result.connected, true);
     for (const [status, body, headers, code, managementStatus] of [
-      [401, {}, {}, 'runner_unauthorized', 502],
+      [401, { error: 'unauthorized' }, {}, 'runner_unauthorized', 502],
       [403, {}, { 'cf-ray': 'fixture' }, 'access_denied', 502],
       [503, {}, {}, 'runner_unavailable', 503],
       [200, {}, {}, 'invalid_response', 502],
@@ -348,6 +348,7 @@ async function verifyProductionStartup(t, keyPath, pool) {
       assert.equal(storage.dependencies.workflow.status, 'unavailable');
       assert.equal(storage.dependencies.workflow.result, 'storage_query_unavailable');
       assert.equal(storage.workflowHistory.httpStatus, 503);
+      assert.equal(storage.workflowHistory.cause, "postgres_permission_denied");
       await assert.rejects(runtimeControl(config, list), error =>
         error.code === 'storage_query_unavailable' && error.observation.result === 'storage_query_unavailable');
       assert.doesNotMatch(JSON.stringify(storage), /SELECT|permission denied for table|fixture-runner-secret|private upstream prompt/);
@@ -379,7 +380,7 @@ async function verifyProductionStartup(t, keyPath, pool) {
     assert.match(diagnostic, new RegExp(`"requestId":"${good.management.requestId}"`));
     assert.match(diagnostic, new RegExp(`"requestId":"${good.workflowHistory.requestId}"`));
     assert.doesNotMatch(diagnostic, /SELECT|permission denied for table|fixture-runner-secret|fixture-client-secret|fixture-github-token|private upstream prompt|private malformed snapshot|SENSITIVE_INPUT/);
-    assert.doesNotMatch(diagnostic, /private-invalid-vault-id|private-vault-value|private-corrupt-ciphertext|private-invalid-endpoint|vault_decryption_failed/);
+    assert.doesNotMatch(diagnostic, /private-invalid-vault-id|private-vault-value|private-corrupt-ciphertext|private-invalid-endpoint/);
     for (const log of [settingsLog().join('\n'), JSON.stringify(workerEvents)]) {
       assert.doesNotMatch(log, /private malformed settings value|private upstream prompt|permission denied for table|repositoryId|x-adt-(nonce|signature)/);
       assert.ok(!log.includes(authSecret));
@@ -727,7 +728,9 @@ test('signed launches run inside PostgreSQL-backed Runtime and approvals survive
   assert.equal((await resolveWorkflowRunConnectionSnapshot(workIq, store)).authorizationContextId, workIq.authorizationContextId);
   const foreign = await runtimeControl(config, { operation: 'provider', repositoryId: context.repositoryId + 1,
     request: { action: 'describe', connections: [openai] } });
-  assert.deepEqual(foreign, [{ enabled: false, configured: false }]);
+  assert.equal(foreign[0].enabled, false);
+  assert.equal(foreign[0].configured, undefined);
+  assert.equal(foreign[0].readinessCause, 'credential_unavailable');
   for (const method of ['resolve', 'resolveWithRevision', 'resolveMcpServerCredential', 'resolveSecurityProfileCredential']) {
     await assert.rejects(runtimeControl(config, { operation: 'vault', repositoryId: context.repositoryId,
       method, arguments: [secret] }), /invalid_request/);
@@ -750,7 +753,17 @@ test('signed launches run inside PostgreSQL-backed Runtime and approvals survive
   await assert.rejects(stale.prepare("UPDATE workflow_runs SET status='failed' WHERE id=?").bind(value.id).run(), WorkflowLeaseLost);
   await leases.release(interrupted, 0);
   assert.equal(await leases.claim(), undefined);
-  await leases.release(recovery, 0);
+  const failure = { version: 1, stage: 'runtime_scheduler', category: 'internal_error', orchestrationCode: 'execution_failed',
+    schedulerCause: 'postgres_query_failed', originalSchedulerCause: 'checkpoint_failure', consecutiveFailures: 2,
+    recoveryRetriesAllowed: 6, observedAt: new Date().toISOString() };
+  await leases.release(recovery, 0, 2, JSON.stringify(failure));
+  const duringRecovery = await runtimeControl(config, { operation: 'runs.detail', repositoryId: context.repositoryId, runId: value.id });
+  assert.deepEqual(duringRecovery.run.orchestrationDiagnostics, failure);
+  const retried = await leases.claim();
+  assert.equal(retried.failures, 2);
+  await leases.release(retried, 0);
+  const afterRecovery = await runtimeControl(config, { operation: 'runs.detail', repositoryId: context.repositoryId, runId: value.id });
+  assert.equal(afterRecovery.run.orchestrationDiagnostics, undefined);
   application.start();
 
   async function waitFor(id, statuses) {

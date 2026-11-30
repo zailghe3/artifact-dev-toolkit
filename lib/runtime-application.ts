@@ -64,7 +64,7 @@ export type RuntimeApplicationOptions = {
   rootKey: RuntimeRootKey;
   activeKeyVersion: number;
   env: Record<string, string | undefined>;
-  onError?(stage: string): void;
+  onError?(stage: string, evidence?: {runId?:string;cause?:string}): void;
   providerFetcher?: typeof fetch;
 };
 

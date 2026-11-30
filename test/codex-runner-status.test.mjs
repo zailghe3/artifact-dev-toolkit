@@ -21,7 +21,7 @@ async function probe(fetcher){
  return{status,log:JSON.parse(serialized)};
 }
 
-test("logs a safe capabilities-stage category for Cloudflare Access rejection",async()=>{
+test("logs a safe category for an access rejection of unverified origin",async()=>{
  const {status,log}=await probe(async()=>new Response("response-body-sentinel",{status:403,headers:{"cf-ray":"ray-id"}}));
  assert.deepEqual(log,{event:"codex_runner_status_failed",stage:"capabilities",category:"access_denied"});
  assert.deepEqual(status,{state:"unavailable",label:"Runner unavailable"});
@@ -29,7 +29,7 @@ test("logs a safe capabilities-stage category for Cloudflare Access rejection",a
 
 test("logs a safe auth-stage category for Runner shared-secret rejection",async()=>{
  let call=0;
- const {status,log}=await probe(async()=>++call===1?Response.json(capabilities):new Response("response-body-sentinel",{status:401}));
+ const {status,log}=await probe(async()=>++call===1?Response.json(capabilities):Response.json({error:"unauthorized",private:"response-body-sentinel"},{status:401}));
  assert.deepEqual(log,{event:"codex_runner_status_failed",stage:"auth_status",category:"runner_unauthorized"});
  assert.equal(status.state,"unavailable");
  assert.equal(status.label,"Runner authentication status unavailable");
@@ -66,16 +66,16 @@ for(const statusCode of [301,302,303,307,308])test(`does not follow or expose a 
  const {status,log}=await probe(async(_url,options)=>{
   calls++;
   assert.equal(options.redirect,"manual");
-  return new Response("response-body-sentinel",{status:statusCode,headers:{"cf-ray":"ray-id",location:"https://redirect-location-sentinel.example.test"}});
+  return new Response("response-body-sentinel",{status:statusCode,headers:{"cf-ray":"ray-id",location:"https://access.cloudflareaccess.com/cdn-cgi/access/login?marker=redirect-location-sentinel"}});
  });
  assert.equal(calls,1);
  assert.deepEqual(log,{event:"codex_runner_status_failed",stage:"capabilities",category:"access_denied"});
  assert.deepEqual(status,{state:"unavailable",label:"Runner unavailable"});
 });
 
-test("classifies cf-access-domain redirect metadata as Access denial",async()=>{
+test("generic edge metadata alone leaves the redirect unverified",async()=>{
  const {log}=await probe(async()=>new Response(null,{status:302,headers:{"cf-access-domain":"access.example.test"}}));
- assert.equal(log.category,"access_denied");
+ assert.equal(log.category,"invalid_response");
 });
 
 test("rejects an unexpected redirect as an invalid response",async()=>{
@@ -190,7 +190,7 @@ test("capabilities accepts a caller deadline without changing its normal timeout
  const client=new CodexRunnerClient(configuration,async(_url,options)=>{requestSignal=options.signal;return new Promise((_resolve,reject)=>options.signal.addEventListener("abort",()=>reject(new Error("aborted")),{once:true}))});
  const result=client.capabilities(caller.signal);await Promise.resolve();
  assert.equal(requestSignal.aborted,false);caller.abort();assert.equal(requestSignal.aborted,true);
- await assert.rejects(result,error=>error.category==="runner_unavailable"&&error.transport==="fetch_error");
+ await assert.rejects(result,error=>error.category==="runner_unavailable"&&error.transport==="aborted");
 });
 
 test("capabilities caller deadline remains active while the response body is pending",async()=>{
@@ -198,7 +198,7 @@ test("capabilities caller deadline remains active while the response body is pen
  const client=new CodexRunnerClient(configuration,async(_url,options)=>new Response(new ReadableStream({start(stream){options.signal.addEventListener("abort",()=>{bodyAborted=true;stream.error(new Error("aborted"))},{once:true})}}),{status:200,headers:{"content-type":"application/json"}}));
  const result=client.capabilities(caller.signal);await Promise.resolve();
  caller.abort();
- await assert.rejects(result,error=>error.category==="runner_unavailable"&&error.transport==="fetch_error");
+ await assert.rejects(result,error=>error.category==="runner_unavailable"&&error.transport==="aborted");
  assert.equal(bodyAborted,true);
 });
 

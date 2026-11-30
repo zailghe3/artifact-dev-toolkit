@@ -1,3 +1,4 @@
+import { executionFailureEvidenceSchema } from "./provider-execution.ts";
 import { implementationRequestSchema, proposalOperationSchema, verificationAdmissionSchema } from "./advisor-proposal-contract.ts";
 import { z } from "zod";
 import { knowledgeQuerySchema } from "./knowledge-search-contract.ts";
@@ -21,6 +22,42 @@ export const managementStageSchema = z.enum(["configuration", "transport", "resp
 export const managementResultSchema = z.enum(["ok", "not_configured", "unreachable", "malformed_response",
   "authentication_failed", "protocol_incompatible", "request_rejected", "management_unavailable",
   "nonce_persistence_unavailable", "storage_query_unavailable", "storage_data_invalid", "operation_rejected"]);
+export const repositoryBrokerCauseSchema = z.enum([
+  "broker_authentication_rejected", "broker_authority_denied", "broker_request_invalid", "broker_replay_rejected",
+  "broker_replay_storage_unavailable", "broker_claim_unverified", "broker_dispatch_failed", "github_app_configuration_invalid",
+  "github_installation_missing", "github_credential_rejected", "github_authentication_rejected",
+  "github_rate_limited", "github_timeout", "github_unavailable", "github_response_invalid",
+]);
+export const managementFailureCauseSchema = z.enum([
+  "runtime_url_missing", "runtime_authentication_missing", "runtime_url_invalid", "runtime_authentication_invalid",
+  "request_signing_failed", "request_timeout", "request_aborted", "dns_failure", "connection_refused", "tls_failure",
+  "network_connection_lost", "cross_request_io", "invalid_request_context", "platform_subrequest_limit", "transport_unknown",
+  "unexpected_redirect", "unexpected_html", "response_too_large", "response_body_unreadable", "response_json_invalid",
+  "response_schema_invalid", "response_correlation_mismatch", "response_fields_inconsistent", "response_evidence_invalid",
+  "workflow_history_invalid", "request_invalid", "request_json_invalid", "request_schema_invalid", "replay_rejected",
+  "postgres_connection_failed", "postgres_permission_denied", "postgres_query_failed", "postgres_transaction_failed", "postgres_timeout",
+  "unexpected_dispatch_failure", "protocol_incompatible", ...repositoryBrokerCauseSchema.options,
+]);
+export type ManagementFailureCause = z.infer<typeof managementFailureCauseSchema>;
+const repositoryBrokerFailure = Symbol.for("adt.repository-broker-failure");
+export class RepositoryBrokerError extends Error {
+  readonly [repositoryBrokerFailure] = true;
+  readonly code: "permission_denied" | "github_broker_unavailable" | "runtime_not_configured" | "protocol_incompatible";
+  readonly causeCode: ManagementFailureCause;
+  readonly requestId: string;
+  readonly httpStatus?: number;
+
+  constructor(code: RepositoryBrokerError["code"], causeCode: ManagementFailureCause, requestId: string, httpStatus?: number) {
+    super(code);
+    this.code = code;
+    this.causeCode = causeCode;
+    this.requestId = requestId;
+    this.httpStatus = httpStatus;
+  }
+}
+export function isRepositoryBrokerError(error: unknown): error is RepositoryBrokerError {
+  return error instanceof Error && repositoryBrokerFailure in error && error[repositoryBrokerFailure] === true;
+}
 export const managementEvidenceSchema = z.object({
   requestId: z.string().regex(/^[A-Za-z0-9_-]{32}$/),
   stage: managementStageSchema,
@@ -34,6 +71,8 @@ export const managementEvidenceSchema = z.object({
 export const managementObservationSchema = managementEvidenceSchema.extend({
   httpStatus: z.number().int().min(100).max(599).optional(),
   elapsedMs: z.number().int().nonnegative(),
+  cause: managementFailureCauseSchema.optional(),
+  execution: executionFailureEvidenceSchema.optional(),
 }).strict();
 export const dependencyObservationSchema = z.object({
   status: z.enum(["available", "unavailable", "not_verified"]),
@@ -91,6 +130,9 @@ const runtimeControlOperationErrors = {
   interaction_response_conflict: { status: 409, error: "A response has already been accepted for this request." },
   interaction_output_too_large: { status: 422, error: "The combined response and reviewed text are too long. Shorten your response or feedback." },
   workflow_display_not_found: { status: 404, error: "This displayed output is unavailable for this Run." },
+  vault_decryption_failed: { status: 503, error: "The credential could not be decrypted. Verify Runtime key material or recover the credential." },
+  vault_master_key_unavailable: { status: 503, error: "The Runtime credential encryption key is unavailable." },
+  vault_master_key_invalid: { status: 503, error: "The Runtime credential encryption key is invalid." },
   vault_secret_id_invalid: { status: 400, error: "The credential reference is invalid." },
   provider_configuration_invalid: { status: 422, error: "The provider configuration is invalid." },
   ollama_configuration_invalid: { status: 422, error: "Ollama base URL or authentication mode is invalid." },
@@ -259,7 +301,15 @@ export const providerManagementSchema = z.discriminatedUnion("action", [
 ]);
 
 export type ProviderManagementRequest = z.infer<typeof providerManagementSchema>;
-export type ProviderReadiness = { enabled: boolean; configured: boolean; authorizationContextId?: string };
+export const providerReadinessSchema = z.object({
+  enabled: z.boolean(), configured: z.boolean().optional(),
+  authorizationContextId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
+  readinessCause: z.enum(["credential_missing", "credential_unavailable", "account_disconnected", "provider_rejected",
+    "provider_unavailable", "provider_model_unavailable", "configuration_invalid", "runtime_unavailable", "response_invalid",
+    "verification_failed"]).optional(),
+});
+export type ProviderReadiness = z.infer<typeof providerReadinessSchema>;
+export type ProviderReadinessCause = NonNullable<ProviderReadiness["readinessCause"]>;
 
 export const runtimeControlSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("runs.health"), repositoryId, scope: repositoryContextSchema }).strict(),

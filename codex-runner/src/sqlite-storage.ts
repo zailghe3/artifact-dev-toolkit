@@ -6,7 +6,7 @@ import {
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { RunnerConfiguration } from "./configuration.js";
-import { SafeError } from "./errors.js";
+import { filesystemFailure, SafeError } from "./errors.js";
 
 export const BACKUP_ID = /^b-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$/;
 export const DATABASE_FILENAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(?:sqlite|db)$/i;
@@ -204,8 +204,13 @@ export class SqliteStorageManager {
   stopScheduler() { if (this.timer) clearInterval(this.timer); }
 
   async list(): Promise<BackupMetadata[]> {
-    await mkdir(this.config.sqliteBackupRoot, { recursive: true, mode: 0o700 });
-    const entries = await readdir(this.config.sqliteBackupRoot, { withFileTypes: true });
+    let entries;
+    try {
+      await mkdir(this.config.sqliteBackupRoot, { recursive: true, mode: 0o700 });
+      entries = await readdir(this.config.sqliteBackupRoot, { withFileTypes: true });
+    } catch (error) {
+      throw new SafeError("backup_inventory_unavailable", 503, { failureCause: filesystemFailure(error) ?? "backup_inventory_unavailable" });
+    }
     const result: BackupMetadata[] = [];
     for (const entry of entries.slice(0, 1_000)) {
       if (!entry.isDirectory() || !BACKUP_ID.test(entry.name)) continue;
@@ -218,11 +223,11 @@ export class SqliteStorageManager {
     }
     return result.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 365);
   }
-  async status(): Promise<SqliteStorageStatus> {
+  async status(backups?: BackupMetadata[]): Promise<SqliteStorageStatus> {
     const mounts = parseMountInfo(await readFile("/proc/self/mountinfo", "utf8").catch(() => ""));
     const sqlitePath = this.config.sqliteHome ?? this.config.codexHome;
     const sqliteFilesystemClass = classifyFilesystem(sqlitePath, mounts);
-    const backups = await this.list().catch(() => []);
+    backups ??= await this.list();
     return {
       separateSqliteHomeConfigured: Boolean(this.config.sqliteHome), sqliteFilesystemClass,
       sqliteHomeReadable: await usable(sqlitePath, constants.R_OK), sqliteHomeWritable: await usable(sqlitePath, constants.W_OK),
