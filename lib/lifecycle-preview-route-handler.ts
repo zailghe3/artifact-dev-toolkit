@@ -3,6 +3,7 @@ import { artifactFrontMatterSchema } from "./artifact-contract.ts";
 import { noStoreHeaders, type SessionRecord } from "./auth-core.ts";
 import { ArtifactSecretRejectedError, ArtifactWriteTooLargeError, ArtifactWriteValidationError, prepareArtifactWrite, validateImmutableArtifactMetadata, type ArtifactWithRevision } from "./artifact-repository.ts";
 import { markdownToHtml } from "./markdown.ts";
+import { artifactPreviewFailure } from "./operational-errors.ts";
 import type { RepositoryAccessContext } from "./repository-authorization.ts";
 
 const schema = z.object({ metadata: artifactFrontMatterSchema, body: z.string().min(1), currentFileSha: z.string().min(1).optional() });
@@ -30,6 +31,6 @@ export async function handleLifecyclePreview(request: Request, id: string | unde
     if (error instanceof ArtifactWriteTooLargeError) return json({ error: "Artifact exceeds the maximum allowed size", code: "artifact_too_large" }, 413);
     if (error instanceof ArtifactSecretRejectedError) return json({ error: "Artifact content failed the secret safety check", code: "secret_rejected" }, 400);
     if (error instanceof ArtifactWriteValidationError || error instanceof z.ZodError) return json({ error: "Artifact input is invalid", code: "validation_failed" }, 400);
-    return json({ error: "Preview could not be generated", code: "internal_error" }, 500);
+    return artifactPreviewFailure(error);
   }
 }

@@ -19,6 +19,7 @@ export const runnerFailureCauses = [
  "environment_configuration_unreadable", "environment_configuration_json_invalid", "environment_configuration_schema_invalid", "workspace_validation_failed",
  "control_state_read_failed", "control_state_invalid", "control_state_write_failed", "control_restart_pending",
  "executor_status_unavailable", "executor_generation_unchanged", "executor_not_idle", "sqlite_restore_cleanup_failed",
+ "sqlite_bootstrap_failed", "sqlite_bootstrap_marker_invalid", "sqlite_bootstrap_cleanup_failed",
  "sqlite_backup_source_empty", "sqlite_backup_failed", "sqlite_backup_process_failed", "sqlite_backup_executable_missing", "sqlite_backup_verification_failed",
  "sqlite_backup_insufficient_space", "sqlite_backup_cleanup_failed", "sqlite_backup_retention_failed",
 ] as const;

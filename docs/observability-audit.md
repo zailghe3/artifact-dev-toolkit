@@ -3,80 +3,96 @@
 The baseline is main at 1f563acf492066e85cd09812ad47a5205a9cde73. The search covered 524 first-party application, Runtime, Runner, script and workflow files. It found 5,317 candidates in 2,581 original file, function and operation groups.
 
 - The findings report tracks 33 original defects. Each original finding has a recorded correction at its named boundary. The dispositions identify intentional generic outcomes and any remaining caller review. [Findings inventory](observability-audit.csv)
-- The candidate report classifies 4,196 sites by the behavior at the candidate boundary. Of these, 1,196 are associated with corrected information-loss paths grouped by shared boundary. The remaining 1,121 candidates still need source and caller review. That count includes possible additional defects and expected control flow. [Candidate inventory](observability-sites.csv)
+- The candidate report classifies 4,900 sites by the behavior at the candidate boundary. Of these, 1,361 are associated with corrected information-loss paths grouped by shared boundary. The remaining 417 candidates still need source and caller review. That count includes possible additional defects and expected control flow. [Candidate inventory](observability-sites.csv)
 
 ## Disposition groups
 
 | Group | Sites | Behavior at the boundary |
 | --- | ---: | --- |
-| E1 | 73 | The original exception reaches the enclosing caller by identity. A caller that remaps it has its own audit site. |
-| E2 | 70 | Schema evaluation produces validation evidence. Sites that consume that evidence are tracked separately. |
+| E1 | 61 | The original exception reaches the enclosing caller by identity. A caller that remaps it has its own audit site. |
+| E2 | 68 | Schema evaluation produces validation evidence. Sites that consume that evidence are tracked separately. |
 | E3 | 5 | The literal records normal lifecycle progression or successful completion. |
-| E4 | 24 | The primary response or outcome is already established when body or transport resource cleanup begins. |
+| E4 | 30 | The primary response or outcome is already established when body or transport resource cleanup begins. |
 | E5 | 5 | Unverified authentication and authority checks return a common denial to protect resource existence, replay state, and credentials. |
-| E6 | 80 | A named Workflow state or authority precondition blocks the operation. Retry decisions continue to use durable state. |
-| E7 | 135 | The original exception reaches the shared HTTP mapper. The mapper owns the safe response projection. |
-| E8 | 187 | A predicate reads a specific parser, HTTP, or typed error result. The response and fallback branches are separate candidates. |
-| E9 | 45 | Definition repositories carry typed conflict and missing-record evidence into the route mapper. |
+| E6 | 67 | A named Workflow state or authority precondition blocks the operation. Retry decisions continue to use durable state. |
+| E7 | 138 | The original exception reaches the shared HTTP mapper. The mapper owns the safe response projection. |
+| E8 | 186 | A predicate reads a specific parser, HTTP, or typed error result. The response and fallback branches are separate candidates. |
+| E9 | 43 | Definition repositories carry typed conflict and missing-record evidence into the route mapper. |
 | E10 | 6 | Delivery expressions select the exact revision, concurrency settings, or validation steps. |
-| E11 | 12 | A literal records replay policy. The accompanying cause is established at the error construction or response site. |
-| E12 | 54 | Deadlines, cancellation signals, and serial transitions govern execution. Their callers report the outcome. |
-| E13 | 26 | Runner routes reject malformed inputs before admitting work. Credential and configuration input values remain private. |
-| E14 | 50 | Runner client parsers give the owning service a bounded schema failure. Untrusted field values remain private. |
-| E15 | 34 | Proposal revisions, state, and execution evidence must agree before a mutation is admitted. |
+| E11 | 6 | A literal records replay policy. The accompanying cause is established at the error construction or response site. |
+| E12 | 53 | Deadlines, cancellation signals, and serial transitions govern execution. Their callers report the outcome. |
+| E13 | 17 | Runner routes reject malformed inputs before admitting work. Credential and configuration input values remain private. |
+| E14 | 40 | Runner client parsers give the owning service a bounded schema failure. Untrusted field values remain private. |
+| E15 | 17 | Proposal revisions, state, and execution evidence must agree before a mutation is admitted. |
 | E16 | 122 | Verification and smoke scripts report their observed execution and cleanup through CI. |
 | E17 | 31 | Workflow storage rejects invalid historical state and the management boundary reports a distinct storage-data failure. |
 | E18 | 6 | Environment configuration is optional and absent configuration yields an empty catalogue. |
-| E19 | 23 | The caller’s scoped authority proof or applicable attestation does not match. The response withholds protected record identities. |
-| E20 | 15 | Release manifest readers reject invalid metadata before presenting it as an installed or expected release. |
-| E21 | 24 | An unavailable scoped reference does not reveal content or existence in another repository. |
+| E19 | 18 | The caller’s scoped authority proof or applicable attestation does not match. The response withholds protected record identities. |
+| E20 | 17 | Release manifest readers reject invalid metadata before presenting it as an installed or expected release. |
+| E21 | 22 | An unavailable scoped reference does not reveal content or existence in another repository. |
 | E22 | 16 | The strict Runner state reader rejects malformed job or latch records and withholds their contents. |
 | E23 | 4 | The request’s identity or route disagrees with its scoped operation before admission. |
 | E24 | 20 | The Artifact operation rejects invalid input, conflicting identities, or protected data before dispatch. |
 | E25 | 74 | The shared HTTP mapper projects an already selected code or validated diagnostic without raw error data. |
-| E27 | 230 | The original syntax contains comparisons and reads of status or validation values. The enclosing response, fallback, or recovery is tracked separately. |
+| E27 | 215 | The original syntax contains comparisons and reads of status or validation values. The enclosing response, fallback, or recovery is tracked separately. |
 | E28 | 32 | Session, identity, redirect, or request-origin checks preserve generic denials at unverified boundaries. |
 | E29 | 41 | Protected OAuth logging retains the phase or configuration code. Redirects contain fixed outcome codes. |
 | E30 | 63 | Build and smoke-tool failures are reported through the corresponding check. |
 | E31 | 74 | Delivery branches report the selected revision or condition through the Actions step and job state. |
-| E32 | 87 | Request and receipt readers reject invalid data without reflecting raw input. |
-| E33 | 28 | Workflow composition and authoring preconditions prevent invalid definitions from admission. |
-| E34 | 52 | Signed authentication and credential-envelope checks use fixed pre-admission rejection codes. |
-| E35 | 70 | Runner capacity, scope, workspace, and revision checks report their local admission decision. |
+| E32 | 83 | Request and receipt readers reject invalid data without reflecting raw input. |
+| E33 | 16 | Workflow composition and authoring preconditions prevent invalid definitions from admission. |
+| E34 | 19 | Signed authentication and credential-envelope checks use fixed pre-admission rejection codes. |
+| E35 | 49 | Runner capacity, scope, workspace, and revision checks report their local admission decision. |
 | E36 | 63 | Parsers and storage operations report their validated schema or revision conflict. |
-| E37 | 98 | Service result projections carry the finite code, status, and associated evidence. |
-| E38 | 7 | The conditional reads validated state. Its effect branches have their own dispositions. |
-| E39 | 4 | The pure decision or graph traversal returns a documented absence. |
-| E40 | 2 | The response field carries a previously selected safe cause or status. |
-| E41 | 105 | Scoped operations enforce the applicable version, identity, or state precondition. |
+| E37 | 78 | Service result projections carry the finite code, status, and associated evidence. |
+| E38 | 5 | The conditional reads validated state. Its effect branches have their own dispositions. |
+| E39 | 6 | The pure decision or graph traversal returns a documented absence. |
+| E40 | 0 | The response field carries a previously selected safe cause or status. |
+| E41 | 95 | Scoped operations enforce the applicable version, identity, or state precondition. |
 | E42 | 70 | Build policy, release validation, and smoke probes report the failed assertion or observed state through CI. |
 | E43 | 6 | A best-effort callback or presentation occurs after the security decision and its cause are established. |
 | E44 | 33 | Conversation scope, active head, capacity and idempotency fences report the local rejection with protected references withheld. |
 | E45 | 13 | Codex admission, terminal states and scoped job lookups retain the applicable local decision. |
 | E46 | 24 | Exact Agent admission checks enforce the frozen plan, current grant and dispatch deadline. |
-| E47 | 31 | The signed Runtime gate rejects invalid envelopes before execution. Anonymous liveness intentionally withholds dependency details. |
+| E47 | 2 | The signed Runtime gate rejects invalid envelopes before execution. Anonymous liveness intentionally withholds dependency details. |
 | E48 | 32 | Startup rejects invalid or inaccessible configuration and records the bounded bootstrap stage. |
 | E49 | 28 | A diagnostic label projects an already determined observation or the lack of a verified result. |
 | E50 | 43 | App Server request and lifecycle fields retain bounded protocol failures or describe a documented execution state. |
 | E51 | 9 | Isolated diagnostic interruption and temporary-file cleanup use their reserved budget after the primary result. |
 | E52 | 11 | Compatibility and scoped probes keep their established boolean or empty result. Other authenticated diagnostics expose the relevant dependency. |
 | E53 | 32 | The local utility checks supported options or emits a deterministic fixture result. |
-| E54 | 36 | An optional UI element or local draft has no receipt or action to render. Browser storage and clipboard failures remain local. |
+| E54 | 37 | An optional UI element or local draft has no receipt or action to render. Browser storage and clipboard failures remain local. |
 | E55 | 6 | A malformed optional historical diagnostic is withheld. Required snapshots have a separate storage-data error. |
-| E56 | 18 | Advisor authorizes disclosure of safe classifications. Restricted content and request references stay outside the model result. |
+| E56 | 31 | Advisor authorizes disclosure of safe classifications. Restricted content and request references stay outside the model result. |
 | E57 | 41 | The local scope, deadline or retry rule supplies a bounded decision. The primary execution failure remains in the operation record. |
 | E58 | 120 | A local validator or delivery command reports its selected action, refusal, or verified absence. |
 | E59 | 91 | Artifact parsers and response mappers preserve the applicable validation or observed operation result. |
-| E60 | 59 | Graph transitions and scoped callbacks keep the admitted attempt, and route validation rejects invalid requests before dispatch. |
-| E61 | 60 | Runner responses project signed operation, readiness and lifecycle evidence through the finite protocol. |
+| E60 | 66 | Graph transitions and scoped callbacks keep the admitted attempt, and route validation rejects invalid requests before dispatch. |
+| E61 | 33 | Runner responses project signed operation, readiness and lifecycle evidence through the finite protocol. |
 | E62 | 40 | Durable state records the observed Runner control outcome under the existing admission and storage rules. |
 | E63 | 47 | Frozen credential references, provider configuration and scope are checked before provider entry. |
 | E64 | 19 | Checkpoint operations validate scoped authority and distinguish missing or malformed state from unavailable storage. |
 | E65 | 22 | Workflow definition operations report typed authoring and dependency conflicts before committing changes. |
 | E66 | 8 | Adrian lifecycle observations disclose filtered data while exact-call enforcement retains the specific verdict or failure. |
 | E67 | 4 | Confirmed credential replacement or revocation already removed the previous binding before ciphertext retirement. |
-| F1–F47 | 1,196 | The corrected information-loss paths share the boundaries described below. |
-| U1 | 1,121 | Source and caller review is pending. |
+| E68 | 24 | Knowledge guards report a verified namespace, document, scan or revision limit. |
+| E69 | 20 | Operational readiness projections retain the specific prerequisite or observation. |
+| E70 | 7 | Settled dependency reads retain the outcome of each slot for its own caller. |
+| E71 | 47 | Artifact input and revisions are validated before admitting a different operation. |
+| E72 | 49 | Provider selection, configuration and capability guards run before dispatch. |
+| E73 | 73 | Exact attempt, approval, interaction and revision checks govern resumed work. |
+| E74 | 33 | Frozen Workflow, tool and repository inputs determine pre-admission eligibility. |
+| E75 | 31 | The Runtime coordinator owns live Workflow creation. The legacy tool gateway is excluded by Runtime admission. |
+| E76 | 13 | Startup validates the database, service configuration and initialization requirements. |
+| E77 | 7 | A lease fence, invalid statement or missing row has a known local result. A discarded connection preserves the transaction exception. |
+| E78 | 81 | Authenticated actions report their scoped local input and authority checks. |
+| E79 | 33 | Contract parsers and projections withhold invalid stored values and output. |
+| E80 | 75 | Repository and credential operations verify the scope and observed revision. |
+| E81 | 129 | Runner status output preserves the validated prerequisite, compatibility or lifecycle state. |
+| E82 | 117 | Signed service handlers validate admission or project a bounded operation observation. |
+| E83 | 21 | Local validation or an optional view result preserves the relevant boundary and caller. |
+| F1–F58 | 1,361 | The corrected information-loss paths share the boundaries described below. |
+| U1 | 417 | Source and caller review is pending. |
 
 ## Reviewed information-loss paths
 
@@ -111,9 +127,16 @@ The baseline is main at 1f563acf492066e85cd09812ad47a5205a9cde73. The search cov
 | Work IQ token exchange | The token deadline covers the response body. A reported HTTP rejection retains its status and a distinct decoding or timeout cause. Redirects are withheld and do not lead to another credential request. | [Work IQ authentication tests](../test/work-iq-auth.test.mjs) |
 | Credential write and Agent preparation | Credential and binding writes preserve the reason an unconfirmed database verification could not establish the result. An unusable frozen Agent credential records its specific vault cause on the attempt before model entry. The MCP policy check preserves a failed PostgreSQL read before a mutation. | [Vault tests](../test/provider-credential-vault.test.mjs) · [MCP policy tests](../test/mcp-policy-security.test.mjs) · [PostgreSQL integration](../test/integration/postgres-runtime-integration.test.mjs) |
 | Notifications and authenticated evidence reads | The shared response reader checks notification bodies and page contracts. The client retains bounded causes and references in notifications, proposal evidence, Workflow responses and Conversation settings. | [Browser regression](../test/error-propagation.test.mjs) |
+| Knowledge and Advisor publication | Repository reads retain GitHub transport, HTTP and decoding causes. Failed publication and unconfirmed persistence retain their distinct causes. Assistant-generated verification reports retain invalid JSON, invalid schema and unverified evidence outcomes. A Runtime that rejects the new proposal field before dispatch receives the legacy bookkeeping request. | [Knowledge regression](../test/advisor-knowledge.test.mjs) · [Advisor PostgreSQL integration](../test/integration/advisor-lifecycle-postgres.test.mjs) |
+| Operational and Artifact preview reads | The diagnostic page preserves a separate safe cause for Runner authentication, control, workspace and job observations. Artifact previews preserve repository causes alongside an incident reference for unknown failures. | [Runner diagnostics](../test/operational-diagnostics.test.mjs) · [Preview route](../test/artifact-preview-route.test.mjs) |
+| Provider polling and cancellation | OpenAI Responses keeps the existing task identity and bounded HTTP or response-read cause. The deadline includes body consumption. Runtime provider operations retain specialized provider rejection, bounded decoding and Work IQ stages. | [OpenAI Responses](../test/openai-responses-adapter.test.mjs) · [Runtime provider verification](../adt-runtime/test/provider-failure-evidence.test.mjs) |
+| SQLite bootstrap | Promotion and rollback failures are separate observations. A partial copy keeps a pending marker that prevents the next Runner process from opening that state. | [SQLite tests](../codex-runner/test/sqlite-storage.test.mjs) |
+| Runtime dependency diagnosis | The signed probe carries the PostgreSQL or broker cause to the authorized diagnostics panel. The Worker supports the historical read request when the optional cause field is rejected. | [Management diagnostics tests](../test/runtime-management-diagnostics.test.mjs) |
 
 A truly unknown service exception retains a bounded generic incident reference. Anonymous denials remain generic. Those cases can be classified when the available evidence and calling boundary are established. The pending inventory is larger than that set.
 
 ## Rollout
 
 Use the normal release procedure after review. Runtime release 29 applies migration 0020 before the updated Worker consumes persisted operation evidence. Runner release 23 reads historical job records and writes bounded version 2 diagnostics in the existing state directory. Keep a copy of the Runner state volume if an older build may need to read it after rollback. The volume also contains the emergency latch and its latest restart observation. Existing service clients can continue using the old response shape. [Runtime PostgreSQL operations](runtime-postgresql.md) · [Runner compatibility](../codex-runner/README.md)
+
+An interrupted legacy SQLite copy can leave `.adt-bootstrap-pending` in the SQLite home. The Runner reports the startup cause and requires operator verification of the copied files and their rollback state before reuse. [Runner SQLite bootstrap](../codex-runner/src/sqlite-storage.ts)

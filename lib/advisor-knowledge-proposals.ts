@@ -1,5 +1,8 @@
 import {randomBytes} from "node:crypto";
+import {z} from "zod";
 import {agentDigest} from "./agent-journal.ts";
+import {executionFailureCauseSchema,executionFailureEvidenceSchema,recordedPostgresFailureCause,type ExecutionFailureEvidence} from "../adt-runtime/src/provider-execution.ts";
+import {managementObservationSchema} from "../adt-runtime/src/runtime-control-contract.ts";
 import {knowledgeDocumentSchema,serializeKnowledge,type KnowledgeDocument} from "./advisor-knowledge.ts";
 import type {RunRepositoryContext} from "./workflow-storage.ts";
 import type {WorkflowD1Database} from "./workflow-d1-storage.ts";
@@ -7,7 +10,17 @@ import type {WorkflowD1Database} from "./workflow-d1-storage.ts";
 type ProposalRow={id:string;document_json:string;expected_sha:string|null;revision:number;state:"draft"|"reviewed"|"publishing"|"published"|"conflict"|"uncertain"|"discarded";review_digest:string|null;review_session:string|null;review_expires_at:number|null;publication_json:string|null;created_at:number;updated_at:number};
 export type KnowledgeProposal={id:string;document:KnowledgeDocument;expectedSha:string|null;revision:number;state:ProposalRow["state"];publication:unknown;createdAt:number;updatedAt:number};
 export type KnowledgeActor={githubId:number;login:string;sessionId:string};
-const view=(row:ProposalRow):KnowledgeProposal=>({id:row.id,document:knowledgeDocumentSchema.parse(JSON.parse(row.document_json)),expectedSha:row.expected_sha,revision:row.revision,state:row.state,publication:row.publication_json?JSON.parse(row.publication_json):null,createdAt:row.created_at,updatedAt:row.updated_at});
+const failedPublication=z.strictObject({failure:executionFailureEvidenceSchema});
+function persistenceCause(error:unknown){
+ const observed=error instanceof Error&&"observation" in error?managementObservationSchema.safeParse(error.observation).data:undefined;
+ return recordedPostgresFailureCause(error)??executionFailureCauseSchema.safeParse(observed?.cause).data;
+}
+const storedPublication=(row:ProposalRow)=>{
+ if(!row.publication_json)return null;
+ const parsed=JSON.parse(row.publication_json);
+ return row.state==="published"?parsed:failedPublication.safeParse(parsed).data??null;
+};
+const view=(row:ProposalRow):KnowledgeProposal=>({id:row.id,document:knowledgeDocumentSchema.parse(JSON.parse(row.document_json)),expectedSha:row.expected_sha,revision:row.revision,state:row.state,publication:storedPublication(row),createdAt:row.created_at,updatedAt:row.updated_at});
 /** Session-owned operational proposals. A proposal's contents never authorise a mutation. */
 export class KnowledgeProposalStore{
  private db:WorkflowD1Database;private scope:string;private actor:KnowledgeActor;private now:()=>number;
@@ -58,8 +71,9 @@ export class KnowledgeProposalStore{
  }
  async finishPublication(id:string,input:{state:"published"|"draft"|"conflict"|"uncertain";publication?:unknown}){
   if(!["published","draft","conflict","uncertain"].includes(input.state))throw Error("knowledge_publish_uncertain");
+  const publication=input.state==="published"?input.publication:failedPublication.safeParse(input.publication).data;
   const result=await this.db.prepare("UPDATE advisor_knowledge_proposals SET state=?,publication_json=?,updated_at=? WHERE id=? AND repository_scope=? AND owner_id=? AND state='publishing'")
-   .bind(input.state,input.publication===undefined?null:JSON.stringify(input.publication),this.now(),id,this.scope,this.actor.githubId).run();
+   .bind(input.state,publication===undefined?null:JSON.stringify(publication),this.now(),id,this.scope,this.actor.githubId).run();
   if(result.meta?.changes!==1)throw Error("knowledge_publish_uncertain");
   return this.get(id);
  }
@@ -79,8 +93,21 @@ export async function publishClaimedKnowledge(
  } catch(error) {
   const code=error instanceof Error?error.message:"";
   const state=code==="knowledge_secret_rejected"?"draft":code==="knowledge_conflict"?"conflict":"uncertain";
-  await store.finishPublication(id,{state});
-  throw Error(state==="draft"?"knowledge_secret_rejected":state==="conflict"?"knowledge_conflict":"knowledge_publish_uncertain");
+  const evidence=error instanceof Error&&"executionEvidence" in error?executionFailureEvidenceSchema.safeParse(error.executionEvidence).data:undefined;
+  const failure:ExecutionFailureEvidence=state==="draft"?{cause:"knowledge_secret_rejected",outcome:"not_started"}:
+   state==="conflict"?{cause:"knowledge_revision_conflict",outcome:"failed"}:{
+    ...(evidence??{cause:recordedPostgresFailureCause(error)??"knowledge_publish_failed"}),outcome:"unconfirmed",
+   };
+  try{await store.finishPublication(id,{state,publication:{failure}})}catch(persistenceError){
+   throw Object.assign(Error("knowledge_publish_uncertain"),{executionEvidence:{
+    ...failure,secondaryCause:failure.secondaryCause??persistenceCause(persistenceError)??"knowledge_publication_persistence_failed",
+   }});
+  }
+  const reported=Error(state==="draft"?"knowledge_secret_rejected":state==="conflict"?"knowledge_conflict":"knowledge_publish_uncertain");
+  throw Object.assign(reported,{executionEvidence:failure});
  }
- return store.finishPublication(id,{state:"published",publication});
+ try{return await store.finishPublication(id,{state:"published",publication})}catch(error){
+  throw Object.assign(Error("knowledge_publish_uncertain"),{executionEvidence:{component:"adt_runtime",
+   cause:"knowledge_publication_persistence_failed",secondaryCause:persistenceCause(error),outcome:"completed"}});
+ }
 }

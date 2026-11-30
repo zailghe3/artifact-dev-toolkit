@@ -215,9 +215,14 @@ export async function diagnoseRuntimeManagement(
 ): Promise<RuntimeManagementDiagnostic> {
   const { repositoryId } = scope;
   const unknown = { status: "not_verified" as const };
+  const command = { operation: "runs.diagnose", repositoryId, scope } as const;
+  const dependencies = requestRuntimeControl<ManagementDependencies>(config, { ...command, includeFailureCauses: true },
+    RUNTIME_MANAGEMENT_DIAGNOSTIC_TIMEOUT_MS).catch((error: unknown) => {
+    if (!(error instanceof RuntimeManagementError) || error.code !== "invalid_request" || error.observation.httpStatus !== 400) throw error;
+    return requestRuntimeControl<ManagementDependencies>(config, command, RUNTIME_MANAGEMENT_DIAGNOSTIC_TIMEOUT_MS);
+  });
   const [probe, workflowHistory] = await Promise.all([
-    requestRuntimeControl<ManagementDependencies>(config, { operation: "runs.diagnose", repositoryId, scope },
-      RUNTIME_MANAGEMENT_DIAGNOSTIC_TIMEOUT_MS).catch(error => {
+    dependencies.catch(error => {
       if (!(error instanceof RuntimeManagementError)) throw error;
       return { observation: error.observation, result: { postgres: unknown, checkpoints: unknown, workflow: unknown, broker: unknown } };
     }),
@@ -237,7 +242,8 @@ export async function diagnoseRuntimeManagement(
     schema: RUNTIME_MANAGEMENT_DIAGNOSTIC_SCHEMA,
     management: probe.observation,
     workflowHistory,
-    dependencies: { ...probe.result, workflow: { status, elapsedMs, ...(storageFailure ? { result: storageFailure } : {}) } },
+    dependencies: { ...probe.result, workflow: { status, elapsedMs, ...(storageFailure ? { result: storageFailure } : {}),
+      ...(workflowHistory.cause ? {cause:workflowHistory.cause} : {}) } },
   };
 }
 

@@ -5,10 +5,11 @@ import {
 } from "../adt-runtime/src/advisor-proposal-contract.ts";
 import type { ResolvedEvidence } from "../adt-runtime/src/evidence-contract.ts";
 import type { PostgresWorkflowDatabase } from "../adt-runtime/src/workflow-database.ts";
+import { executionFailureEvidenceSchema, type ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
 import { agentDigest } from "./agent-journal.ts";
 import { resolveObservedEvidence } from "./adt-evidence.ts";
 import { normalizeArtifactMetadata, serializeArtifactMarkdown } from "./artifact-contract.ts";
-import { assertNoSecrets } from "./artifact-repository.ts";
+import { ArtifactSecretRejectedError, assertNoSecrets } from "./artifact-repository.ts";
 import type { RunRepositoryContext, WorkflowRun } from "./workflow-storage.ts";
 import { type ManagedPublicationAssociation } from "./managed-pull-request-publication.ts";
 import { guidedImplementationPlan, assertVerificationWorkflow } from "./guided-implementation.ts";
@@ -75,10 +76,13 @@ const joined = `workflow_proposals p JOIN workflow_proposal_outputs o USING (run
   JOIN workflow_runs r ON r.id=p.run_id JOIN workflow_proposal_revisions d ON d.proposal_id=p.id AND d.revision=p.revision`;
 
 function view(row: ProposalRow) {
+  const publication: unknown = row.publication ? JSON.parse(row.publication) : null;
+  const failure = row.state !== "published" && publication && typeof publication === "object" && "failure" in publication
+    ? executionFailureEvidenceSchema.safeParse(publication.failure).data : undefined;
   return { id: row.id, runId: row.run_id, activationId: row.activation_id, generation: row.generation,
     workflowId: row.workflow_id, workflowRevision: row.workflow_revision, kind: row.kind,
     document: workflowProposalSchema.parse(JSON.parse(row.document)), state: row.state, revision: row.revision,
-    acceptedRevision: row.accepted_revision, publication: row.publication ? JSON.parse(row.publication) as unknown : null };
+    acceptedRevision: row.accepted_revision, publication: row.state === "published" ? publication : null, publicationFailure: failure };
 }
 
 export type ProposalSummary = ReturnType<typeof view>;
@@ -279,18 +283,19 @@ export class WorkflowProposals {
   async finishArtifact(id: string, requestId: string, actor: number, state: "published" | "conflict" | "uncertain",
     publication?: { artifactId: string; fileSha: string; commitSha: string; commitUrl: string } |
       { definitionId: string; definitionKind: "agent" | "workflow"; fileSha: string } |
-      { artifactId: string; fileSha: string; observedGitRevision: string }) {
+      { artifactId: string; fileSha: string; observedGitRevision: string }, failure?: ExecutionFailureEvidence) {
     const row = await this.row(id);
     const document = view(row).document;
-    if ((state === "published") !== Boolean(publication) ||
+    if ((state === "published") !== Boolean(publication) || state === "published" && failure ||
         publication && "artifactId" in publication &&
           (document.kind !== "artifact-proposal" || document.metadata.id !== publication.artifactId) ||
         publication && "definitionId" in publication &&
           (document.kind !== "improvement-proposal" || document.target.id !== publication.definitionId ||
             document.target.kind !== publication.definitionKind)) throw new Error("proposal_conflict");
+    const observation = publication ?? (failure ? { failure: executionFailureEvidenceSchema.parse(failure) } : null);
     const write = await this.db.prepare(`UPDATE workflow_proposals SET state=?,publication=?::jsonb,updated_at=now()
       WHERE id=? AND repository_scope=? AND publication_request_id=? AND published_by=? AND state='publishing'`)
-      .bind(state, publication ? JSON.stringify(publication) : null, id, this.key, requestId, actor).run();
+      .bind(state, observation ? JSON.stringify(observation) : null, id, this.key, requestId, actor).run();
     if (write.meta.changes !== 1) throw new Error("proposal_conflict");
     return this.detail(id);
   }
@@ -467,24 +472,28 @@ export class WorkflowProposals {
       CASE WHEN octet_length(output_text)<=64000 THEN output_text END AS output_text
       FROM workflow_step_attempts WHERE run_id=? AND status='succeeded' ORDER BY ordinal DESC LIMIT 1`)
       .bind(row.runId).first<{ step_id: string; graph_activation_id: string | null; output_text: string | null }>();
-    try {
-      const report = verificationReportSchema.parse(JSON.parse(attempt?.output_text ?? ""));
-      const approved = await this.approvedVerification(id, context.requestId, context.proposalRevision, context.observation);
-      const refs = [...new Set(report.results.flatMap(result => result.evidence))];
-      if (report.results.length !== approved.acceptanceCriteria.length || new Set(report.results.map(result => result.criterion)).size !== report.results.length ||
-          report.results.some(result => result.criterion > approved.acceptanceCriteria.length || result.outcome !== "not-verifiable" && !result.evidence.length) ||
-          refs.length > 48) throw Error("proposal_verification_invalid");
-      assertNoSecrets(JSON.stringify(report));
-      const frozen = new Map(context.sources.map(({ reference, ...source }) => [reference, { reference, source, status: "verified" as const }]));
-      const observed = await resolveObservedEvidence(this.db, this.scope, row.runId,
-        attempt?.graph_activation_id ? { nodeId: attempt.step_id, activationId: attempt.graph_activation_id } : undefined,
-        refs.filter(ref => !frozen.has(ref)));
-      if (observed.some(item => item.status !== "verified")) throw Error("proposal_verification_invalid");
-      return { status: "reviewable" as const, runId: row.runId, context, report,
-        sources: [...[...frozen.values()].filter(item => refs.includes(item.reference)), ...observed] };
-    } catch {
-      return { status: "invalid" as const, runId: row.runId, context };
-    }
+    const invalid = (cause: ExecutionFailureEvidence["cause"]) => ({status: "invalid" as const, runId: row.runId, context,
+      failure: {component: "adt_runtime" as const, cause}});
+    let decoded: unknown;
+    try { decoded = JSON.parse(attempt?.output_text ?? ""); }
+    catch { return invalid("response_json_invalid"); }
+    const parsed = verificationReportSchema.safeParse(decoded);
+    if (!parsed.success) return invalid("response_schema_invalid");
+    const report = parsed.data;
+    const approved = await this.approvedVerification(id, context.requestId, context.proposalRevision, context.observation);
+    const refs = [...new Set(report.results.flatMap(result => result.evidence))];
+    if (report.results.length !== approved.acceptanceCriteria.length || new Set(report.results.map(result => result.criterion)).size !== report.results.length ||
+        report.results.some(result => result.criterion > approved.acceptanceCriteria.length || result.outcome !== "not-verifiable" && !result.evidence.length) ||
+        refs.length > 48) return invalid("proposal_verification_evidence_unverified");
+    try { assertNoSecrets(JSON.stringify(report)); }
+    catch (error) { if (error instanceof ArtifactSecretRejectedError) return invalid("proposal_validation_rejected"); throw error; }
+    const frozen = new Map(context.sources.map(({ reference, ...source }) => [reference, { reference, source, status: "verified" as const }]));
+    const observed = await resolveObservedEvidence(this.db, this.scope, row.runId,
+      attempt?.graph_activation_id ? { nodeId: attempt.step_id, activationId: attempt.graph_activation_id } : undefined,
+      refs.filter(ref => !frozen.has(ref)));
+    if (observed.some(item => item.status !== "verified")) return invalid("proposal_verification_evidence_unverified");
+    return { status: "reviewable" as const, runId: row.runId, context, report,
+      sources: [...[...frozen.values()].filter(item => refs.includes(item.reference)), ...observed] };
   }
 
   async acceptVerification(id: string, verificationId: string, evidence: ImplementationEvidence, actor: number) {

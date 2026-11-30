@@ -5,6 +5,7 @@ import {buttonStyles} from "@/components/Ui";
 import { apiErrorMessage, apiRequest } from "@/lib/api-request";
 import { failureCauseLabel } from "@/lib/failure-cause-label";
 import { knowledgeFailureSchema, type KnowledgeFailure } from "../adt-runtime/src/knowledge-search-contract.ts";
+import { executionFailureEvidenceSchema } from "../adt-runtime/src/provider-execution.ts";
 import {knowledgeDocumentSchema,type KnowledgeDocument,type KnowledgeEntry,type KnowledgeLifecycle} from "@/lib/advisor-knowledge";
 import {KnowledgeIndexStatusPanel} from "@/components/KnowledgeIndexStatus";
 import type {KnowledgeOverlap} from "@/lib/advisor-knowledge-services";
@@ -75,6 +76,9 @@ export function AdvisorKnowledge({initialProposalId="",initialEntryId=""}:{initi
   finally{setReviewToken("");setReviewed(undefined);setConfirmed(false);setPending(false)}
  }
  const locked=pending||Boolean(proposal&&["publishing","published","uncertain","discarded"].includes(proposal.state));
+ const publication=proposal?.publication;
+ const publicationFailure=publication&&typeof publication==="object"&&"failure" in publication?
+  executionFailureEvidenceSchema.safeParse(publication.failure).data:undefined;
  return <div className="mt-6 grid min-w-0 gap-6">
   <p>Approved knowledge lives in Git. Findings and recommendations may be uncertain; an accepted decision does not establish implementation or a verified outcome.</p>
   <KnowledgeIndexStatusPanel />
@@ -99,6 +103,7 @@ export function AdvisorKnowledge({initialProposalId="",initialEntryId=""}:{initi
   <section aria-label="Your knowledge proposals"><h2 className="text-lg font-bold">Your proposals</h2>{proposals.length?<ul>{proposals.map(p=><li key={p.id}><button className="underline" disabled={pending} onClick={()=>openProposal(p)}>{p.document.metadata.title}</button> · {p.state}</li>)}</ul>:<p>No saved proposals.</p>}</section>
   {entry&&!editing&&<section className="min-w-0 rounded border p-4" aria-label="Approved knowledge entry"><h2 className="text-xl font-bold">{entry.metadata.title}</h2><p>{entry.metadata.type}</p><KnowledgeFreshness entry={entry} onKnowledge={openEntry}/><p className="break-all">{entry.path} · {entry.fileSha}</p>{entry.sourceUrl&&<a className="underline" href={entry.sourceUrl} target="_blank" rel="noreferrer">Open Git revision</a>}<KnowledgeReferences document={entry} onKnowledge={openEntry}/><pre className="my-4 whitespace-pre-wrap break-words font-sans">{entry.body}</pre><button className={buttonStyles.secondary} disabled={pending} onClick={()=>{setDocument({metadata:entry.metadata,body:entry.body});setEvidenceText(JSON.stringify(entry.metadata.evidence,null,2));setExpectedSha(entry.fileSha);setProposal(undefined);setEditing(true)}}>Prepare update</button></section>}
   {editing&&<section className="min-w-0 rounded border p-4" aria-label="Edit knowledge proposal"><h2 className="text-xl font-bold">Review and edit proposal</h2><p>Review every claim and remove secrets or unnecessary execution content. Saving a draft never publishes it.</p><p>Enter the investigated Workflow and Agent IDs explicitly. Source Run IDs and evidence revisions record where the proposal came from.</p>{proposal&&<p>Proposal state: {proposal.state}</p>}{proposal&&["publishing","uncertain"].includes(proposal.state)&&<p role="alert">Publication needs inspection in Git. This proposal cannot be replayed. Open the current Git entry by ID before preparing a new update.</p>}
+   {publicationFailure&&<p role="status">{failureCauseLabel(publicationFailure.cause)}{publicationFailure.upstreamStatus?` (HTTP ${publicationFailure.upstreamStatus})`:""}.{publicationFailure.secondaryCause&&` ${failureCauseLabel(publicationFailure.secondaryCause)}.`}</p>}
    <fieldset disabled={locked} className="mt-4 grid min-w-0 gap-3">
     <label>Stable ID<input className="adt-field" value={document.metadata.id} maxLength={80} disabled={expectedSha!==null} onChange={e=>edit({...document,metadata:{...document.metadata,id:e.target.value}})}/></label>
     <label>Title<input className="adt-field" value={document.metadata.title} maxLength={160} onChange={e=>edit({...document,metadata:{...document.metadata,title:e.target.value}})}/></label>

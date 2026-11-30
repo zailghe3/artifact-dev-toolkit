@@ -13,7 +13,9 @@ import { recordManagementNonce } from "../adt-runtime/src/operational-settings.t
 import { AUTH_WINDOW_MS } from "../adt-runtime/src/protocol.ts";
 import type { Pool } from "../adt-runtime/src/postgres.ts";
 import type { RuntimeRootKey } from "../adt-runtime/src/runtime-key.ts";
-import { managedContextSchema, repositoryContextSchema, type RuntimeControlCommand } from "../adt-runtime/src/runtime-control-contract.ts";
+import { isRepositoryBrokerError, managedContextSchema, repositoryContextSchema, type RuntimeControlCommand } from "../adt-runtime/src/runtime-control-contract.ts";
+import { postgresFailureCause } from "../adt-runtime/src/postgres.ts";
+import { classifyTransportException } from "../adt-runtime/src/transport-diagnostics.ts";
 import { CONVERSATION_RUN_KEY_PREFIX, conversationRunKey } from "../adt-runtime/src/conversation-contract.ts";
 import { ConversationStore } from "./conversation-store.ts";
 import { writingRunKey } from "../adt-runtime/src/writing-contract.ts";
@@ -265,7 +267,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
           case "renew-baseline": return proposals.renewBaseline(request.id, request.revision, request.observedRevision, command.actorId);
           case "verification-draft": return proposals.verificationDraft(request.id, request.verificationId);
           case "accept-verification": return proposals.acceptVerification(request.id, request.verificationId, request.evidence, command.actorId);
-          case "finish-artifact": return proposals.finishArtifact(request.id, request.requestId, command.actorId, request.state, request.publication);
+          case "finish-artifact": return proposals.finishArtifact(request.id, request.requestId, command.actorId, request.state, request.publication, request.failure);
           case "verify": return proposals.verify(request.id, request.recordId, request.requestId,
             request.implementationRevision, request.results, request.evidence, command.actorId, request.proposalRevision);
           default: return proposals.update(request.id, request.revision, request.action, command.actorId,
@@ -302,9 +304,15 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
           try {
             await read();
             return { status: "available", elapsedMs: Date.now() - started };
-          } catch {
+          } catch (error) {
+            const transport = classifyTransportException(error).reason;
+            const cause = storage ? postgresFailureCause(error) ?? (transport === "timeout" ? "postgres_timeout" :
+              ["dns_failure", "tls_failure", "connection_refused", "network_connection_lost"].includes(transport)
+                ? "postgres_connection_failed" : "postgres_query_failed") :
+              isRepositoryBrokerError(error) ? error.causeCode : "broker_dispatch_failed";
             return { status: "unavailable", elapsedMs: Date.now() - started,
-              ...(storage ? { result: "storage_query_unavailable" } : {}) };
+              ...(storage ? { result: "storage_query_unavailable" } : {}),
+              ...(command.includeFailureCauses ? { cause } : {}) };
           }
         };
         const [postgres, checkpoints, broker] = await Promise.all([

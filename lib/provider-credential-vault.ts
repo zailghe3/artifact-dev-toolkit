@@ -55,7 +55,7 @@ export function vaultFailureEvidence(error:unknown,fallback:"vault_read_failed"|
  const code=postgres??(error instanceof DefinitionConflictError?"connection_revision_conflict":error instanceof Error?("code" in error?error.code:error.message):undefined);
  const recognized=error instanceof ProviderCredentialVaultServiceError||error instanceof ProviderCredentialVaultError||
   error instanceof DefinitionConflictError||Boolean(postgres)||
-  code==="connection_revision_conflict"||code==="definition_conflict"||code==="connection_repository_mutation_uncertain"||
+  code==="connection_exists"||code==="connection_revision_conflict"||code==="definition_conflict"||code==="connection_repository_mutation_uncertain"||
   code==="oauth_state_invalid"||code==="oauth_binding_changed";
  return (error instanceof ProviderCredentialVaultServiceError?error.executionEvidence:undefined)??
   {cause:recognized?executionFailureCauseSchema.safeParse(code==="definition_conflict"?"connection_revision_conflict":code).data??fallback:fallback};

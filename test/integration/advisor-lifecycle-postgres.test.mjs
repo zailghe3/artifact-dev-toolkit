@@ -360,7 +360,9 @@ test("Worker review, managed publication and continuation, grounded read-only ve
   const newer = await read({ id, attempt: correction.requestId });
   const invalid = { ...verification, requestId: correction.requestId, verificationId: crypto.randomUUID(), implementationRevision: newer.head };
   await finish((await action(invalid, 201)).runId);
-  assert.equal((await read({ id, verificationDraft: invalid.verificationId })).status, "invalid");
+  const unverified = await read({ id, verificationDraft: invalid.verificationId });
+  assert.equal(unverified.status, "invalid");
+  assert.equal(unverified.failure.cause, "proposal_verification_evidence_unverified");
   await action({ action: "accept-verification", id, verificationId: invalid.verificationId }, 409);
   const replacement = { ...implement, mode: "replacement", requestId: crypto.randomUUID() };
   base = sha("changed base");
@@ -382,6 +384,11 @@ test("Worker review, managed publication and continuation, grounded read-only ve
     definitionWrites.set(path, kind === "agent" ? "lost-response" : "unapplied");
     await Promise.all([action(publish), action({ ...publish, requestId: crypto.randomUUID() })]);
     assert.equal(gitMutations.filter(item => item === path).length, 1);
+    const pending = await read({ id });
+    assert.equal(pending.state, "uncertain");
+    assert.equal(pending.publicationFailure.cause, "http_rejected");
+    assert.equal(pending.publicationFailure.upstreamStatus, 503);
+    assert.equal(pending.publicationFailure.outcome, "unconfirmed");
     const reconcile = { action: "reconcile", id, revision: 1 };
     unavailableDefinitions = true;
     assert.equal((await action(reconcile)).definitionObservations[0].status, "unavailable");

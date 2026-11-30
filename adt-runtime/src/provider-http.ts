@@ -42,15 +42,26 @@ export async function providerPost(url:string,headers:Record<string,string>,body
   return await Promise.race([(async()=>{
    dependencies.onProviderEntry?.();
    let response:Response|Awaited<ReturnType<typeof nodeFetch>>;
-   const init={method:"POST",headers,body:JSON.stringify(body),signal:controller.signal,redirect:"error" as const};
+   const init={method:"POST",headers,body:JSON.stringify(body),signal:controller.signal,redirect:"manual" as const};
    try{response=dependencies.fetcher?await dependencies.fetcher(url,init):await nodeFetch(url,{...init,dispatcher})}
    catch(error){throw providerTransportFailure(error,controller.signal)}
    if(!response.ok){
+    if(response.status>=300&&response.status<400){
+     void response.body?.cancel().catch(()=>undefined);
+     throw fail("provider_start_ambiguous","The provider returned an unexpected redirect.","unexpected_redirect",response.status);
+    }
     httpFailure=providerHttpFailure(response.status);
     let rejection:RuntimeFailure|undefined;
     if(dependencies.classifyRejection&&(response.status===400||response.status===404)){
-     const payload=await readProviderJson(response,8192,false).catch(()=>undefined);
-     rejection=dependencies.classifyRejection(response.status,payload);
+     let payload:unknown,secondaryCause:ExecutionFailureCause|undefined;
+     try{payload=await readProviderJson(response,8192,false)}
+     catch(error){
+      if(!(error instanceof RuntimeFailure)||!error.evidence)throw error;
+      secondaryCause=error.evidence.cause;
+     }
+     rejection=dependencies.classifyRejection(response.status,payload)??httpFailure;
+     const evidence=rejection.evidence??httpFailure.evidence!;
+     Object.assign(rejection,{evidence:{...evidence,...(secondaryCause?{secondaryCause}:{})}});
     }else await response.body?.cancel().catch(()=>undefined);
     throw rejection??httpFailure;
    }
@@ -64,7 +75,9 @@ export async function readProviderJson(response:ProviderBody,maxBytes:number,unc
  const oversized=()=>fail("output_too_large","The provider response exceeded the permitted size.","response_too_large",response.status);
  const unreadable=()=>fail(uncertainBodyFailure?"provider_start_ambiguous":bodyFailureCategory,"The provider response body could not be read completely.","response_body_unreadable",response.status);
  if(Number(response.headers.get("content-length"))>maxBytes){void response.body?.cancel().catch(()=>undefined);throw oversized()}
- const reader=response.body?.getReader();if(!reader)throw unreadable();
+ const openReader=()=>{try{return response.body?.getReader()}catch{throw unreadable()}};
+ const reader=openReader();
+ if(!reader)throw unreadable();
  const chunks:Uint8Array[]=[];let bytes=0;
  try{for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>maxBytes){void reader.cancel().catch(()=>undefined);throw oversized()}chunks.push(value)}}
  catch(error){if(error instanceof RuntimeFailure)throw error;throw unreadable()}

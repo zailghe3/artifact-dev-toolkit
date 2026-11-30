@@ -7,7 +7,7 @@ import {classifyTransportException} from "./safe-transport-exception.ts";
 type RequestDefinition=(path:string,init?:RequestInit)=>Promise<Response>;
 type DefinitionCode="definition_repository_unavailable"|"connection_repository_unavailable"|
  "connection_repository_mutation_uncertain"|"malformed_connection_definition"|"malformed_connection_repository"|
- "mcp_endpoint_invalid"|"mcp_definition_invalid";
+ "mcp_endpoint_invalid"|"mcp_definition_invalid"|"knowledge_unavailable"|"knowledge_publish_uncertain";
 
 export class GitHubDefinitionFailure extends Error {
  readonly code:DefinitionCode;

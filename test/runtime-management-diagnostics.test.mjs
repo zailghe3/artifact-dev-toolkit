@@ -61,13 +61,14 @@ test('the diagnostic uses the page history limit and ordinary response validatio
   const newest = { id: 'newest', workflowId: 'fixture', status: 'succeeded', createdAt: '2026-01-02T00:00:00Z' };
   let rows = [newest, { id: 'older', privateInput: 'private older Workflow input' }];
   let legacy = false;
+  let supportsCauses = true;
   const server = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const command = JSON.parse(Buffer.concat(chunks).toString());
     operations.push(command);
     const protocolVersion = 'adt-runtime-v1';
-    if (legacy && command.operation === 'runs.diagnose') {
+    if (command.operation === 'runs.diagnose' && (legacy || !supportsCauses && command.includeFailureCauses)) {
       response.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({
         protocolVersion, ok: false, code: 'invalid_request',
       }));
@@ -76,7 +77,8 @@ test('the diagnostic uses the page history limit and ordinary response validatio
     const requestId = createHash('sha256').update(request.headers['x-adt-nonce']).digest('base64url').slice(0, 32);
     const available = { status: 'available' };
     const result = command.operation === 'runs.list' ? rows.slice(0, command.limit)
-      : { postgres: available, checkpoints: available, workflow: available, broker: available };
+      : { postgres: available, checkpoints: available, workflow: available,
+        broker: command.includeFailureCauses ? {status:'unavailable',cause:'broker_replay_storage_unavailable'} : available };
     response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
       protocolVersion, ok: true, result, ...(legacy ? {} : { management: {
         requestId, stage: 'complete', result: 'ok', authenticated: true, protocolCompatible: true,
@@ -99,10 +101,16 @@ test('the diagnostic uses the page history limit and ordinary response validatio
   assert.equal(invalid.dependencies.workflow.status, 'unavailable');
   assert.equal(invalid.dependencies.workflow.result, undefined);
   assert.equal(invalid.dependencies.postgres.status, 'available');
+  assert.equal(invalid.dependencies.broker.cause, 'broker_replay_storage_unavailable');
   assert.doesNotMatch(JSON.stringify(invalid), /private older Workflow input|"newest"|"older"/);
 
   rows = [];
   assert.equal((await diagnoseRuntimeManagement(config, scope)).dependencies.workflow.status, 'available');
+  supportsCauses = false;
+  operations.length = 0;
+  const compatible = await diagnoseRuntimeManagement(config, scope);
+  assert.equal(compatible.management.result, 'ok');
+  assert.deepEqual(operations.filter(command=>command.operation==='runs.diagnose').map(command=>command.includeFailureCauses),[true,undefined]);
   legacy = true;
   const release16 = await diagnoseRuntimeManagement(config, scope);
   assert.equal(release16.management.result, 'request_rejected');

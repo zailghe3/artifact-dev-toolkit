@@ -13,6 +13,7 @@ export const BACKUP_ID = /^b-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$/;
 export const DATABASE_FILENAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(?:sqlite|db)$/i;
 const MANIFEST = "manifest.json";
 const BOOTSTRAP_MARKER = ".adt-bootstrap-v1";
+const BOOTSTRAP_PENDING = ".adt-bootstrap-pending";
 const BACKUP_SCHEMA = 1;
 const MAX_DATABASES = 64;
 const MAX_DATABASE_SIZE = 16 * 1024 * 1024 * 1024;
@@ -145,6 +146,7 @@ export interface BootstrapOperations {
   copyFile: typeof copyFile;
   rename: typeof rename;
   writeFile: typeof writeFile;
+  remove?: typeof rm;
 }
 const defaultBootstrapOperations: BootstrapOperations = { copyFile, rename, writeFile };
 
@@ -153,15 +155,34 @@ export async function bootstrapLegacySqlite(config: RunnerConfiguration, operati
   if (!config.sqliteHome) return;
   await mkdir(config.sqliteHome, { recursive: true, mode: 0o700 });
   const marker = join(config.sqliteHome, BOOTSTRAP_MARKER);
+  const pending = join(config.sqliteHome, BOOTSTRAP_PENDING);
+  let pendingExists = false;
+  try { await lstat(pending); pendingExists = true; }
+  catch (error) {
+    if (filesystemFailure(error) !== "filesystem_missing") throw new SafeError("sqlite_bootstrap_failed",503,
+      {origin:"executor",failureCause:filesystemFailure(error)??"sqlite_bootstrap_failed"});
+  }
+  if (pendingExists) throw new SafeError("sqlite_bootstrap_failed",503,
+    {origin:"executor",failureCause:"sqlite_bootstrap_cleanup_failed"});
   const existing = await databases(config.sqliteHome);
   if (existing.length) return;
-  if (await readFile(marker, "utf8").then((value) => value === "legacy-copy-complete\n" || value === "empty\n", () => false)) return;
+  let markerValue: string | undefined;
+  try { markerValue = await readFile(marker, "utf8"); }
+  catch (error) {
+    if (filesystemFailure(error) !== "filesystem_missing") throw new SafeError("sqlite_bootstrap_failed",503,
+      {origin:"executor",failureCause:filesystemFailure(error)??"sqlite_bootstrap_failed"});
+  }
+  if (markerValue === "legacy-copy-complete\n" || markerValue === "empty\n") return;
+  if (markerValue !== undefined) throw new SafeError("sqlite_bootstrap_failed",503,{origin:"executor",failureCause:"sqlite_bootstrap_marker_invalid"});
   const legacy = await databases(config.codexHome, true);
-  if (legacy.length > MAX_DATABASES) throw new Error("sqlite_bootstrap_failed");
+  if (legacy.length > MAX_DATABASES) throw new SafeError("sqlite_bootstrap_failed",503,{origin:"executor",failureCause:"sqlite_bootstrap_failed"});
   if (!legacy.length) { await operations.writeFile(marker, "empty\n", { mode: 0o600, flag: "wx" }); return; }
   const stage = await mkdtemp(localStagingPrefix(config.sqliteHome, "bootstrap"));
   const promoted: string[] = [];
   const stagedNames: string[] = [];
+  const remove = operations.remove ?? rm;
+  let primary: RunnerFailureCause | undefined, cleanup: RunnerFailureCause | undefined;
+  let pendingSaved = false;
   try {
     for (const name of legacy) {
       for (const suffix of ["", "-wal", "-shm"]) {
@@ -173,6 +194,8 @@ export async function bootstrapLegacySqlite(config: RunnerConfiguration, operati
         }
       }
     }
+    await operations.writeFile(pending, "pending\n", {mode:0o600,flag:"wx"});
+    pendingSaved = true;
     for (const name of stagedNames) {
       await operations.rename(join(stage, name), join(config.sqliteHome, name));
       promoted.push(name);
@@ -181,10 +204,23 @@ export async function bootstrapLegacySqlite(config: RunnerConfiguration, operati
     await operations.writeFile(stagedMarker, "legacy-copy-complete\n", { mode: 0o600, flag: "wx" });
     await operations.rename(stagedMarker, marker);
     promoted.push(BOOTSTRAP_MARKER);
-  } catch {
-    for (const name of promoted.reverse()) await rm(join(config.sqliteHome, name), { force: true }).catch(() => undefined);
-    throw new Error("sqlite_bootstrap_failed");
-  } finally { await rm(stage, { recursive: true, force: true }); }
+  } catch (error) {
+    primary = filesystemFailure(error) ?? "sqlite_bootstrap_failed";
+    for (const name of promoted.reverse()) {
+      try { await remove(join(config.sqliteHome, name), { force: true }); }
+      catch (failure) { cleanup ??= filesystemFailure(failure) ?? "sqlite_bootstrap_cleanup_failed"; }
+    }
+  }
+  if(pendingSaved&&!cleanup){
+    try{await remove(pending,{force:true})}catch(error){
+      cleanup=filesystemFailure(error)??"sqlite_bootstrap_cleanup_failed";
+      primary??="sqlite_bootstrap_cleanup_failed";
+    }
+  }
+  try { await remove(stage, {recursive:true,force:true}); }
+  catch (failure) { cleanup ??= filesystemFailure(failure) ?? "sqlite_bootstrap_cleanup_failed"; }
+  if(primary) throw new SafeError("sqlite_bootstrap_failed",503,{origin:"executor",failureCause:primary,secondaryCause:cleanup});
+  if(cleanup) console.error(JSON.stringify({event:"runner_sqlite_bootstrap_cleanup_failed",failureCause:cleanup}));
 }
 
 export class SqliteStorageManager {

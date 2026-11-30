@@ -10,6 +10,7 @@ import {adtDataArgumentSchemas,type AdtDataTool} from "./adt-data-contract.ts";
 import {sameRepositoryContext} from "./workflow-execution-policy.ts";
 import {failureCategories} from "./workflow-adapter.ts";
 import {parseWorkflowOrchestrationDiagnostic} from "./workflow-orchestration-diagnostics.ts";
+import {classifyKnowledgeFailure} from "../adt-runtime/src/knowledge-search-contract.ts";
 import type {WorkflowDefinitionRepository} from "./workflow-definition-repository.ts";
 import type {WorkflowD1Database} from "./workflow-d1-storage.ts";
 import type {RunRepositoryContext} from "./workflow-storage.ts";
@@ -37,7 +38,10 @@ export class AdtDataTools {
     if(name==="adt_advisor_knowledge_search"){
       const query=adtDataArgumentSchemas[name].parse(input);
       if(!this.knowledge)return {available:false,reason:"knowledge_unavailable"};
-      try{return await this.knowledge.search(query)}catch(error){return {available:false,reason:error instanceof Error&&error.message==="knowledge_library_limit"?"knowledge_library_limit":"knowledge_unavailable"};}
+      try{return await this.knowledge.search(query)}catch(error){
+        if(error instanceof Error&&error.message==="knowledge_library_limit")return {available:false,reason:"knowledge_library_limit"};
+        return {available:false,reason:"knowledge_unavailable",failure:classifyKnowledgeFailure(error,"query","knowledge_index_query_failed")};
+      }
     }
     if(["adt_agent_prompt_read","adt_execution_content_read","adt_execution_errors_read","adt_tool_execution_read"].includes(name))return new AdtObservability(this.db,this.definitions,this.promptReader).execute(name,input,context);
     switch(name){

@@ -264,15 +264,24 @@ export class KnowledgeSearchIndex {
     try {
       snapshot = await this.sync();
     } catch(error) {
-      return { ...await this.source.search(query), retrieval: { mode: "lexical", semantic: "index_unavailable", reason: "index_refresh_failed",
-        failure:classifyKnowledgeFailure(error,"refresh","knowledge_index_refresh_failed") } };
+      const failure=classifyKnowledgeFailure(error,"refresh","knowledge_index_refresh_failed");
+      try {
+        return { ...await this.source.search(query), retrieval: { mode: "lexical", semantic: "index_unavailable", reason: "index_refresh_failed", failure } };
+      } catch(fallbackError) {
+        const {stage:_,...primary}=failure;
+        const secondary=classifyKnowledgeFailure(fallbackError,"repository","knowledge_repository_read_failed");
+        throw Object.assign(new Error("knowledge_unavailable"),{
+          executionEvidence:{...primary,secondaryCause:primary.secondaryCause??secondary.cause},
+        });
+      }
     }
+    let failure:KnowledgeFailure|undefined;
     try {
       const text = query.query?.trim() ?? "";
       const indexed = await this.semantic(snapshot.revision, "status");
       let vector: string | undefined;
       let reason: string | undefined;
-      let failure=indexed.status.failure;
+      failure=indexed.status.failure;
       let mode = indexed.status.semantic;
       if (text && indexed.embedder) {
         try {
@@ -293,9 +302,10 @@ export class KnowledgeSearchIndex {
       return { ...ranked, revision: snapshot.revision, invalidCount: snapshot.invalidCount,
         retrieval: { mode: vector ? "hybrid" : "lexical", semantic: mode, ...(reason ? { reason } : {}),...(failure?{failure}:{}) } };
     } catch(error) {
+      const queryFailure=classifyKnowledgeFailure(error,"query","knowledge_index_query_failed");
       return { ...searchKnowledge(snapshot.documents, query), revision: snapshot.revision, invalidCount: snapshot.invalidCount,
         retrieval: { mode: "lexical", semantic: "index_unavailable", reason: "index_query_failed",
-          failure:classifyKnowledgeFailure(error,"query","knowledge_index_query_failed") } };
+          failure:failure?{...failure,secondaryCause:failure.secondaryCause??queryFailure.cause}:queryFailure } };
     }
   }
 

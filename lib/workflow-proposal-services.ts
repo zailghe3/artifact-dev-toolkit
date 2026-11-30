@@ -7,7 +7,8 @@ import { workflowRuntimeCommand, getWorkflowRunStorage, createWorkflowDefinition
 import { workflowRepositoryContext, resolveWorkflowRunSnapshot } from "./workflow-run-admission.ts";
 import { createArtifact, updateArtifact } from "./artifacts.ts";
 import { createArtifactRepository, ArtifactWriteConflictError, ArtifactDuplicateError, ArtifactNotFoundError,
-  ArtifactWritePermissionError, ArtifactSecretRejectedError, ArtifactWriteValidationError, assertNoSecrets } from "./artifact-repository.ts";
+  ArtifactWritePermissionError, ArtifactSecretRejectedError, ArtifactWriteValidationError, ArtifactRepositoryContentError,
+  ArtifactRepositoryUnavailableError, artifactReadDiagnostic, assertNoSecrets } from "./artifact-repository.ts";
 import { normalizeArtifactMetadata } from "./artifact-contract.ts";
 import { implementationCorrectionSchema, implementationEvidenceChanged, type DefinitionObservation, type ImplementationEvidence, type ImplementationLineage,
   type proposalOperationSchema, type VerificationResult, type WorkflowProposal, type VerificationAdmission } from "../adt-runtime/src/advisor-proposal-contract.ts";
@@ -20,6 +21,9 @@ import { guidedImplementationPlan, assertVerificationWorkflow, verificationRunKe
 import { canonicalJson, persistedAgentDefinition, persistedAgentDefinitionSchema, workflowDefinitionSchema, type AgentDefinitionV1 } from "./workflow-definitions.ts";
 import { sameRepositoryContext } from "./workflow-execution-policy.ts";
 import { readBoundedJson } from "./bounded-json.ts";
+import { executionFailureCauseSchema, executionFailureEvidenceSchema, type ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
+import { RuntimeManagementError } from "./runtime-service-client.ts";
+import { DefinitionConflictError, DefinitionNotFoundError } from "./workflow-definition-repository.ts";
 
 export function proposalOperation<T>(access: RepositoryAccessContext, request: z.infer<typeof proposalOperationSchema>) {
   const scope = workflowRepositoryContext(access);
@@ -44,6 +48,49 @@ export async function artifactPreview(access: RepositoryAccessContext, detail: P
   return { id, title, type, description, tags, aliases, body, revision: current.currentFileSha };
 }
 
+const definitionPreconditions = new Set(["connection_unavailable", "security_profile_missing", "prompt_not_found",
+  "prompt_not_prompt_artifact", "mcp_grant_unavailable", "workflow_dependency_incompatible"]);
+
+function proposalWriteFailure(error: unknown): ExecutionFailureEvidence {
+  const localConflict = error instanceof DefinitionConflictError || error instanceof ArtifactWriteConflictError || error instanceof ArtifactDuplicateError;
+  if (localConflict) return {cause: "proposal_revision_conflict", outcome: "failed"};
+  if (error instanceof ArtifactWriteValidationError || error instanceof ArtifactSecretRejectedError || error instanceof z.ZodError ||
+      error instanceof ArtifactNotFoundError || error instanceof DefinitionNotFoundError ||
+      error instanceof Error && definitionPreconditions.has(error.message))
+    return {cause: "proposal_validation_rejected", outcome: "not_started"};
+  if (error instanceof ArtifactWritePermissionError) return {cause: "managed_publication_write_permission_missing", outcome: "failed"};
+  const typed = error instanceof Error && "executionEvidence" in error ? executionFailureEvidenceSchema.safeParse(error.executionEvidence).data : undefined;
+  const observed = error instanceof ArtifactRepositoryUnavailableError || error instanceof ArtifactRepositoryContentError ? artifactReadDiagnostic(error) : undefined;
+  return typed ?? {...(observed ?? {cause: "proposal_publication_failed"}), outcome: "unconfirmed"};
+}
+
+function proposalReceiptFailure(error: unknown, execution: ExecutionFailureEvidence) {
+  const observation = error instanceof RuntimeManagementError ? error.observation : undefined;
+  const secondaryCause = execution.secondaryCause ?? executionFailureCauseSchema.safeParse(observation?.cause).data ?? "proposal_publication_persistence_failed";
+  const evidence = {...execution, ...(secondaryCause===execution.cause?{}:{secondaryCause})};
+  return error instanceof RuntimeManagementError ? new RuntimeManagementError(error.code, {...error.observation, execution: evidence}, error.operation)
+    : Object.assign(Error("proposal_unavailable"), {executionEvidence: evidence});
+}
+
+async function recordProposalWriteFailure(access: RepositoryAccessContext, id: string, requestId: string, error: unknown) {
+  const failure = proposalWriteFailure(error);
+  const state = failure.outcome === "not_started" || failure.outcome === "failed" ? "conflict" : "uncertain";
+  const command = {action: "finish-artifact", id, requestId, state} as const;
+  try {
+    return await proposalOperation<ProposalDetail>(access, {...command, failure});
+  } catch (writeError) {
+    // Older Runtime versions can reject the new field while validating the command.
+    // Fall back only when the authenticated response confirms the state write was never dispatched.
+    const observed = writeError instanceof RuntimeManagementError ? writeError.observation : undefined;
+    if (observed?.authenticated === true && observed.dispatched === false && observed.stage === "validation" &&
+        observed.result === "request_rejected" && observed.httpStatus === 400) {
+      try { return {...await proposalOperation<ProposalDetail>(access, command), publicationFailure: failure}; }
+      catch (fallback) { throw proposalReceiptFailure(fallback, failure); }
+    }
+    throw proposalReceiptFailure(writeError, failure);
+  }
+}
+
 export async function publishArtifactProposal(access: RepositoryAccessContext, id: string, revision: number, requestId: string) {
   const claim = await proposalOperation<{ claimed: boolean; proposal: ProposalSummary }>(access,
     { action: "claim-artifact", id, revision, requestId });
@@ -56,15 +103,11 @@ export async function publishArtifactProposal(access: RepositoryAccessContext, i
     const input = { metadata, body: proposal.body, actorLogin: access.login };
     result = proposal.expectedRevision === null ? await createArtifact(access, input)
       : await updateArtifact(access, { ...input, id: metadata.id, currentFileSha: proposal.expectedRevision });
-  } catch (error) {
-    const known = error instanceof ArtifactWriteConflictError || error instanceof ArtifactDuplicateError ||
-      error instanceof ArtifactNotFoundError || error instanceof ArtifactWritePermissionError ||
-      error instanceof ArtifactSecretRejectedError || error instanceof ArtifactWriteValidationError;
-    return proposalOperation<ProposalDetail>(access, { action: "finish-artifact", id, requestId, state: known ? "conflict" : "uncertain" });
-  }
+  } catch (error) { return recordProposalWriteFailure(access, id, requestId, error); }
   const { artifactId, fileSha, commitSha, commitUrl } = result;
-  return proposalOperation<ProposalDetail>(access, { action: "finish-artifact", id, requestId, state: "published",
-    publication: { artifactId, fileSha, commitSha, commitUrl } });
+  try { return await proposalOperation<ProposalDetail>(access, { action: "finish-artifact", id, requestId, state: "published",
+    publication: { artifactId, fileSha, commitSha, commitUrl } }); }
+  catch (error) { throw proposalReceiptFailure(error, {cause: "proposal_publication_persistence_failed", outcome: "completed"}); }
 }
 
 export async function publishDefinitionProposal(access: RepositoryAccessContext, detail: ProposalDetail, revision: number, requestId: string) {
@@ -80,15 +123,15 @@ export async function publishDefinitionProposal(access: RepositoryAccessContext,
   let result;
   try {
     result = await writeReviewedDefinition(access, kind, proposal.replacementDefinition, proposal.target.revision, true);
-    if (!sha.safeParse(result.fileSha).success) throw Error("definition_mutation_uncertain");
+    if (!sha.safeParse(result.fileSha).success) throw Object.assign(Error("definition_mutation_uncertain"), {
+      executionEvidence: {component:"github",cause:"response_schema_invalid",outcome:"unconfirmed"},
+    });
   } catch (error) {
-    const state = error instanceof z.ZodError ||
-      error instanceof Error && /invalid|conflict|missing|not_found|incompatible|unavailable|policy/.test(error.message) &&
-      !/repository_unavailable|mutation_uncertain|response_invalid/.test(error.message) ? "conflict" : "uncertain";
-    return proposalOperation<ProposalDetail>(access, { action: "finish-artifact", id: detail.id, requestId, state });
+    return recordProposalWriteFailure(access, detail.id, requestId, error);
   }
-  return proposalOperation<ProposalDetail>(access, { action: "finish-artifact", id: detail.id, requestId, state: "published",
-    publication: { definitionId: proposal.target.id, definitionKind: kind, fileSha: result.fileSha } });
+  try { return await proposalOperation<ProposalDetail>(access, { action: "finish-artifact", id: detail.id, requestId, state: "published",
+    publication: { definitionId: proposal.target.id, definitionKind: kind, fileSha: result.fileSha } }); }
+  catch (error) { throw proposalReceiptFailure(error, {cause: "proposal_publication_persistence_failed", outcome: "completed"}); }
 }
 
 export async function definitionPreview(access: RepositoryAccessContext, detail: ProposalDetail) {

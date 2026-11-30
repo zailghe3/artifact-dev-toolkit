@@ -1,6 +1,7 @@
 "use client";
 
 import { apiErrorMessage } from "@/lib/api-request";
+import { failureCauseLabel } from "@/lib/failure-cause-label";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -11,16 +12,25 @@ import { implementationBrief } from "@/lib/proposal-brief";
 import type { ProposalDetail, WorkflowProposals } from "@/lib/workflow-proposals";
 import { implementationEvidenceChanged, type WorkflowProposal, type VerificationResult, type ImplementationEvidence, type ImplementationLineage } from "../adt-runtime/src/advisor-proposal-contract";
 import type { ResolvedEvidence } from "../adt-runtime/src/evidence-contract";
+import { executionFailureEvidenceSchema, type ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution";
 
 const endpoint = "/api/advisor/improvements";
 type Artifact = { id: string; title: string; type: string; description: string; tags: string[]; aliases: string[]; body: string; revision: string };
-type Detail = ProposalDetail & { artifact?: Artifact | null; definition?: { revision: string; definition: unknown } | null };
+type Detail = ProposalDetail & { artifact?: Artifact | null; definition?: { revision: string; definition: unknown } | null; previewFailure?: ExecutionFailureEvidence };
 type Item = Awaited<ReturnType<WorkflowProposals["list"]>>[number];
 type VerificationDraft = Awaited<ReturnType<WorkflowProposals["verificationDraft"]>>;
 type AttemptMode = ImplementationLineage["mode"];
 const states = ["generated", "under-review", "accepted", "rejected", "superseded", "publishing", "published", "conflict", "uncertain"];
 const action = <T,>(body: object) => conversationRequest<T>(endpoint, { method: "POST", body: JSON.stringify(body) });
 const detailAt = (id: string) => `${endpoint}?id=${encodeURIComponent(id)}`;
+
+function ProposalFailure({ value }: { value: unknown }) {
+  const failure = executionFailureEvidenceSchema.safeParse(value).data;
+  if (!failure) return null;
+  return <p role="status" className="text-sm">{failureCauseLabel(failure.cause)}
+    {failure.upstreamStatus ? ` (HTTP ${failure.upstreamStatus})` : ""}.
+    {failure.secondaryCause && ` ${failureCauseLabel(failure.secondaryCause)}.`}</p>;
+}
 
 function EvidenceObservation({ evidence }: { evidence: ImplementationEvidence }) {
   const pull = "pullRequestNumber" in evidence ? evidence : undefined;
@@ -146,8 +156,11 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
   }
   async function update(body: object) {
     if (!detail) return;
-    await action({ id: detail.id, revision: detail.revision, ...body });
-    show(await conversationRequest<Detail>(detailAt(detail.id)));
+    const receipt = await action<Detail>({ id: detail.id, revision: detail.revision, ...body });
+    const refreshed = await conversationRequest<Detail>(detailAt(detail.id));
+    const fallbackFailure = receipt?.id === refreshed.id && receipt.revision === refreshed.revision && receipt.state === refreshed.state
+      ? receipt.publicationFailure : undefined;
+    show({ ...refreshed, publicationFailure: refreshed.publicationFailure ?? fallbackFailure });
     setItems(await conversationRequest<Item[]>(`${endpoint}?${filters}`));
   }
 
@@ -238,6 +251,8 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
               onClick={() => void operate(() => update({ action: "reconcile" }))}>Check Git publication</button>
           </div>}
         </>}
+        <ProposalFailure value={detail.previewFailure} />
+        <ProposalFailure value={detail.publicationFailure} />
         {detail.evidence.length > 0 && <ul className="list-disc space-y-1 ps-5 text-sm">
           {detail.evidence.map(item => <li key={item.reference}>{item.status === "verified"
             ? item.href ? <a className="underline" href={item.href}>{item.source.label}</a> : item.source.label
@@ -411,7 +426,8 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
             })}>{run.status === "succeeded" ? "Inspect generated findings" : "Check verification Run"}</button>
             {verificationDraft?.id === run.id && <>
               {verificationDraft.value.status === "invalid" && <p role="status">The Run did not return a complete assessment with valid evidence references.</p>}
-              {verificationDraft.value.report && <div className="grid gap-2">
+              {"failure" in verificationDraft.value && <ProposalFailure value={verificationDraft.value.failure} />}
+              {"report" in verificationDraft.value && verificationDraft.value.report && <div className="grid gap-2">
                 <EvidenceObservation evidence={verificationDraft.value.context.observation} />
                 <CriterionFindings results={verificationDraft.value.report.results} sources={verificationDraft.value.sources}
                   limitations={[...verificationDraft.value.context.limitations, ...verificationDraft.value.report.limitations]} />

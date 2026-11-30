@@ -11,7 +11,38 @@ test('create HTTP and transport failures use safe categories',async()=>{for(cons
 test('malformed successful create and output fail safely',async()=>{for(const body of ['not-json',{status:'queued'},{id:'resp_1',status:'completed',output:[{type:'reasoning'}]},{id:'resp_1',status:'future'}]){const {adapter,call}=invocation(async()=>json(body));await assert.rejects(adapter.start(call),e=>e.category==='malformed_response')}});
 test('check classifies HTTP, network, timeout, and validates task IDs',async()=>{for(const [status,category] of [[401,'authentication_failed'],[403,'permission_denied'],[404,'provider_rejected'],[429,'rate_limited'],[500,'provider_unavailable']]){const {adapter,call}=invocation(async()=>json({},status));await assert.rejects(adapter.check('resp_1',call),e=>e.category===category)}const network=invocation(async()=>{throw new Error('private')});await assert.rejects(network.adapter.check('resp_1',network.call),e=>e.category==='provider_unavailable');const timeout=invocation(()=>new Promise(()=>{}));await assert.rejects(timeout.adapter.check('resp_1',timeout.call),e=>e.category==='provider_timeout');await assert.rejects(network.adapter.check('../secret',network.call),e=>e.category==='configuration_invalid')});
 test('connection test uses only fixed foreground inputs and returns a bounded safe preview',async()=>{let outbound;const {adapter,call}=invocation(async(url,init)=>{outbound={url:String(url),headers:init.headers,body:JSON.parse(init.body)};return json(completed('resp_test',`  OK${'!'.repeat(150)}  `))});assert.deepEqual(await adapter.testConnection(call.connection),{ok:true,outputText:`OK${'!'.repeat(98)}`});assert.equal(outbound.url,'https://api.openai.com/v1/responses');assert.equal(outbound.headers.authorization,'Bearer test-credential');assert.deepEqual(outbound.body,{model:'gpt-configured',input:'Reply exactly with OK.',store:false});assert.equal('tools' in outbound.body,false);assert.equal('background' in outbound.body,false);assert.equal(JSON.stringify(outbound.body).includes('test-credential'),false)});
-test('connection test safely classifies provider and transport failures',async()=>{for(const [status,category,message] of [[400,'provider_rejected','Configured model was rejected.'],[401,'authentication_failed','Authentication failed.'],[403,'permission_denied','Permission denied.'],[429,'rate_limited','Provider rate limited.'],[500,'provider_unavailable','Provider temporarily unavailable.']]){const {adapter,call}=invocation(async()=>json({error:{message:'raw private failure'}},status));assert.deepEqual(await adapter.testConnection(call.connection),{ok:false,category,safeMessage:message})}const timeout=invocation(()=>new Promise(()=>{}));assert.deepEqual(await timeout.adapter.testConnection(timeout.call.connection),{ok:false,category:'provider_timeout',safeMessage:'Connection test timed out.'});const malformed=invocation(async()=>json({id:'resp_test',status:'completed',output:[{type:'reasoning'}]}));assert.deepEqual(await malformed.adapter.testConnection(malformed.call.connection),{ok:false,category:'malformed_response',safeMessage:'Provider returned an invalid response.'})});
+test('connection test safely classifies provider and transport failures',async()=>{
+ for(const [status,category,message] of [[400,'provider_rejected','Configured model was rejected.'],[401,'authentication_failed','Authentication failed.'],[403,'permission_denied','Permission denied.'],[429,'rate_limited','Provider rate limited.'],[500,'provider_unavailable','Provider temporarily unavailable.']]){
+  const {adapter,call}=invocation(async()=>json({error:{message:'raw private failure'}},status));
+  assert.deepEqual(await adapter.testConnection(call.connection),{ok:false,category,safeMessage:message,
+   executionEvidence:{component:'worker',cause:'http_rejected',upstreamStatus:status}});
+ }
+ const timeout=invocation(()=>new Promise(()=>{}));
+ assert.deepEqual(await timeout.adapter.testConnection(timeout.call.connection),{ok:false,category:'provider_timeout',safeMessage:'Connection test timed out.',
+  executionEvidence:{component:'worker',cause:'timeout',upstreamStatus:undefined,outcome:'unconfirmed'}});
+ const malformed=invocation(async()=>json({id:'resp_test',status:'completed',output:[{type:'reasoning'}]}));
+ assert.deepEqual(await malformed.adapter.testConnection(malformed.call.connection),{ok:false,category:'malformed_response',safeMessage:'Provider returned an invalid response.',
+  executionEvidence:{component:'worker',cause:'provider_output_missing',upstreamStatus:200}});
+});
+
+test('cancellation preserves the observed status and operation identity when the body times out',async()=>{
+ let requests=0;
+ const {adapter,call}=invocation(async(_url,init)=>{
+  requests++;
+  assert.equal(init.redirect,'manual');
+  assert.match(new Headers(init.headers).get('x-client-request-id'),/^adt-[a-f0-9]{40}$/);
+  return new Response(new ReadableStream({start(controller){
+    init.signal.addEventListener('abort',()=>controller.error(new Error('private cancellation body')),{once:true});
+  }}),{headers:{'x-request-id':'req_cancel'}});
+ });
+ await assert.rejects(adapter.cancel('resp_1',call),error=>{
+  assert.equal(error.category,'provider_timeout');
+  assert.deepEqual(error.executionEvidence,{component:'worker',cause:'timeout',upstreamStatus:200,outcome:'unconfirmed'});
+  assert.equal(error.transportDiagnostics.requestId,'req_cancel');
+  assert.doesNotMatch(JSON.stringify(error),/private cancellation body/);return true;
+ });
+ assert.equal(requests,1);
+});
 
 test('start correlation is stable, attempt-specific, content-independent, and captures allowlisted response metadata',async()=>{const headers=[];const fetcher=async(_url,init)=>{headers.push(new Headers(init.headers));return new Response(JSON.stringify({id:'resp_ok',status:'queued'}),{status:200,headers:{'content-type':'application/json','x-request-id':'req_example','openai-processing-ms':'123','x-secret':'never'}})};const first=invocation(fetcher),same=invocation(fetcher),different=invocation(fetcher);different.call.attempt=2;different.call.masterPrompt='credential and prompt changed';different.call.inputText='private input';different.call.connection.credential='different-secret';const a=await first.adapter.start(first.call),b=await same.adapter.start(same.call),c=await different.adapter.start(different.call),ids=headers.map(h=>h.get('x-client-request-id'));assert.equal(ids[0],ids[1]);assert.notEqual(ids[0],ids[2]);assert.match(ids[0],/^adt-[a-f0-9]{40}$/);assert.equal(ids.some(id=>id.includes('private')||id.includes('secret')),false);assert.deepEqual(a.transportDiagnostics,{clientRequestId:ids[0],requestId:'req_example',httpStatus:200,elapsedMs:a.transportDiagnostics.elapsedMs,processingMs:123,outcome:'response_received'});assert.ok(a.transportDiagnostics.elapsedMs>=0);assert.equal(JSON.stringify(a.transportDiagnostics).includes('never'),false);assert.equal(b.transportDiagnostics.clientRequestId,ids[1]);assert.equal(c.transportDiagnostics.clientRequestId,ids[2])});
 test('start timeout and network failures retain only safe ambiguity diagnostics and issue one POST',async()=>{for(const [fetcher,outcome] of [[()=>new Promise(()=>{}),'timeout'],[async()=>{throw new Error('socket credential prompt secret')},'network_error']]){let posts=0;const wrapped=async(...args)=>{posts++;return fetcher(...args)},value=invocation(wrapped);await assert.rejects(value.adapter.start(value.call),error=>{assert.equal(error.category,'provider_start_ambiguous');assert.equal(error.transportDiagnostics.outcome,outcome);assert.match(error.transportDiagnostics.clientRequestId,/^adt-/);assert.ok(error.transportDiagnostics.elapsedMs>=0);assert.equal(error.transportDiagnostics.requestId,undefined);assert.equal(JSON.stringify(error).includes('socket credential prompt secret'),false);return true});assert.equal(posts,1)}});

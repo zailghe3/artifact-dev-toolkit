@@ -1,7 +1,7 @@
 import {z} from "zod";
 import {requireApiRepositoryAccess} from "@/lib/auth";
 import {createKnowledgeProposalStore,createKnowledgeRepository,knowledgeOverlap} from "@/lib/advisor-knowledge-services";
-import {knowledgeError} from "@/lib/advisor-knowledge-http";
+import {knowledgeError,knowledgeRuntimeFailure} from "@/lib/advisor-knowledge-http";
 import {readBoundedJson} from "@/lib/bounded-json";
 import {noStoreHeaders} from "@/lib/auth-core";
 import {recheckRetainedVerification} from "@/lib/workflow-proposal-services";
@@ -34,7 +34,10 @@ export async function POST(request:Request,{params}:{params:Promise<{id:string}>
   if(proposal.revision!==body.revision)throw Error("knowledge_review_required");
   const retained=z.uuid().safeParse(proposal.document.metadata.id.replace(/^verification-/,""));
   if(proposal.document.metadata.id.startsWith("verification-")&&retained.success&&proposal.document.metadata.stage==="verified"&&proposal.document.metadata.status!=="superseded"){
-   try{await recheckRetainedVerification(auth.access,retained.data)}catch{throw Error("knowledge_verification_unconfirmed")}
+   try{await recheckRetainedVerification(auth.access,retained.data)}catch(error){
+    const {stage:_,...executionEvidence}=knowledgeRuntimeFailure(error);
+    throw Object.assign(Error("knowledge_verification_unconfirmed"),{executionEvidence});
+   }
   }
   const repository=createKnowledgeRepository(auth.access);
   return Response.json(await store.publish(id,body.revision,body.reviewToken,(document,sha,actor)=>repository.publish(document,sha,actor)),{headers:noStoreHeaders});

@@ -223,6 +223,33 @@ test("safe Runner collector retains capability and other observations when auth 
   assert.deepEqual(calls.sort(), ["control", "environments", "jobs"].sort());
 });
 
+test("unconfirmed Runner reads carry their own safe component, cause and reference to the check", async () => {
+  const incidentId = "12345678-1234-4321-8765-123456789abc";
+  const authFailure = new CodexRunnerError("runner_unavailable", undefined, "app_server_unavailable", {
+    origin: "app_server", failureCause: "app_server_rpc_timeout", incidentId, private: "private upstream data",
+  });
+  const fixture = {
+    capabilities: async () => connection().capabilities,
+    authStatus: async () => { throw authFailure; },
+    controlStatus: async () => runner().control.value,
+    environments: async () => [readyEnvironment.environment],
+    workspaceDiagnostics: async () => { throw new CodexRunnerError("runner_unavailable", "dns_failure"); },
+    sandboxDiagnostics: async () => null,
+    jobs: async () => { throw new CodexRunnerError("invalid_response"); },
+  };
+  const logs = [];
+  const result = await collectSafeRunnerDiagnostics({clientFactory: () => fixture, logger: value => logs.push(value)});
+  assert.deepEqual(result.authentication.failure, {category: "runner_unavailable", transport: undefined,
+    origin: "app_server", failureCause: "app_server_rpc_timeout", incidentId});
+  const checks = runnerDiagnosticChecks(result);
+  const get = id => checks.find(item => item.id === id).status;
+  assert.match(get("runner-authentication").description, new RegExp(incidentId));
+  assert.match(get("runner-authentication").description, /did not respond before the deadline/);
+  assert.match(get("runner-environment-dev-workspace").description, /dns failure/);
+  assert.equal(get("runner-operations").label, "Unknown");
+  assert.doesNotMatch(JSON.stringify({checks, result, logs}), /private upstream data/);
+});
+
 test("unified Runner collection probes sandbox only for known integrated enabled environments", async () => {
   const run = async ({ role, controlFails = false, enabled = true }) => {
     const calls = [], client = {

@@ -6,7 +6,10 @@ import {join} from 'node:path';
 import {knowledgePath,isKnowledgePath,parseKnowledge,serializeKnowledge,knowledgeDocumentSchema,MAX_KNOWLEDGE_BYTES} from '../lib/advisor-knowledge.ts';
 import {validateExternalArtifactRepository} from '../lib/external-artifact-repository.ts';
 import {classifyArtifactPath,isSupportedArtifactMutationPath} from '../lib/repository-layout.ts';
-import {KnowledgeProposalStore} from '../lib/advisor-knowledge-proposals.ts';
+import {KnowledgeProposalStore,publishClaimedKnowledge} from '../lib/advisor-knowledge-proposals.ts';
+import {GitHubKnowledgeRepository} from '../lib/advisor-knowledge-repository.ts';
+import {classifyKnowledgeFailure} from '../adt-runtime/src/knowledge-search-contract.ts';
+import {postgresOperationFailure} from '../adt-runtime/src/provider-execution.ts';
 import {context,database} from './support/advisor-fixtures.mjs';
 import {document,knowledgeFixture} from './support/knowledge-fixture.mjs';
 const actor={githubId:123,login:'reviewer',sessionId:'browser-session'};
@@ -62,6 +65,57 @@ test('concurrent creates/edits, transport uncertainty and malformed success neve
  const doc=document(),f=knowledgeFixture();const results=await Promise.allSettled([f.repository.publish(doc,null,'reviewer'),f.repository.publish(doc,null,'reviewer')]);assert.equal(results.filter(v=>v.status==='fulfilled').length,1);
  for(const options of [{writeThrow:true},{writeStatus:503},{writeBody:{content:{},commit:{}}},{writeBody:{content:{path:knowledgePath(doc.metadata.id),sha:'new'},commit:{sha:'new',html_url:'https://evil.invalid/commit/new'}}}]){const x=knowledgeFixture(options);await assert.rejects(x.repository.publish(doc,null,'reviewer'),/knowledge_publish_uncertain/);assert.equal(x.writes.length,1)}
  for(const code of [409,422])await assert.rejects(knowledgeFixture({writeStatus:code}).repository.publish(doc,null,'reviewer'),/knowledge_conflict/);
+});
+
+test('knowledge reads preserve GitHub transport, HTTP, JSON and schema distinctions', async () => {
+ const secret='private response passed only to the fixture';
+ const scenarios=[
+  [() => { throw new TypeError(secret, { cause: Object.assign(new Error(secret), {code:'ENOTFOUND'}) }); }, 'dns_failure', undefined],
+  [() => new Response(secret,{status:429}), 'http_rejected', 429],
+  [() => new Response('{' + secret), 'response_json_invalid', 200],
+  [() => Response.json({secret}), 'response_schema_invalid', 200],
+ ];
+ for(const [reply,cause,upstreamStatus] of scenarios){
+  const source=new GitHubKnowledgeRepository(context,async()=>({token:secret,permissions:{contents:'read'}}),async(_url,init)=>{
+   assert.equal(init.redirect,'manual');return reply();
+  });
+  await assert.rejects(source.search({}),failure=>{
+   const report=classifyKnowledgeFailure(failure,'repository','knowledge_repository_read_failed');
+   assert.equal(report.cause,cause);assert.equal(report.upstreamStatus,upstreamStatus);
+   assert.equal(report.component,'github');assert.doesNotMatch(JSON.stringify(failure),new RegExp(secret));return true;
+  });
+ }
+});
+
+test('failed knowledge publication evidence survives a fresh proposal reader', async t => {
+ const db=await database(t),store=new KnowledgeProposalStore(db,context,actor),doc=document();
+ const draft=await store.save({document:doc,expectedSha:null});
+ const review=await store.review(draft.id,draft.revision);
+ const upstream=knowledgeFixture({writeStatus:503});
+ await assert.rejects(store.publish(draft.id,draft.revision,review.reviewToken,(...args)=>upstream.repository.publish(...args)),failure=>{
+  assert.equal(failure.message,'knowledge_publish_uncertain');
+  assert.equal(failure.executionEvidence.cause,'http_rejected');
+  return true;
+ });
+ const recovered=await new KnowledgeProposalStore(db,context,actor).get(draft.id);
+ assert.equal(recovered.state,'uncertain');
+ assert.deepEqual(recovered.publication.failure,{component:'github',operation:'repository_definition_write',
+  cause:'http_rejected',upstreamStatus:503,outcome:'unconfirmed'});
+ assert.equal(upstream.writes.length,1);
+});
+
+test('knowledge write acknowledgement and persistence failure have separate outcomes', async () => {
+ const secret='private persistence context';
+ const store={claimPublication:async()=>({document:document(),expectedSha:null,actor:'reviewer'}),
+  finishPublication:async()=>{throw Object.assign(new Error(secret),{[postgresOperationFailure]:true,code:'postgres_timeout'})}};
+ const check=async(publisher,expected)=>assert.rejects(publishClaimedKnowledge(store,'id',1,'review',publisher),failure=>{
+  assert.equal(failure.message,'knowledge_publish_uncertain');
+  for(const [key,value] of Object.entries(expected))assert.equal(failure.executionEvidence[key],value);
+  assert.doesNotMatch(JSON.stringify(failure),new RegExp(secret));return true;
+ });
+ await check(async()=>({fileSha:'a'.repeat(40)}),{cause:'knowledge_publication_persistence_failed',secondaryCause:'postgres_timeout',outcome:'completed'});
+ await check(async()=>{throw Object.assign(new Error(secret),{executionEvidence:{cause:'dns_failure'}})},
+  {cause:'dns_failure',secondaryCause:'postgres_timeout',outcome:'unconfirmed'});
 });
 test('persisted proposals require fresh per-revision, per-session, single-use consent; text and saved drafts never count as approval',async t=>{
  const db=await database(t),store=new KnowledgeProposalStore(db,context,actor),doc=document();let writes=0;

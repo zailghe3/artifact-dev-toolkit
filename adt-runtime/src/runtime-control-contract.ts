@@ -73,6 +73,7 @@ export const dependencyObservationSchema = z.object({
   status: z.enum(["available", "unavailable", "not_verified"]),
   elapsedMs: z.number().int().nonnegative().optional(),
   result: z.enum(["storage_query_unavailable", "storage_data_invalid"]).optional(),
+  cause: managementFailureCauseSchema.optional(),
 }).strict();
 export const managementDependenciesSchema = z.object({
   postgres: dependencyObservationSchema,
@@ -313,7 +314,8 @@ export type ProviderReadinessCause = NonNullable<ProviderReadiness["readinessCau
 
 export const runtimeControlSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("runs.health"), repositoryId, scope: repositoryContextSchema }).strict(),
-  z.object({ operation: z.literal("runs.diagnose"), repositoryId, scope: repositoryContextSchema }).strict(),
+  z.object({ operation: z.literal("runs.diagnose"), repositoryId, scope: repositoryContextSchema,
+    includeFailureCauses: z.literal(true).optional() }).strict(),
   z.object({ operation: z.literal("runs.list"), repositoryId, limit: z.number().int().min(1).max(100) }).strict(),
   z.object({ operation: z.literal("runs.detail"), repositoryId, runId }).strict(),
   z.object({ operation: z.literal("runs.find"), repositoryId, key: z.string().min(1).max(128) }).strict(),

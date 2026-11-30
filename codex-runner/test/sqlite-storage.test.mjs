@@ -14,6 +14,28 @@ test("mount classification selects the deepest mount and rejects network SQLite 
 
 test("legacy bootstrap copies sidecars, preserves source, and never overwrites initialized state",async()=>{const f=await fixture();try{await writeFile(join(f.value.codexHome,"state.sqlite"),"db");await writeFile(join(f.value.codexHome,"state.sqlite-wal"),"wal");await bootstrapLegacySqlite(f.value);assert.equal(await readFile(join(f.value.sqliteHome,"state.sqlite-wal"),"utf8"),"wal");assert.equal(await readFile(join(f.value.codexHome,"state.sqlite"),"utf8"),"db");await writeFile(join(f.value.sqliteHome,"state.sqlite"),"local");await bootstrapLegacySqlite(f.value);assert.equal(await readFile(join(f.value.sqliteHome,"state.sqlite"),"utf8"),"local")}finally{await f.cleanup()}});
 
+test("bootstrap retains promotion and rollback causes and refuses to reuse a partial copy", async t => {
+  const f=await fixture();t.after(f.cleanup);
+  await writeFile(join(f.value.codexHome,"one.sqlite"),"one");
+  await writeFile(join(f.value.codexHome,"two.sqlite"),"two");
+  const secret="private bootstrap path";
+  await assert.rejects(bootstrapLegacySqlite(f.value,{copyFile,writeFile,
+    rename:async(source,target)=>{
+      if(target.endsWith("two.sqlite"))throw Object.assign(new Error(secret),{code:"ENOSPC"});
+      return rename(source,target);
+    },
+    remove:async(path,options)=>{
+      if(path.endsWith("one.sqlite"))throw Object.assign(new Error(secret),{code:"EACCES"});
+      return rm(path,options);
+    },
+  }),error=>{
+    assert.equal(error.details.failureCause,"filesystem_full");
+    assert.equal(error.details.secondaryCause,"filesystem_permission_denied");
+    assert.doesNotMatch(JSON.stringify(error),new RegExp(secret));return true;
+  });
+  await assert.rejects(bootstrapLegacySqlite(f.value),error=>error.details.failureCause==="sqlite_bootstrap_cleanup_failed");
+});
+
 for(const failure of ["promotion","marker"])test(`bootstrap ${failure} failure removes every introduced file and is retryable`,async()=>{const f=await fixture();try{await writeFile(join(f.value.codexHome,"one.sqlite"),"one");await writeFile(join(f.value.codexHome,"two.sqlite"),"two");let promotions=0;const operations={copyFile,writeFile,rename:async(source,target)=>{if(failure==="promotion"&&++promotions===2)throw new Error("injected");if(failure==="marker"&&source.endsWith(".adt-bootstrap-v1"))throw new Error("injected");return rename(source,target)}};await assert.rejects(bootstrapLegacySqlite(f.value,operations),/sqlite_bootstrap_failed/);assert.deepEqual(await readdir(f.value.sqliteHome),[]);await bootstrapLegacySqlite(f.value);assert.deepEqual((await readdir(f.value.sqliteHome)).sort(),[".adt-bootstrap-v1","one.sqlite","two.sqlite"])}finally{await f.cleanup()}});
 
 test("online backups are standalone, checksummed, retained, and traversal is rejected",async(t)=>{try{execFileSync("sqlite3",["-version"],{stdio:"ignore"})}catch{return t.skip("sqlite3 unavailable")};const f=await fixture();try{await mkdir(f.value.sqliteHome,{recursive:true});sqlite(join(f.value.sqliteHome,"state.sqlite"),"PRAGMA journal_mode=WAL; CREATE TABLE value(v); INSERT INTO value VALUES('safe');");const manager=new SqliteStorageManager(f.value,"0.159.3"),first=await manager.createBackup(),second=await manager.createBackup(),third=await manager.createBackup(),listed=await manager.list();assert.equal(listed.length,2);assert.equal(listed[0].backupId,third.backupId);assert.ok(!listed.some(x=>x.backupId===first.backupId));const files=await readdir(join(f.value.sqliteBackupRoot,second.backupId));assert.ok(files.includes("manifest.json"));assert.ok(!files.some(x=>x.endsWith("-wal")||x.endsWith("-shm")));assert.equal(sqlite(join(f.value.sqliteBackupRoot,second.backupId,"state.sqlite"),"PRAGMA integrity_check;"),"ok");await assert.rejects(()=>manager.restore("../../etc",{closeAndWait:async()=>{},ready:async()=>true}),/invalid_backup_id/)}finally{await f.cleanup()}});

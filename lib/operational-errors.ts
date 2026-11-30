@@ -4,6 +4,7 @@ import {
 } from "./artifact-repository.ts";
 import { CatalogueCacheUnavailableError, CatalogueSnapshotCorruptError } from "./artifact-catalogue.ts";
 import type { ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
+import { noStoreHeaders } from "./auth-core.ts";
 
 export type OperationalCategory = "authentication_required" | "repository_authorization_denied" | "github_app_not_installed" | "repository_configuration_invalid" | "repository_not_found" | "branch_not_found" | "repository_read_permission_required" | "repository_write_permission_required" | "github_rate_limited" | "github_temporarily_unavailable" | "artifact_repository_invalid" | "catalogue_cache_unavailable" | "catalogue_cache_corrupt" | "unexpected_error";
 export type OperationalState = { category: OperationalCategory; title: string; explanation: string; guidance: string; retry: boolean; status: number; executionDiagnostic?: ExecutionFailureEvidence };
@@ -43,3 +44,13 @@ export function mapOperationalError(error: unknown): OperationalState {
   return operationalState("unexpected_error");
 }
 export function isExpectedOperationalError(error: unknown) { return mapOperationalError(error).category !== "unexpected_error"; }
+
+export function artifactPreviewFailure(error: unknown) {
+  const state = mapOperationalError(error);
+  if (state.category !== "unexpected_error") return Response.json({ error: state.title, code: state.category,
+    executionDiagnostic: state.executionDiagnostic }, { status: state.status, headers: noStoreHeaders });
+  const requestId = crypto.randomUUID();
+  console.info(JSON.stringify({ event: "artifact_preview_failed", requestId }));
+  return Response.json({ error: "Preview could not be generated", code: "internal_error", requestId },
+    { status: 500, headers: noStoreHeaders });
+}

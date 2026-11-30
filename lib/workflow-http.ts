@@ -149,7 +149,7 @@ export function workflowError(error:unknown){
   const mapped=Object.hasOwn(managementFailures,code)?managementFailures[code]:{status:operation.status,message:operation.error};
   const cause=observation?.cause?managementCauses[observation.cause]:undefined;
   const execution=observation?.execution;
-  const compensation=execution?.secondaryCause;
+  const compensation=code==="vault_persistence_failed"&&execution?.secondaryCause;
   const dependencyMessage=execution?.upstreamStatus===401?"The upstream service rejected its credential.":
    execution?.upstreamStatus===403?"The upstream service denied this operation.":
    execution?.upstreamStatus===429?"The upstream service rate limited this operation.":

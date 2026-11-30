@@ -619,7 +619,11 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
     const failed = await submit(make(retryTarget, 'Start a run that can fail.'));
     let retryThread = await wait(failed.conversationId, 'failed');
     const staleHead = retryThread.head;
-    assert.equal(retryThread.retryEligible, true);
+    if (!retryThread.retryEligible) {
+      const failedRun = await inspect(failed.runId);
+      assert.fail(JSON.stringify({ category: failedRun.run.failureCode, orchestration: failedRun.run.orchestrationDiagnostics,
+        attempts: failedRun.attempts.map(({stepId,status,failureCategory}) => ({stepId,status,failureCategory})) }));
+    }
     await command('runs.retry', { runId: failed.runId });
     retryThread = await wait(failed.conversationId, 'failed');
     assert.equal(retryThread.head.generation, 2);
