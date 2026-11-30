@@ -22,7 +22,7 @@ test("connection operation renders bounded Runner feedback without remote fields
  await act(()=>connect.props.onClick());
  const output=JSON.stringify(view.toJSON());
  assert.match(output,/temporarily rate limited/);
- assert.match(output,/app server rpc timeout/);
+ assert.match(output,/Codex App Server did not respond before the deadline/);
  assert.doesNotMatch(output,/private-token/);
 });
 test("connection UI is focused on connection management",async()=>{const source=await readFile(new URL("../components/CodexRunnerConnection.tsx",import.meta.url),"utf8");for(const token of ["Connect ChatGPT","Disconnect / Logout","Diagnostics &amp; maintenance","target=\"_blank\"","rel=\"noreferrer\""])assert.match(source,new RegExp(token));for(const removed of ["Test Codex","Run auth diagnostics","Codex native libc","IPv4 TLS"])assert.doesNotMatch(source,new RegExp(removed));assert.match(source,/setInterval/);assert.doesNotMatch(source,/dangerouslySetInnerHTML/)});

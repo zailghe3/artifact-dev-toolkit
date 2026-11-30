@@ -1,6 +1,7 @@
 import expectedRelease from '../release.json' with {type:'json'};
 import {AGENT_SECURITY_PATH} from "../dist/agent-contract.js";
 import {RUNTIME_CONTROL_PATH} from "../dist/runtime-control-contract.js";
+import {PostgresOperationError} from "../dist/postgres.js";
 import test from 'node:test';import {createServer as createHttpServer} from 'node:http';import assert from 'node:assert/strict';import {generateKeyPairSync,createPublicKey,webcrypto} from 'node:crypto';
 import {access} from 'node:fs/promises';import {isAbsolute} from 'node:path';
 import {Agent,ModelRefusalError,ModelTimeoutError,Runner} from '@openai/agents';import {ScriptedModel,assistantMessage,functionCall} from '@openai/agents/testing';import OpenAI from 'openai';
@@ -11,6 +12,44 @@ async function wrap(credential='provider-secret',id=keyId,aadValue=`${PROTOCOL_V
 function headers(method,path,body,nonce='abcdefghijklmnop'){const timestamp=String(Date.now()),digest=sha256(body);return{'x-adt-protocol':PROTOCOL_VERSION,'x-adt-timestamp':timestamp,'x-adt-nonce':nonce,'x-adt-content-sha256':digest,'x-adt-signature':signature(auth,method,path,timestamp,nonce,digest),'content-type':'application/json'}}
 async function fixtureWith(extra={}){const observed={},model=new ScriptedModel([[assistantMessage('bounded output')]]),runtime=await createRuntimeServer({host:'127.0.0.1',port:0,authSecret:auth,privateKeyPem:privateKey,revision:'revision-test',...extra,factories:{client:c=>{observed.client=c;return new OpenAI(c)},provider:c=>{observed.provider=c;return{getModel:async()=>model,close:async()=>{observed.closed=true}}},runner:c=>{observed.runner=c;return new Runner(c)},agent:c=>{observed.agent=c;return new Agent(c)},...extra.factories}});await runtime.listen();const address=runtime.server.address(),base=`http://127.0.0.1:${address.port}`;return{runtime,base,observed,model}}
 async function fixture(){return fixtureWith()}
+test('signed readiness preserves the PostgreSQL probe cause and a derived reference',async t=>{
+ const events=[];
+ let probe=()=>false;
+ const f=await fixtureWith({operationalDatabaseReady:async()=>probe(),logger:event=>events.push(event)});
+ t.after(()=>f.runtime.close());
+ const health=await fetch(f.base+'/healthz');
+ assert.equal(health.status,503);
+ assert.deepEqual(await health.json(),{ok:false});
+ for(const cause of ['postgres_installation_invalid','postgres_permission_denied']){
+  if(cause==='postgres_permission_denied')probe=()=>{throw new PostgresOperationError(cause,Error('private schema text'))};
+  const requestNonce=crypto.randomUUID();
+  const response=await fetch(f.base+READINESS_PATH,{headers:headers('GET',READINESS_PATH,'',requestNonce)});
+  assert.equal(response.status,503);
+  const wire=await response.json();
+  assert.deepEqual(wire.error.evidence,{component:'adt_runtime',operation:'runtime_readiness',cause,outcome:'not_started'});
+  assert.equal(wire.error.providerExecutionEntered,false);
+  assert.equal(events.at(-1).cause,cause);
+  assert.equal(events.at(-1).requestId,sha256(requestNonce).slice(0,32));
+  assert.doesNotMatch(JSON.stringify([wire,events]),/private schema text/);
+  assert.ok(!JSON.stringify([wire,events]).includes(requestNonce));
+ }
+});
+test('response stream storage failure records a bounded cause independently of successful execution',async t=>{
+ const events=[];
+ const f=await fixtureWith({logger:event=>events.push(event),responseStreams:{writer:async()=>{
+  throw new PostgresOperationError('postgres_permission_denied',Error('private stream SQL'));
+ }}});
+ t.after(()=>f.runtime.close());
+ const body=JSON.stringify({...request,credential:await wrap()});
+ const response=await fetch(f.base+EXECUTE_PATH,{method:'POST',headers:headers('POST',EXECUTE_PATH,body),body});
+ assert.equal(response.status,200);
+ assert.equal((await response.json()).result.outputText,'bounded output');
+ const diagnostic=events.find(event=>event.event==='runtime_response_stream_unavailable');
+ assert.equal(diagnostic.stage,'admission');
+ assert.equal(diagnostic.cause,'postgres_permission_denied');
+ assert.equal(diagnostic.requestId,request.requestId);
+ assert.doesNotMatch(JSON.stringify(events),/private stream SQL|provider-secret/);
+});
 test('image-owned build revision takes precedence while local development retains an explicit fallback',()=>{assert.equal(runtimeBuildRevision({ADT_RUNTIME_REVISION:'operator-stale-secret'},()=> 'built-sha\n'),'built-sha');assert.equal(runtimeBuildRevision({ADT_RUNTIME_REVISION:'local-revision'},()=>{throw new Error('no image file')}),'local-revision');assert.equal(runtimeBuildRevision({},()=>{throw new Error('no image file')}),'development')});
 test('official SDK boundary preserves isolated hardened invocation settings',async()=>{const observed={},model=new ScriptedModel([[assistantMessage('  exact SDK output  ')]]);const output=await executeOpenAIAgents({...request,credential:await wrap()},'one-secret',{client:c=>{observed.client=c;return new OpenAI(c)},provider:c=>({getModel:async()=>model,close:async()=>{observed.closed=true}}),runner:c=>{observed.runner=c;return new Runner(c)},agent:c=>{observed.agent=c;return new Agent(c)}});assert.equal(output,'  exact SDK output  ');assert.deepEqual(observed.client,{apiKey:'one-secret',maxRetries:0});assert.equal(observed.runner.tracingDisabled,true);assert.deepEqual(observed.agent.modelSettings,{store:false,parallelToolCalls:false,timeoutMs:30000,maxTokens:321,reasoning:{effort:'high'},text:{verbosity:'low'}});assert.equal(MAX_TURNS,6);assert.equal(MODEL_TIMEOUT_MS,30000);const custom={};await executeOpenAIAgents({...request,executionTimeoutMs:120000,credential:await wrap()},'one-secret',{client:c=>new OpenAI(c),provider:()=>({}),runner:()=>({run:async()=>({finalOutput:'ok'})}),agent:c=>{custom.settings=c.modelSettings;return {}}});assert.equal(custom.settings.timeoutMs,120000);assert.equal(observed.closed,true)});
 test('authenticated encrypted HTTP execution succeeds without plaintext credential transport',async t=>{const f=await fixture();t.after(()=>f.runtime.close());const empty='',ready=await fetch(f.base+READINESS_PATH,{method:'GET',headers:headers('GET',READINESS_PATH,empty,'readiness-nonce-1')}),readiness=await ready.json();assert.equal(readiness.protocolVersion,PROTOCOL_VERSION);assert.equal(readiness.runtimeRevision,'revision-test');assert.equal(readiness.runtimeReleaseRevision,expectedRelease.releaseRevision);assert.ok(readiness.capabilities.includes('mcp:streamable-http:discover'));assert.ok(readiness.capabilities.includes('mcp:streamable-http:call'));assert.equal(readiness.credentialWrappingKeyId,keyId);const payload={...request,credential:await wrap()},body=JSON.stringify(payload);assert.doesNotMatch(body,/provider-secret/);const response=await fetch(f.base+EXECUTE_PATH,{method:'POST',headers:headers('POST',EXECUTE_PATH,body,'execution-nonce-1'),body});assert.equal(response.status,200);assert.equal((await response.json()).result.outputText,'bounded output');assert.equal(f.observed.client.apiKey,'provider-secret');assert.equal(f.observed.client.maxRetries,0)});

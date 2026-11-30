@@ -1,5 +1,6 @@
 import type { PostgresWorkflowDatabase } from "./workflow-database.js";
 import type { ModelStreamIdentity, ResponseDelta, ResponseStream, ResponseStreamBatch } from "./response-stream-contract.js";
+import { postgresFailureCause, type PostgresFailureCause } from "./postgres.js";
 
 type Admission = { run_id: string; generation: number; step_id: string; activation_id: string; iteration: number; attempt: number; fence: string };
 const active = `r.workflow_generation=? AND r.status='running' AND r.cancel_requested_at IS NULL AND r.failure_code IS NULL
@@ -44,7 +45,8 @@ const streamStates = `WITH evidence AS (
 export class ResponseStreams {
   constructor(private readonly db: PostgresWorkflowDatabase) {}
 
-  async writer(key: string | ModelStreamIdentity, turn: number, credential: string, instructions: string) {
+  async writer(key: string | ModelStreamIdentity, turn: number, credential: string, instructions: string,
+    observeFailure?: (cause: PostgresFailureCause) => void) {
     const [runId, nodeId, iteration, attempt, extra] = typeof key === "string" ? key.split(":") : [];
     const byKey = typeof key === "string";
     if (byKey && (extra !== undefined || !/^[a-f0-9-]{36}$/i.test(runId) || !/^[a-z0-9-]{1,256}$/i.test(nodeId) ||
@@ -103,9 +105,9 @@ export class ResponseStreams {
             ...(typeof key === "string" ? [] : [key.continuationId, key.revision])).run();
         updated = Date.now();
         if (!result.meta.changes && state === "provisional" && !content) return;
-      } catch {
-        // Presentation storage must not change the provider or Run outcome.
+      } catch (error) {
         failed = true;
+        observeFailure?.(postgresFailureCause(error) ?? "postgres_query_failed");
       }
     };
     return {

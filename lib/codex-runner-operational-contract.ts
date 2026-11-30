@@ -99,7 +99,7 @@ const codexTestFailureReason = z.enum([
 ]);
 export const codexTestResultSchema = z.discriminatedUnion("ok", [
   z.strictObject({ ok: z.literal(true), durationMs: z.int().min(0).max(60_000) }),
-  z.strictObject({ ok: z.literal(false), reason: codexTestFailureReason }),
+  z.strictObject({ ok: z.literal(false), reason: codexTestFailureReason, evidence: failure.optional() }),
 ]);
 export type CodexTestFailureReason = z.infer<typeof codexTestFailureReason>;
 export type CodexTestResult = z.infer<typeof codexTestResultSchema>;

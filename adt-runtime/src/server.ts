@@ -59,6 +59,14 @@ export async function createRuntimeServer(options:Options){
  const wrappingPublicKey=createPublicKey(options.privateKeyPem).export({type:"spki",format:"pem"}).toString();
  const replays=new ReplayCache(),securityRuntime=options.adrianRuntime??adrian,log=options.logger??(event=>process.stdout.write(`${JSON.stringify(event)}\n`));let shuttingDown=false;
  const emit=(event:string,fields:Record<string,unknown>)=>log({event,protocolVersion:PROTOCOL_VERSION,runtimeRevision:options.revision,...fields});
+ const streamWriter=async(operation:string,requestId:string|undefined,...input:Parameters<ResponseStreams["writer"]>)=>{
+  const observe=(stage:"admission"|"persistence",cause:NonNullable<ReturnType<typeof postgresFailureCause>>)=>{
+   try{emit("runtime_response_stream_unavailable",{operation,requestId,stage,cause})}catch{/* Diagnostic reporting is independent of execution. */}
+  };
+  const [key,turn,credential,instructions]=input;
+  try{return await options.responseStreams?.writer(key,turn,credential,instructions,cause=>observe("persistence",cause))}
+  catch(error){observe("admission",postgresFailureCause(error)??"postgres_query_failed");return undefined}
+ };
  const server=createServer(async(req,res)=>{const started=Date.now();res.setHeader("x-content-type-options","nosniff");const path=URL.parse(req.url??"/","http://runtime.invalid")?.pathname??"",agentOperation=path===AGENT_PROGRESS_PATH?"model_progression":path===AGENT_TOOL_PATH?"tool_execution":path===AGENT_SECURITY_PATH?"security_decision":undefined,operation=agentOperation??(path===PROVIDER_MODELS_PATH?"provider_models":path===READINESS_PATH?"readiness":(path===EXECUTE_PATH||path===PROVIDER_EXECUTE_PATH)?"execute":path===SECURITY_TEST_PATH?"security_test":path===MCP_DISCOVER_PATH?"mcp_discover":path===MCP_CALL_PATH?"mcp_call":path===LANGGRAPH_EXECUTE_PATH?"langgraph_advance":path===EXECUTION_PATH_DIAGNOSTIC_PATH?"execution_path_diagnostic":path===REDEPLOY_PATH?"infrastructure_redeploy":"unsupported");
   if(req.method==="GET"&&path==="/healthz"){
    const ok=!shuttingDown && (await options.operationalDatabaseReady?.().catch(()=>false) ?? true);
@@ -171,8 +179,17 @@ export async function createRuntimeServer(options:Options){
   if(!authenticate(req.headers,req.method??"",path,raw,options.authSecret,replays,options.now?.())){emit("runtime_request_rejected",{operation,result:"authentication_failed",httpStatus:401,elapsedMs:Date.now()-started,providerExecutionEntered:false});return error(res,401,"runtime_authentication_failed","authentication_failed","Runtime request authentication failed.")}
   if(req.headers["x-adt-protocol"]!==PROTOCOL_VERSION){emit("runtime_request_rejected",{operation,result:"protocol_incompatible",httpStatus:409,elapsedMs:Date.now()-started,providerExecutionEntered:false});return error(res,409,"protocol_incompatible","configuration_invalid","Runtime protocol is incompatible.")}
   if(req.method==="GET"&&path===READINESS_PATH){
-   if(options.operationalDatabaseReady && !await options.operationalDatabaseReady().catch(()=>false))
-    return error(res,503,"runtime_unavailable","connection_unavailable","Runtime PostgreSQL is unavailable.");
+   if(options.operationalDatabaseReady){
+    let cause:ExecutionFailureEvidence["cause"]|undefined;
+    try{if(!await options.operationalDatabaseReady())cause="postgres_installation_invalid"}
+    catch(value){cause=postgresFailureCause(value)??"postgres_query_failed"}
+    if(cause){
+     const evidence:ExecutionFailureEvidence={component:"adt_runtime",operation:"runtime_readiness",cause,outcome:"not_started"};
+     emit("runtime_readiness_failed",{operation,requestId:managementRequestId(req.headers["x-adt-nonce"]),cause,httpStatus:503,
+      elapsedMs:Date.now()-started,providerExecutionEntered:false});
+     return error(res,503,"runtime_unavailable","connection_unavailable","Runtime PostgreSQL is unavailable.",false,undefined,evidence);
+    }
+   }
    const redeployTargets=(['runtime','runner'] as const).filter(target=>redeployAvailable(target,options.redeploy??{}));emit("runtime_readiness_succeeded",{operation,requestId:managementRequestId(req.headers["x-adt-nonce"]),httpStatus:200,elapsedMs:Date.now()-started,providerExecutionEntered:false});return safe(res,200,{protocolVersion:PROTOCOL_VERSION,runtimeRevision:options.revision,runtimeReleaseRevision:RUNTIME_RELEASE.releaseRevision,capabilities:[AGENT_PROGRESS_CAPABILITY,PROVIDER_MODELS_CAPABILITY,PROVIDER_EXECUTION_CAPABILITY,...PROVIDER_CAPABILITIES,"tool:artifact-search",MCP_DISCOVERY_CAPABILITY,MCP_CALL_CAPABILITY,LANGGRAPH_GRAPH_CAPABILITY,LANGGRAPH_APPROVAL_CAPABILITY,LANGGRAPH_CONTEXT_SELECTION_CAPABILITY,...(options.control?[WORKFLOW_INTERACTION_CAPABILITY,ADVISOR_EVIDENCE_CAPABILITY]:[]),...(options.responseStreams?[RESPONSE_STREAM_CAPABILITY]:[]),EXECUTION_PATH_DIAGNOSTIC_CAPABILITY,"execution-timeout",ADRIAN_SECURITY_CAPABILITY,ADRIAN_SECURITY_TEST_CAPABILITY,REDEPLOY_CAPABILITY],redeployTargets,credentialWrappingKeyId:keyId,credentialWrappingPublicKey:wrappingPublicKey})}
   if(req.method==="POST"&&agentOperation){
    let request;try{const value=JSON.parse(raw.toString("utf8"));request=(path===AGENT_PROGRESS_PATH?progressWireSchema:path===AGENT_TOOL_PATH?exactToolWireSchema:securityWireSchema).parse(value)}catch{
@@ -192,7 +209,7 @@ export async function createRuntimeServer(options:Options){
      const input=request.request;
      res.setTimeout(input.timeoutMs+30000);
      const writer=input.presentation&&(input.provider==="openai-agents"||!input.tools.length)&&!input.conversation.some(turn=>turn.role==="tool")
-      ?await options.responseStreams?.writer(input.presentation,input.turn,credential,input.instructions).catch(()=>undefined):undefined;
+      ?await streamWriter(operation,requestId,input.presentation,input.turn,credential,input.instructions):undefined;
      try {
       result=await progressAgentModel(input,credential,ollamaAllowedBaseUrls,{...options.providerHttp,responseSink:writer?.emit,onProviderEntry:()=>{
        if(!entered)emit("runtime_provider_execution_started",{operation,requestId,elapsedMs:Date.now()-started,providerExecutionEntered:true});entered=true}});
@@ -270,7 +287,7 @@ export async function createRuntimeServer(options:Options){
    const execute=async()=>{if(openai?.runtimeSecurity){const handler=securityRuntime.getHandler(),client=securityRuntime.getWebSocketClient();let policyReady=false;try{policyReady=Boolean(client&&await client.waitForPolicyReady(openai?.runtimeSecurity.decisionTimeoutMs/1000)&&client.blockTimeout(openai?.runtimeSecurity.decisionTimeoutMs/1000)===openai?.runtimeSecurity.decisionTimeoutMs/1000)}catch{}if(!handler||!client||!policyReady)throw new AdrianExecutionLeaseUnavailableError();security=new ProductionAdrianSecurityGate(handler,client,openai?.runtimeSecurity.decisionTimeoutMs,decision=>emit("runtime_security_decision",{operation,requestId,provider:"adrian",profileId:openai!.runtimeSecurity!.profileId,outcome:decision.outcome,elapsedMs:decision.elapsedMs,cause:decision.cause,providerExecutionEntered:true}))}
     const onProviderEntry=()=>{if(!providerEntered)emit("runtime_provider_execution_started",{operation,requestId,providerExecutionEntered:true});providerEntered=true};
     const writer=request.capability!=="work-iq-rest"
-      ?await options.responseStreams?.writer(request.idempotencyKey,1,credential,request.instructions).catch(()=>undefined):undefined;
+      ?await streamWriter(operation,requestId,request.idempotencyKey,1,credential,request.instructions):undefined;
     try {
      const outputText=await executeProvider(request,credential,{onProviderEntry,ollamaAllowedBaseUrls,http:{...options.providerHttp,responseSink:writer?.emit},
       openai:{...options.factories,mcpCredentials,...(security?{securityGate:security,modelInstrumentation:security}:{})}});
@@ -359,7 +376,7 @@ async function main() {
   return;
  }
 
- const streams = new ResponseStreams(new PostgresWorkflowDatabase(pool));
+ const operationalDb = new PostgresWorkflowDatabase(pool),streams = new ResponseStreams(operationalDb);
  const streamCleanup=setInterval(()=>void streams.expire().catch(()=>startup("response_stream_cleanup_failed","storage")),60*60*1000);
  streamCleanup.unref();
  let runtime;
@@ -371,10 +388,7 @@ async function main() {
    responseStreams:streams,
    operateSettings: operationalSettings(pool),
    recordManagementNonce: (nonce, timestamp) => recordManagementNonce(pool, nonce, timestamp),
-   operationalDatabaseReady: async () => {
-    const result = await pool.query("SELECT 1 FROM installation WHERE singleton");
-    return result.rowCount === 1;
-   },
+   operationalDatabaseReady: async () => (await operationalDb.prepare("SELECT 1 FROM installation WHERE singleton").all()).results.length === 1,
   });
  } catch (value) {
   const knownStages = ["ollama_allowlist_invalid", "private_key_invalid", "wrapping_key_derivation_failed", "wrapping_key_import_failed"];

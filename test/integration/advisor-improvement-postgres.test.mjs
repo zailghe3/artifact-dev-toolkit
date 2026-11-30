@@ -66,6 +66,17 @@ test("ordinary PostgreSQL starts with lexical search and excludes another reposi
   const other = new KnowledgeSearchIndex(db, { ...context, repositoryId: 52 }, unrelated, async () => undefined);
   assert.deepEqual((await other.search({ query: "timeout" })).results, []);
   assert.equal((await index.manage("status")).documents, 2);
+
+  const privateFailure = "private knowledge revision response";
+  const failedRevision = new KnowledgeSearchIndex(db, context, { ...source, async revision() {
+    throw Object.assign(Error(privateFailure), { evidence: { cause: "http_rejected", upstreamStatus: 403, component: "github" } });
+  } }, async () => assert.fail("Unavailable pgvector must not call the provider"));
+  const degraded = await failedRevision.manage("status");
+  assert.equal(degraded.revision, null);
+  assert.equal(degraded.documents, 2);
+  assert.equal(degraded.lexical, "available");
+  assert.deepEqual(degraded.failure, { cause: "http_rejected", upstreamStatus: 403, component: "github", stage: "repository" });
+  assert.doesNotMatch(JSON.stringify(degraded), new RegExp(privateFailure));
 });
 
 for (const [variable, expected] of [["ADT_TEST_ADVISOR_PGVECTOR_DISABLED_URL", "pgvector_disabled"],

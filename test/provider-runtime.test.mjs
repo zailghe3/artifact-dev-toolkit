@@ -26,7 +26,7 @@ test('failed Runtime readiness keeps decoding evidence before an Agent can dispa
   await assert.rejects(runtime.agentOperation('/v1/agents/progress',{},privateValue),error=>{
    assert.equal(error.diagnostics.stage,'readiness');
    assert.equal(error.ambiguous,false);
-   assert.deepEqual(error.diagnostics.execution,{cause,component:'adt_runtime',operation:'runtime_readiness',upstreamStatus:200});
+   assert.deepEqual(error.diagnostics.execution,{cause,component:'adt_runtime',operation:'runtime_readiness',upstreamStatus:200,outcome:'not_started'});
    assert.doesNotMatch(JSON.stringify(error),new RegExp(privateValue));
    return true;
   });

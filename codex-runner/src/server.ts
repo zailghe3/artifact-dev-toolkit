@@ -2,7 +2,7 @@ import {createServer,type IncomingMessage,type ServerResponse} from "node:http";
 import {spawn} from "node:child_process";
 import {timingSafeEqual} from "node:crypto";
 import {AuthenticationService} from "./authentication.js";
-import {executorCodexConfigOverrides,StdioAppServerClient,type AppServerClient} from "./app-server-client.js";
+import {codexTestResponse,executorCodexConfigOverrides,StdioAppServerClient,type AppServerClient} from "./app-server-client.js";
 import {capabilities} from "./capabilities.js";
 import {JOB_PROMPT_UTF8_LIMIT,JOB_REQUEST_BODY_LIMIT,loadConfiguration,type RunnerConfiguration} from "./configuration.js";
 import {SafeError,safeError} from "./errors.js";
@@ -119,7 +119,7 @@ export function createRunnerServer(configuration:RunnerConfiguration,appServer:A
    await stop.resume(generation,idle);
    return json(response,200,await controlStatus(request.headers["x-adt-runner-evidence"]==="1"));
   }
-  if(request.method==="GET"&&path==="/v1/auth/status")return json(response,200,await auth.status());if(request.method==="POST"&&path==="/v1/auth/device/start")return json(response,200,await auth.startDevice());if(request.method==="POST"&&path==="/v1/auth/logout")return json(response,200,await auth.logout());if(request.method==="POST"&&path==="/v1/codex/test"){if(body.size!==0)throw new SafeError("invalid_request",400);if(!appServer.testCodex)return json(response,503,{ok:false,reason:"app_server_unavailable"});return json(response,200,await appServer.testCodex())}throw new SafeError("not_found",404);
+  if(request.method==="GET"&&path==="/v1/auth/status")return json(response,200,await auth.status());if(request.method==="POST"&&path==="/v1/auth/device/start")return json(response,200,await auth.startDevice());if(request.method==="POST"&&path==="/v1/auth/logout")return json(response,200,await auth.logout());if(request.method==="POST"&&path==="/v1/codex/test"){if(body.size!==0)throw new SafeError("invalid_request",400);if(!appServer.testCodex)return json(response,503,{ok:false,reason:"app_server_unavailable"});return json(response,200,codexTestResponse(await appServer.testCodex(),request.headers["x-adt-runner-diagnostics"]==="1"))}throw new SafeError("not_found",404);
  }catch(error){const safe=safeError(error),details=safe.details;console.error(JSON.stringify({level:"error",event:"runner_operation_failed",operation:requestOperation(request.method,path),category:safe.code,...(requestId(request)?{clientRequestId:requestId(request)}:{}),...details}));const publicDetails=request.headers["x-adt-runner-diagnostics"]==="1"?details:
   details.deviceAuthReason?{deviceAuthReason:details.deviceAuthReason,jsonRpcCode:details.jsonRpcCode,upstreamHttpStatus:details.upstreamHttpStatus}:{};
   json(response,safe.status,{error:safe.code,...(safe.status===401?{}:publicDetails)});}}).on("close",()=>void appServer.close().catch(()=>undefined));

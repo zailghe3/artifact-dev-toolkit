@@ -20,7 +20,7 @@ export const executionFailureCauseSchema = z.enum([
  "vault_read_failed", "vault_write_failed", "vault_binding_conflict", "vault_compensation_failed", "vault_secret_unavailable",
  "vault_encryption_version_unsupported", "vault_master_key_unavailable", "vault_master_key_invalid",
  "vault_encryption_failed", "vault_decryption_failed", "connection_revision_conflict", "connection_repository_mutation_uncertain",
- "postgres_connection_failed", "postgres_permission_denied", "postgres_query_failed", "postgres_transaction_failed", "postgres_timeout",
+ "postgres_connection_failed", "postgres_permission_denied", "postgres_query_failed", "postgres_transaction_failed", "postgres_timeout", "postgres_installation_invalid",
  "oauth_state_invalid", "oauth_binding_changed", "work_iq_refresh_token_missing", "work_iq_authorization_context_changed",
  "work_iq_credential_bundle_invalid", "work_iq_consent_denied", "work_iq_invalid_grant", "work_iq_invalid_client",
  "work_iq_consent_required", "work_iq_refresh_token_persistence_failed",

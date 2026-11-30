@@ -180,6 +180,7 @@
 - Failures preserve bounded safe categories and correlation evidence sufficient to distinguish relevant application, Runtime, provider, tool, and Runner boundaries.
 - Safe diagnostics never make raw external payloads, prompts, credentials, private paths, or arbitrary exception text authoritative application data.
 - Workflow scheduler diagnostics can retain the initial and latest known causes across recovery attempts.
+- Signed Runtime readiness reports bounded PostgreSQL and response validation causes. The request reference is derived from the signed nonce. An unsuccessful readiness probe occurs before Agent dispatch.
 - Authenticated Workflow and Conversation views can retrieve bounded Agent failure evidence associated with the exact attempt. Advisor receives safe causes and timing while operator views retain incident references.
 - Cancellation and managed publication retain the known cause and any remaining uncertainty about external work.
 - Operational Runner diagnostics distinguish the observed execution result from the ability to persist it. Persisted evidence remains available after restart.

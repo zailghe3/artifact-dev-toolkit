@@ -4,6 +4,7 @@ import type { RunnerAuthEnvironmentDiagnostics } from "./codex-runner-client.ts"
 import type { RunnerObservation, SafeRunnerDiagnostics } from "./codex-runner-diagnostics.ts";
 import { authorizationStatusPresentation, configurationStatusPresentation, installationStatusPresentation, permissionStatusPresentation, repositoryMatchPresentation, revisionStatusPresentation, cacheStatusPresentation, validationStatusPresentation, type DiagnosticStatusPresentation } from "./diagnostics-presentation.ts";
 import type { RepositoryAuthenticationDiagnostics, RepositoryDiagnostics } from "./repository-diagnostics.ts";
+import { failureCauseLabel } from "./failure-cause-label.ts";
 
 export type DomainKey = "authentication-access" | "artifact-library" | "application-control-plane" | "adt-runtime" | "codex-runner";
 export type DomainState = "healthy" | "degraded" | "failed" | "not-configured";
@@ -46,6 +47,12 @@ export function runtimeDiagnosticChecks(runtime: ADTRuntimeDiagnostic): Diagnost
   const unknown = (id: string, label: string): DiagnosticCheck => ({ id, label, status: status("Not verified", "warning", "A prerequisite check did not complete successfully.") });
   const checks: DiagnosticCheck[] = [{ id: "runtime-configuration", label: "Configuration", status: status("Configured", "positive") }];
   checks.push({ id: "runtime-reachability", label: "Reachability", status: runtime.reachable ? status("Available", "positive") : status("Unavailable", "negative", "The Runtime readiness endpoint could not be reached."), ...(runtime.httpStatus ? { value: `HTTP ${runtime.httpStatus}` } : {}) });
+  if (runtime.readinessAccepted === false) {
+    const detail = runtime.readinessFailure && failureCauseLabel(runtime.readinessFailure.cause);
+    const reference = runtime.readinessRequestId ? `Reference ${runtime.readinessRequestId}` : undefined;
+    checks.push({ id: "runtime-readiness", label: "Signed readiness", status: status("Unavailable", "negative", detail),
+      value: [runtime.elapsedMs+" ms", reference].filter(Boolean).join(" · ") });
+  }
   if (!runtime.reachable) return [...checks, unknown("runtime-authentication", "Request authentication"), unknown("runtime-protocol", "Protocol compatibility"), unknown("runtime-capability", "openai-agents capability"), unknown("runtime-graph-capability", "langgraph:graph capability"), unknown("runtime-wrapping-key", "Wrapping-key compatibility")];
   checks.push({ id: "runtime-authentication", label: "Readiness authentication", status: runtime.authenticationAccepted === null
     ? status("Not verified", "warning")
@@ -54,7 +61,6 @@ export function runtimeDiagnosticChecks(runtime: ADTRuntimeDiagnostic): Diagnost
   checks.push({ id: "runtime-protocol", label: "Protocol compatibility", status: runtime.protocolCompatible ? status("Compatible", "positive") : status("Incompatible", "negative", "Deploy a Runtime version compatible with this application.") });
   if (!runtime.protocolCompatible) return [...checks, unknown("runtime-capability", "openai-agents capability"), unknown("runtime-graph-capability", "langgraph:graph capability"), unknown("runtime-wrapping-key", "Wrapping-key compatibility")];
   if (runtime.readinessAccepted === false) return [...checks,
-    { id: "runtime-readiness", label: "Signed readiness", status: status("Unavailable", "negative"), value: `${runtime.elapsedMs} ms` },
     unknown("runtime-capability", "openai-agents capability"), unknown("runtime-graph-capability", "langgraph:graph capability"),
     unknown("runtime-wrapping-key", "Wrapping-key compatibility")];
   checks.push({ id: "runtime-capability", label: "openai-agents capability", status: runtime.capabilityAvailable ? status("Available", "positive") : status("Unavailable", "negative", "The deployed Runtime does not advertise openai-agents.") });

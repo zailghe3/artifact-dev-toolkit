@@ -51,7 +51,8 @@ test('a human decision explicitly confirms one selection and reconciles a lost a
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     calls.push({ url, method: init?.method ?? 'GET', ...(init?.body ? { body: JSON.parse(init.body) } : {}) });
-    if (init?.method === 'POST') throw new Error('Fixture lost the acknowledgement');
+    if (init?.method === 'POST') return Response.json({ error: 'Interaction response is unavailable.',
+      executionDiagnostic: { component: 'adt_runtime', cause: 'postgres_query_failed', outcome: 'unconfirmed' } }, { status: 400 });
     return Response.json(accepted);
   });
   const Demo = () => {
@@ -75,6 +76,36 @@ test('a human decision explicitly confirms one selection and reconciles a lost a
     assert.equal(view.root.findAllByType('form').length, 0);
     assert.ok(JSON.stringify(view.toJSON()).includes('Response recorded'));
     assert.equal(view.root.findByProps({ 'aria-label': 'Selected content for Use a second approach' }).type, 'summary');
+  } finally { if (view) await act(async () => view.unmount()); }
+});
+
+test('an invalid interaction receipt leaves the original response available for exact retry', async t => {
+  const item = { id: crypto.randomUUID(), nodeId: 'choice', activationId: 'visit', sequence: 1, generation: 1,
+    requestedAt: new Date().toISOString(), actionable: true, request: { version: 1, kind: 'decision',
+      question: 'Choose a direction', allowGuidance: false, routing: 'branches', options: [
+        { id: 'one', title: 'First path' }, { id: 'two', title: 'Second path' },
+      ] } };
+  const requests = [], accepted = [];
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    if (init?.method !== 'POST') return Response.json(item);
+    const response = JSON.parse(init.body);
+    requests.push(response);
+    return Response.json({ ...item, id: requests.length === 1 ? crypto.randomUUID() : item.id, actionable: false, response });
+  });
+  let view;
+  try {
+    await act(async () => { view = create(wrap(React.createElement(WorkflowInteraction, {
+      runId: crypto.randomUUID(), item, onAccepted: result => accepted.push(result),
+    }))); });
+    await act(async () => view.root.findAllByProps({ type: 'radio' })[0].props.onChange());
+    const submit = () => view.root.findByType('form').props.onSubmit({ preventDefault() {} });
+    await act(async () => { await submit(); });
+    assert.equal(view.root.findByType('fieldset').props.disabled, true);
+    assert.equal(accepted.length, 0);
+    await act(async () => view.root.findAllByProps({ type: 'radio' })[1].props.onChange());
+    await act(async () => { await submit(); });
+    assert.deepEqual(requests, [{ kind: 'decision', optionId: 'one' }, { kind: 'decision', optionId: 'one' }]);
+    assert.equal(accepted[0].id, item.id);
   } finally { if (view) await act(async () => view.unmount()); }
 });
 
@@ -152,6 +183,30 @@ test('a connected response view applies state-only snapshots and refuses out-of-
     await publish({ revision: 2, snapshot: true, entries: [{ ...entry, revision: 2, state: 'provisional' }] });
     assert.equal(view.root.findAllByType('section').length, 0);
     assert.deepEqual(urls, ['/api/workflow-runs/run/response-stream?after=0']);
+  } finally {
+    if (view) await act(async () => view.unmount());
+    if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
+    if (oldEventSource === undefined) delete globalThis.EventSource; else globalThis.EventSource = oldEventSource;
+  }
+});
+test('response polling shows the specific safe failure even before a provisional response exists', async t => {
+  const oldDocument = globalThis.document;
+  const oldEventSource = globalThis.EventSource;
+  const reference = 'p'.repeat(32);
+  globalThis.document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} };
+  globalThis.EventSource = undefined;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    error: 'Response storage is unavailable.', requestId: reference,
+    executionDiagnostic: { component: 'adt_runtime', cause: 'postgres_permission_denied' },
+    privateSql: 'private SQL and credentials',
+  }, { status: 503 }));
+  let view;
+  try {
+    await act(async () => { view = create(wrap(React.createElement(WorkflowResponseStream, { runId: 'run', generation: 1, status: 'running' }))); });
+    const status = view.root.findByProps({ role: 'status' }).children.join('');
+    assert.match(status, /PostgreSQL denied the Runtime query/);
+    assert.match(status, new RegExp(reference));
+    assert.doesNotMatch(status, /private SQL/);
   } finally {
     if (view) await act(async () => view.unmount());
     if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;

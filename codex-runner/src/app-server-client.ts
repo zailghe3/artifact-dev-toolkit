@@ -1,4 +1,4 @@
-import type { RunnerFailureCause, RunnerJobDiagnostic } from "./runner-failure-contract.js";
+import type { RunnerFailureCause, RunnerFailureEvidence, RunnerJobDiagnostic } from "./runner-failure-contract.js";
 import {spawn,type ChildProcessWithoutNullStreams} from "node:child_process";
 import {STATUS_CODES} from "node:http";
 import {createInterface,type Interface} from "node:readline";
@@ -16,7 +16,10 @@ export interface AppServerStartupDiagnostic{category:AppServerStartupCategory;el
 export const APP_SERVER_STDERR_MAX_LINES=12,APP_SERVER_STDERR_MAX_LINE=512,APP_SERVER_SHUTDOWN_MS=5_000;
 export function sanitizeAppServerStderr(value:string){return value.replace(/\x1B(?:[@-_][0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1B\\))/g,"").replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g,"").replace(/(https?:\/\/)[^\s/@:]+:[^\s/@]+@/ig,"$1[REDACTED]@").replace(/\bbearer\s+[^\s,;"']+/ig,"Bearer [REDACTED]").replace(/(["']?(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|token|secret|password|credential)s?["']?\s*[:=]\s*)["']?[^\s,;}"']+["']?/ig,"$1[REDACTED]").slice(0,APP_SERVER_STDERR_MAX_LINE)}
 export function preserveStartupDiagnostic(current:AppServerStartupDiagnostic,category:AppServerStartupCategory,elapsedMs:number,details:Partial<AppServerStartupDiagnostic>={}){return current.category==="unknown"?{...current,...details,category,elapsedMs:Math.max(0,elapsedMs)}:current}
-export type CodexTestResult={ok:true;durationMs:number}|{ok:false;reason:CodexTestFailureReason};
+export type CodexTestResult={ok:true;durationMs:number}|{ok:false;reason:CodexTestFailureReason;evidence?:RunnerFailureEvidence};
+export function codexTestResponse(result:CodexTestResult,includeEvidence:boolean){
+ return result.ok||includeEvidence?result:{ok:false as const,reason:result.reason};
+}
 export interface SafeCodexModel{id:string;threadModel:string;displayName:string;isDefault:boolean;defaultReasoningEffort:string;supportedReasoningEfforts:{reasoningEffort:string;description:string}[]}
 export type WorkflowLifecycleEvent={event:"thread_started"|"turn_started"|"turn_start_ambiguous"|"turn_start_reconciled"|"transport_failure";category?:"rpc_rejection"|"request_timeout"|"transport_loss"|"invalid_response";elapsedMs:number};
 export type WorkflowTurnResult={ok:true;outputText:string;threadId:string;turnId:string}|{ok:false;reason:"runner_restarted"|"thread_start_failed"|"turn_start_failed"|"turn_start_ambiguous"|"turn_failed"|"interaction_required"|"output_too_large"|"conversation_unavailable";threadId?:string;turnId?:string;diagnostic?:RunnerJobDiagnostic};
@@ -32,6 +35,12 @@ export class AppServerProtocolFailure extends Error{
 }
 class RequestTimeoutError extends AppServerProtocolFailure{constructor(){super("app_server_rpc_timeout")}}
 class RpcRejectionError extends AppServerProtocolFailure{constructor(code?:number){super("app_server_rpc_rejected",code)}}
+function failedCodexProbe(reason:CodexTestFailureReason,error:unknown):CodexTestResult{
+ if(error instanceof HealthDeadlineError)return {ok:false,reason:"timeout"};
+ if(error instanceof AppServerProtocolFailure)return {ok:false,reason,evidence:{origin:"app_server",failureCause:error.causeCode,
+  jsonRpcCode:error.jsonRpcCode,exitCode:error.exitCode}};
+ return {ok:false,reason};
+}
 function rpcDiagnostic(error:unknown, executionOutcome:RunnerJobDiagnostic["executionOutcome"],
  cause:RunnerFailureCause="app_server_rpc_response_invalid"):RunnerJobDiagnostic {
  return error instanceof AppServerProtocolFailure?
@@ -90,22 +99,23 @@ export class StdioAppServerClient implements AppServerClient{
     this.testRunning=true;
     const started=Date.now(),deadline=started+this.healthTimeoutMs,operationDeadline=deadline-Math.min(this.cleanupReserveMs,Math.floor(this.healthTimeoutMs/4));let cwd:string|undefined,threadId:string|undefined,turnId:string|undefined;
     try{
-      let status:unknown;try{status=await this.healthRequest("account/read",{refreshToken:false},operationDeadline)}catch(error){return{ok:false,reason:error instanceof HealthDeadlineError?"timeout":"app_server_unavailable"}}
-      if(!status||typeof status!=="object"||!(status as {account?:unknown}).account)return{ok:false,reason:"codex_not_connected"};
+      let status:unknown;try{status=await this.healthRequest("account/read",{refreshToken:false},operationDeadline)}catch(error){return failedCodexProbe("app_server_unavailable",error)}
+      if(!status||typeof status!=="object"||Array.isArray(status))return failedCodexProbe("app_server_unavailable",new AppServerProtocolFailure("app_server_rpc_response_invalid"));
+      if(!(status as {account?:unknown}).account)return{ok:false,reason:"codex_not_connected"};
       cwd=await this.within(mkdtemp(join(tmpdir(),"adt-codex-test-")),operationDeadline);
       const nonce=`ADT_CODEX_TEST_${randomBytes(18).toString("hex")}`;
-      let thread:unknown;try{thread=await this.healthRequest("thread/start",{cwd,approvalPolicy:"never",sandbox:sandbox==="workspace-write"?"danger-full-access":sandbox,ephemeral:true},operationDeadline)}catch(error){return{ok:false,reason:error instanceof HealthDeadlineError?"timeout":"thread_start_failed"}}
-      threadId=this.identifier(thread,"thread");if(!threadId)return{ok:false,reason:"thread_start_failed"};const activeThreadId=threadId;
+      let thread:unknown;try{thread=await this.healthRequest("thread/start",{cwd,approvalPolicy:"never",sandbox:sandbox==="workspace-write"?"danger-full-access":sandbox,ephemeral:true},operationDeadline)}catch(error){return failedCodexProbe("thread_start_failed",error)}
+      threadId=this.identifier(thread,"thread");if(!threadId)return failedCodexProbe("thread_start_failed",new AppServerProtocolFailure("app_server_rpc_response_invalid"));const activeThreadId=threadId;
       const completion=new Promise<"completed"|"failed"|"tool">(resolve=>{this.turnLifecycle={threadId:activeThreadId,tool:false,resolve}});
       const prompt=`Return exactly the following text and nothing else:\n${nonce}\nDo not use tools, shell commands, filesystem access, network tools, or make changes.`;
-      let turn:unknown;try{turn=await this.healthRequest("turn/start",{threadId,input:[{type:"text",text:prompt}]},operationDeadline)}catch(error){return{ok:false,reason:error instanceof HealthDeadlineError?"timeout":"turn_start_failed"}}
-      turnId=this.identifier(turn,"turn");if(!turnId)return{ok:false,reason:"turn_start_failed"};this.turnLifecycle!.turnId=turnId;
+      let turn:unknown;try{turn=await this.healthRequest("turn/start",{threadId,input:[{type:"text",text:prompt}]},operationDeadline)}catch(error){return failedCodexProbe("turn_start_failed",error)}
+      turnId=this.identifier(turn,"turn");if(!turnId)return failedCodexProbe("turn_start_failed",new AppServerProtocolFailure("app_server_rpc_response_invalid"));this.turnLifecycle!.turnId=turnId;
       let outcome:"completed"|"failed"|"tool";try{outcome=await this.within(completion,operationDeadline)}catch{await this.interrupt(threadId,turnId,deadline);return{ok:false,reason:"timeout"}}
       if(outcome==="tool"){await this.interrupt(threadId,turnId,deadline);return{ok:false,reason:"unexpected_tool_activity"}}
       if(outcome==="failed")return{ok:false,reason:"turn_failed"};
       if(this.turnLifecycle?.agentText!==nonce)return{ok:false,reason:"unexpected_output"};
       const durationMs=Date.now()-started;if(durationMs>=operationDeadline-started)return{ok:false,reason:"timeout"};return{ok:true,durationMs};
-    }catch(error){return{ok:false,reason:error instanceof HealthDeadlineError?"timeout":"app_server_unavailable"}}
+    }catch(error){return failedCodexProbe("app_server_unavailable",error)}
     finally{this.turnLifecycle=undefined;if(cwd)try{await this.within(rm(cwd,{recursive:true,force:true}),deadline)}catch{/* Cleanup consumed its reserved budget. */}this.testRunning=false}
   }
   async listModels():Promise<SafeCodexModel[]>{

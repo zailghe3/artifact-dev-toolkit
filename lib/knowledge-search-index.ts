@@ -246,8 +246,14 @@ export class KnowledgeSearchIndex {
   }
 
   async manage(action: "status" | "refresh" | "rebuild"): Promise<KnowledgeIndexStatus> {
-    const revision = action === "status" ? await this.source.revision().catch(() => null) : (await this.sync(action === "rebuild")).revision;
-    return (await this.semantic(revision, action)).status;
+    if (action !== "status") return (await this.semantic((await this.sync(action === "rebuild")).revision, action)).status;
+    let revision: string | null = null, revisionFailure: KnowledgeFailure | undefined;
+    try { revision = await this.source.revision(); }
+    catch (error) { revisionFailure = classifyKnowledgeFailure(error, "repository", "knowledge_repository_read_failed"); }
+    const { status } = await this.semantic(revision, action);
+    if (!revisionFailure) return status;
+    const secondaryCause = revisionFailure.secondaryCause ?? status.failure?.cause;
+    return { ...status, failure: { ...revisionFailure, ...(secondaryCause ? { secondaryCause } : {}) } };
   }
 
   read(id: string) { return this.source.read(id); }

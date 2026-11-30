@@ -5,12 +5,14 @@ import { noStoreHeaders } from "@/lib/auth-core";
 import { readBoundedJson, workflowError } from "@/lib/workflow-http";
 import { workflowRepositoryContext } from "@/lib/workflow-run-admission";
 import { workflowRuntimeCommand } from "@/lib/workflow-services";
+import { withApiMutationOutcome } from "@/lib/api-request";
 
 type Context = { params: Promise<{ runId: string; requestId: string }> };
 
 async function operate(request: Request, context: Context, submitting: boolean) {
   const auth = await requireApiRepositoryAccess(request, { fresh: submitting });
-  if (auth instanceof Response) return auth;
+  if (auth instanceof Response) return submitting ? withApiMutationOutcome(auth,"rejected") : auth;
+  let dispatched = false;
   try {
     const { runId, requestId } = await context.params;
     const scope = workflowRepositoryContext(auth.access);
@@ -19,9 +21,13 @@ async function operate(request: Request, context: Context, submitting: boolean) 
     if (!submitting) return Response.json(await workflowRuntimeCommand(operation), { headers: noStoreHeaders });
     const response = interactionResponseSchema.parse(await readBoundedJson(request, MAX_INTERACTION_TEXT_BYTES * 6 + 1024));
     const actor = { githubId: auth.session.githubId, login: auth.session.login };
+    dispatched = true;
     const accepted = await workflowRuntimeCommand({ ...operation, submission: { response, actor } });
     return Response.json(accepted, { headers: noStoreHeaders });
-  } catch (error) { return workflowError(error); }
+  } catch (error) {
+    const failure = workflowError(error);
+    return submitting && !dispatched ? withApiMutationOutcome(failure,"rejected") : failure;
+  }
 }
 
 export function GET(request: Request, context: Context) {

@@ -3,26 +3,26 @@
 The baseline is main at 1f563acf492066e85cd09812ad47a5205a9cde73. The search covered 524 first-party application, Runtime, Runner, script and workflow files. It found 5,317 candidates in 2,581 original file, function and operation groups.
 
 - The findings report tracks 33 original defects. Each original finding has a recorded correction at its named boundary. The dispositions identify intentional generic outcomes and any remaining caller review. [Findings inventory](observability-audit.csv)
-- The candidate report classifies 3,127 sites by the behavior at the candidate boundary. Of these, 730 are associated with corrected information-loss paths grouped by shared boundary. The remaining 2,190 candidates still need source and caller review. That count includes possible additional defects and expected control flow. [Candidate inventory](observability-sites.csv)
+- The candidate report classifies 3,459 sites by the behavior at the candidate boundary. Of these, 877 are associated with corrected information-loss paths grouped by shared boundary. The remaining 1,858 candidates still need source and caller review. That count includes possible additional defects and expected control flow. [Candidate inventory](observability-sites.csv)
 
 ## Disposition groups
 
 | Group | Sites | Behavior at the boundary |
 | --- | ---: | --- |
-| E1 | 101 | The original exception reaches the enclosing caller by identity. A caller that remaps it has its own audit site. |
-| E2 | 72 | Schema evaluation produces validation evidence. Sites that consume that evidence are tracked separately. |
+| E1 | 98 | The original exception reaches the enclosing caller by identity. A caller that remaps it has its own audit site. |
+| E2 | 71 | Schema evaluation produces validation evidence. Sites that consume that evidence are tracked separately. |
 | E3 | 13 | The literal records normal lifecycle progression or successful completion. |
-| E4 | 29 | The primary response or outcome is already established when body or transport resource cleanup begins. |
+| E4 | 26 | The primary response or outcome is already established when body or transport resource cleanup begins. |
 | E5 | 5 | Unverified authentication and authority checks return a common denial to protect resource existence, replay state, and credentials. |
 | E6 | 91 | A named Workflow state or authority precondition blocks the operation. Retry decisions continue to use durable state. |
 | E7 | 135 | The original exception reaches the shared HTTP mapper. The mapper owns the safe response projection. |
-| E8 | 212 | A predicate reads a specific parser, HTTP, or typed error result. The response and fallback branches are separate candidates. |
+| E8 | 207 | A predicate reads a specific parser, HTTP, or typed error result. The response and fallback branches are separate candidates. |
 | E9 | 51 | Definition repositories carry typed conflict and missing-record evidence into the route mapper. |
 | E10 | 6 | Delivery expressions select the exact revision, concurrency settings, or validation steps. |
-| E11 | 21 | A literal records replay policy. The accompanying cause is established at the error construction or response site. |
-| E12 | 55 | Deadlines, cancellation signals, and serial transitions govern execution. Their callers report the outcome. |
+| E11 | 20 | A literal records replay policy. The accompanying cause is established at the error construction or response site. |
+| E12 | 54 | Deadlines, cancellation signals, and serial transitions govern execution. Their callers report the outcome. |
 | E13 | 43 | Runner routes reject malformed inputs before admitting work. Credential and configuration input values remain private. |
-| E14 | 49 | Runner client parsers give the owning service a bounded schema failure. Untrusted field values remain private. |
+| E14 | 50 | Runner client parsers give the owning service a bounded schema failure. Untrusted field values remain private. |
 | E15 | 34 | Proposal revisions, state, and execution evidence must agree before a mutation is admitted. |
 | E16 | 122 | Verification and smoke scripts report their observed execution and cleanup through CI. |
 | E17 | 27 | Workflow storage rejects invalid historical state and the management boundary reports a distinct storage-data failure. |
@@ -35,28 +35,36 @@ The baseline is main at 1f563acf492066e85cd09812ad47a5205a9cde73. The search cov
 | E24 | 27 | The Artifact operation rejects invalid input, conflicting identities, or protected data before dispatch. |
 | E25 | 60 | The shared HTTP mapper projects an already selected code or validated diagnostic without raw error data. |
 | E26 | 14 | A Runner state field records the job’s lifecycle or observation and leaves classification to its associated evidence. |
-| E27 | 282 | The original syntax contains comparisons and reads of status or validation values. The enclosing response, fallback, or recovery is tracked separately. |
+| E27 | 273 | The original syntax contains comparisons and reads of status or validation values. The enclosing response, fallback, or recovery is tracked separately. |
 | E28 | 22 | Session, identity, redirect, or request-origin checks preserve generic denials at unverified boundaries. |
 | E29 | 41 | Protected OAuth logging retains the phase or configuration code. Redirects contain fixed outcome codes. |
 | E30 | 63 | Build and smoke-tool failures are reported through the corresponding check. |
 | E31 | 95 | Delivery branches report the selected revision or condition through the Actions step and job state. |
-| E32 | 84 | Request and receipt readers reject invalid data without reflecting raw input. |
+| E32 | 94 | Request and receipt readers reject invalid data without reflecting raw input. |
 | E33 | 28 | Workflow composition and authoring preconditions prevent invalid definitions from admission. |
-| E34 | 54 | Signed authentication and credential-envelope checks use fixed pre-admission rejection codes. |
+| E34 | 52 | Signed authentication and credential-envelope checks use fixed pre-admission rejection codes. |
 | E35 | 70 | Runner capacity, scope, workspace, and revision checks report their local admission decision. |
-| E36 | 79 | Parsers and storage operations report their validated schema or revision conflict. |
-| E37 | 67 | Service result projections carry the finite code, status, and associated evidence. |
+| E36 | 63 | Parsers and storage operations report their validated schema or revision conflict. |
+| E37 | 76 | Service result projections carry the finite code, status, and associated evidence. |
 | E38 | 8 | The conditional reads validated state. Its effect branches have their own dispositions. |
 | E39 | 4 | The pure decision or graph traversal returns a documented absence. |
 | E40 | 2 | The response field carries a previously selected safe cause or status. |
-| E41 | 67 | Scoped operations enforce the applicable version, identity, or state precondition. |
+| E41 | 85 | Scoped operations enforce the applicable version, identity, or state precondition. |
 | E42 | 105 | Build policy, release validation, and smoke probes report the failed assertion or observed state through CI. |
 | E43 | 6 | A best-effort callback or presentation occurs after the security decision and its cause are established. |
 | E44 | 33 | Conversation scope, active head, capacity and idempotency fences report the local rejection with protected references withheld. |
 | E45 | 13 | Codex admission, terminal states and scoped job lookups retain the applicable local decision. |
 | E46 | 16 | Exact Agent admission checks enforce the frozen plan, current grant and dispatch deadline. |
-| F1–F32 | 730 | The corrected information-loss paths share the boundaries described below. |
-| U1 | 2,190 | Source and caller review is pending. |
+| E47 | 31 | The signed Runtime gate rejects invalid envelopes before execution. Anonymous liveness intentionally withholds dependency details. |
+| E48 | 31 | Startup rejects invalid or inaccessible configuration and records the bounded bootstrap stage. |
+| E49 | 28 | A diagnostic label projects an already determined observation or the lack of a verified result. |
+| E50 | 43 | App Server request and lifecycle fields retain bounded protocol failures or describe a documented execution state. |
+| E51 | 9 | Isolated diagnostic interruption and temporary-file cleanup use their reserved budget after the primary result. |
+| E52 | 3 | Compatibility and scoped probes keep their established boolean or empty result. Other authenticated diagnostics expose the relevant dependency. |
+| E53 | 10 | The local utility checks supported options or emits a deterministic fixture result. |
+| E54 | 33 | An optional UI element or local draft has no receipt or action to render. Browser storage and clipboard failures remain local. |
+| F1–F37 | 877 | The corrected information-loss paths share the boundaries described below. |
+| U1 | 1,858 | Source and caller review is pending. |
 
 ## Reviewed information-loss paths
 
@@ -77,6 +85,11 @@ The baseline is main at 1f563acf492066e85cd09812ad47a5205a9cde73. The search cov
 | Internal Runner responses and lost receipts | Executor and Repository Manager clients distinguish bounded decoding failure from transport loss. A later idle executor does not prove that an unacknowledged request never ran. Runtime startup distinguishes inaccessible protected key storage from an invalid key. | [Signed Runner channel and reconciliation](../codex-runner/test/split-runner.test.mjs) · [Runtime startup](../adt-runtime/test/runtime.test.mjs) |
 | Repository admission and validation | Authenticated repository admission retains a bounded GitHub HTTP, JSON, schema, transport or authorization persistence observation. Active Artifact validation retains original Markdown and upstream causes. | [Repository authorization](../test/auth-security.test.mjs) · [Artifact validation](../test/artifact-request-failures.test.mjs) |
 | Runner job observation | An unsuccessful status read previously returned an ordinary pending state. The bounded failure and correlation persist on the original admitted attempt until a status is verified. An unsuccessful reconciliation also retains a secondary cause alongside the initiating dispatch failure. | [Runner Workflow adapter](../test/codex-runner-workflow-adapter.test.mjs) · [Durable graph tests](../test/phase10-langgraph-execution.test.mjs) · [PostgreSQL persistence](../test/integration/postgres-runtime-integration.test.mjs) |
+| Signed readiness and Runtime responses | The implicit wrapping-key handshake used to replace a dependency or transport failure with an invalid-key message. The signed PostgreSQL probe, direct provider response, Agent response and Security Profile test now carry their bounded causes. The readiness reference is derived from the signed nonce. | [Worker regression](../test/agent-runtime.test.mjs) · [Runtime regression](../adt-runtime/test/runtime.test.mjs) |
+| Streaming presentation storage | The Runtime previously suppressed provisional stream admission or persistence failures. It now reports a correlated storage cause without changing the provider result. | [Runtime regression](../adt-runtime/test/runtime.test.mjs) |
+| Codex functional test | The App Server protocol failure used to disappear behind the test-stage summary. Its bounded rejection, timeout or invalid result now reaches the authenticated test with a compatible legacy response. | [Runner regression](../codex-runner/test/runner.test.mjs) |
+| Knowledge status | The status read retains the specific failed Git revision observation alongside the index counts and lexical-search state. | [PostgreSQL integration](../test/integration/advisor-improvement-postgres.test.mjs) |
+| Human responses and presentation | A 4xx or mismatched HTTP receipt could discard the selected response while the mutation outcome was still unconfirmed. The browser checks the exact interaction and response and keeps the original submission available for retry. Response polling and authenticated content reads retain validated causes and references. | [Browser regression](../test/conversation-ui.test.mjs) |
 | Authenticated Workflow detail | A real Runtime launches the Workflow, persists a signed Agent failure in PostgreSQL, and serves the specific cause to the Worker’s run-detail API and authenticated panel. | [PostgreSQL integration](../test/integration/postgres-runtime-integration.test.mjs) |
 
 A truly unknown service exception retains a bounded generic incident reference. Anonymous denials remain generic. Those cases can be classified when the available evidence and calling boundary are established. The pending inventory is larger than that set.

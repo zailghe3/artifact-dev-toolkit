@@ -7,6 +7,7 @@ import {RemoteRuntimeFailure} from "@/lib/adt-runtime-client";
 import {resolveRuntimeReleaseFreshness} from "@/lib/infrastructure-freshness-live";
 import type {ProviderDiagnosticFailure} from "@/lib/runtime-provider-management";
 import {securityProfileTestMessage} from "@/lib/security-profile-test-presentation";
+import {executionFailureEvidenceSchema} from "@/adt-runtime/src/provider-execution";
 
 const sourceFor=(code:string|undefined)=>code?.startsWith("adrian_")||code==="execution_failed"?"adrian":"adt-runtime";
 
@@ -19,8 +20,8 @@ export async function POST(request:Request,{params}:{params:Promise<{id:string}>
     >({operation:"security.test",repositoryId:auth.access.repositoryId,definition:profile.definition});
     if(!wire.ok){
       const fail=wire.failure;
-      throw new RemoteRuntimeFailure(fail.category,"Security enforcement is unavailable.",undefined,fail.runtimeCode,
-        undefined,fail.runtimeRevision,fail.securityDiagnostic,fail.runtimeReleaseRevision);
+      throw new RemoteRuntimeFailure(fail.category,"Security enforcement is unavailable.",fail.transportDiagnostics,fail.runtimeCode,
+        undefined,fail.runtimeRevision,fail.securityDiagnostic,fail.runtimeReleaseRevision,fail.executionEvidence);
     }
     const result=wire.result;
     const freshness=resolveRuntimeReleaseFreshness(result),runtimeFreshness=freshness.state;
@@ -29,7 +30,12 @@ export async function POST(request:Request,{params}:{params:Promise<{id:string}>
     if(error instanceof RemoteRuntimeFailure){
       const freshness=resolveRuntimeReleaseFreshness({runtimeRevision:error.runtimeRevision,runtimeReleaseRevision:error.runtimeReleaseRevision}),runtimeFreshness=freshness.state,safeCode=securitySafeCode(error),message=securityProfileTestMessage(safeCode,runtimeFreshness,error.securityDiagnostic?.httpStatus);
       const diagnostic=error.securityDiagnostic;
-      return NextResponse.json({error:message,source:sourceFor(error.runtimeCode),stage:diagnostic?.stage??"runtime",safeCode,runtimeRevision:error.runtimeRevision,runtimeReleaseRevision:error.runtimeReleaseRevision,expectedRuntimeReleaseRevision:freshness.expectedReleaseRevision,runtimeFreshness,elapsedMs:diagnostic?.elapsedMs??Date.now()-started,...(diagnostic?.httpStatus?{httpStatus:diagnostic.httpStatus}:{}),...(diagnostic?.websocketCloseCode?{websocketCloseCode:diagnostic.websocketCloseCode}:{}),...(diagnostic?.policyMode?{policyMode:diagnostic.policyMode}:{})},{status:503,headers:noStoreHeaders});
+      const executionDiagnostic=executionFailureEvidenceSchema.safeParse(error.executionEvidence).data;
+      const requestId=error.transportDiagnostics?.clientRequestId;
+      const httpStatus=diagnostic?.httpStatus??error.transportDiagnostics?.httpStatus;
+      return NextResponse.json({error:message,source:sourceFor(error.runtimeCode),stage:diagnostic?.stage??"runtime",safeCode,runtimeRevision:error.runtimeRevision,runtimeReleaseRevision:error.runtimeReleaseRevision,expectedRuntimeReleaseRevision:freshness.expectedReleaseRevision,runtimeFreshness,elapsedMs:diagnostic?.elapsedMs??Date.now()-started,
+        ...(httpStatus?{httpStatus}:{}),...(diagnostic?.websocketCloseCode?{websocketCloseCode:diagnostic.websocketCloseCode}:{}),...(diagnostic?.policyMode?{policyMode:diagnostic.policyMode}:{}),
+        ...(executionDiagnostic?{executionDiagnostic}:{}),...(requestId&&/^[A-Za-z0-9_-]{32}$/.test(requestId)?{requestId}:{})},{status:503,headers:noStoreHeaders});
     }
     return workflowError(error);
   }

@@ -1,10 +1,10 @@
-import {parseRunnerJobDiagnostic,type RunnerFailureCause,type RunnerFailureEvidence} from "./runner-failure-contract.js";
+import {parseRunnerJobDiagnostic,readRunnerFailureEvidence,type RunnerFailureCause,type RunnerFailureEvidence} from "./runner-failure-contract.js";
 import {readRunnerResponseJson,RunnerResponseError} from "./response-json.js";
 import {createServer,type IncomingMessage,type ServerResponse} from "node:http";
 import {createHash,createPrivateKey,createPublicKey,randomBytes,randomUUID,sign,verify,type KeyObject} from "node:crypto";
 import {lstat,readdir,realpath} from "node:fs/promises";
 import {isAbsolute,relative,sep} from "node:path";
-import type {AppServerClient,WorkflowTurnResult} from "./app-server-client.js";
+import {codexTestResponse,type AppServerClient,type CodexTestResult,type WorkflowTurnResult} from "./app-server-client.js";
 import {SafeError,safeError,readSafeRunnerErrorDetails} from "./errors.js";
 import {diagnoseWorkspace,workspaceReadiness} from "./environments.js";
 import {diagnoseProxyAuthEnvironment,type AuthEnvironmentDiagnostics} from "./auth-environment-diagnostics.js";
@@ -45,7 +45,7 @@ export function createExecutorServer(configuration:RunnerConfiguration,app:AppSe
   if(req.method==="POST"&&path==="/internal/v1/auth/device/start"){if(value!==undefined)throw new SafeError("invalid_request",400);const raw=await app.startDeviceLogin() as Record<string,unknown>;if(typeof raw.loginId!=="string"||raw.loginId.length>256||typeof raw.verificationUrl!=="string"||raw.verificationUrl.length>2048||typeof raw.userCode!=="string"||raw.userCode.length>128)throw new SafeError("app_server_unavailable",503);return json(res,200,{loginId:raw.loginId,verificationUrl:raw.verificationUrl,userCode:raw.userCode})}
   if(req.method==="POST"&&path==="/internal/v1/auth/logout"){if(value!==undefined)throw new SafeError("invalid_request",400);await app.logout();return json(res,200,{connected:false})}
   if(req.method==="GET"&&path==="/internal/v1/models")return json(res,200,{models:await app.listModels?.()??[]});
-  if(req.method==="POST"&&path==="/internal/v1/test"){if(value!==undefined)throw new SafeError("invalid_request",400);if(active)return json(res,200,{ok:false,reason:"test_in_progress"});return json(res,200,await app.testCodex?.("danger-full-access")??{ok:false,reason:"app_server_unavailable"})}
+  if(req.method==="POST"&&path==="/internal/v1/test"){if(value!==undefined)throw new SafeError("invalid_request",400);if(active)return json(res,200,{ok:false,reason:"test_in_progress"});const result=await app.testCodex?.("danger-full-access")??{ok:false,reason:"app_server_unavailable"};return json(res,200,codexTestResponse(result,req.headers["x-adt-runner-diagnostics"]==="1"))}
   if(req.method==="GET"&&path==="/internal/v1/diagnostics/auth-environment")return json(res,200,{generation,diagnostics:await authDiagnostics()});
   if(req.method==="GET"&&path==="/internal/v1/sqlite-storage"){const {backups,omittedBackupSets}=await storage.inventory();
  const status=await storage.status(backups,req.headers["x-adt-runner-job-evidence"]==="1"?omittedBackupSets:undefined);
@@ -144,7 +144,20 @@ export class RemoteExecutorClient implements AppServerClient{
  async startDeviceLogin(){const v=exact(await this.request("/internal/v1/auth/device/start","POST"),["loginId","verificationUrl","userCode"]);return{loginId:safeString(v.loginId,256),verificationUrl:safeString(v.verificationUrl,2048),userCode:safeString(v.userCode,128)}}
  async logout(){const v=exact(await this.request("/internal/v1/auth/logout","POST"),["connected"]);if(v.connected!==false)throw new ExecutorProtocolError();return{connected:false}}
  async listModels(){const wrapper=exact(await this.request("/internal/v1/models"),["models"]);if(!Array.isArray(wrapper.models)||wrapper.models.length>25)throw new ExecutorProtocolError();return wrapper.models.map(raw=>{const v=exact(raw,["id","threadModel","displayName","isDefault","defaultReasoningEffort","supportedReasoningEfforts"]);if(typeof v.isDefault!=="boolean"||!Array.isArray(v.supportedReasoningEfforts)||v.supportedReasoningEfforts.length>12)throw new ExecutorProtocolError();return{id:safeString(v.id,120),threadModel:safeString(v.threadModel,120),displayName:safeString(v.displayName,120),isDefault:v.isDefault,defaultReasoningEffort:safeString(v.defaultReasoningEffort,40),supportedReasoningEfforts:v.supportedReasoningEfforts.map(raw=>{const e=exact(raw,["reasoningEffort","description"]);return{reasoningEffort:safeString(e.reasoningEffort,40),description:safeString(e.description,240,true)}})}})}
- async testCodex(){const value=await this.request("/internal/v1/test","POST"),ok=value&&typeof value==="object"&&!Array.isArray(value)&&(value as Record<string,unknown>).ok===true,v=exact(value,["ok",ok?"durationMs":"reason"]),reasons=new Set(["codex_not_connected","app_server_unavailable","thread_start_failed","turn_start_failed","turn_failed","timeout","unexpected_output","unexpected_tool_activity","test_in_progress"]);if(v.ok===true&&Number.isInteger(v.durationMs)&&Number(v.durationMs)>=0&&Number(v.durationMs)<=60_000)return{ok:true as const,durationMs:Number(v.durationMs)};if(v.ok===false&&reasons.has(String(v.reason)))return{ok:false as const,reason:v.reason as import("./app-server-client.js").CodexTestFailureReason};throw new ExecutorProtocolError()}
+ async testCodex():Promise<CodexTestResult>{
+  const value=await this.request("/internal/v1/test","POST");
+  const ok=value&&typeof value==="object"&&!Array.isArray(value)&&(value as Record<string,unknown>).ok===true;
+  const v=exact(value,["ok",ok?"durationMs":"reason"],ok?[]:["evidence"]);
+  const reasons=new Set(["codex_not_connected","app_server_unavailable","thread_start_failed","turn_start_failed","turn_failed",
+   "timeout","unexpected_output","unexpected_tool_activity","test_in_progress"]);
+  if(v.ok===true&&Number.isInteger(v.durationMs)&&Number(v.durationMs)>=0&&Number(v.durationMs)<=60_000)
+   return{ok:true,durationMs:Number(v.durationMs)};
+  if(v.ok!==false||!reasons.has(String(v.reason)))throw new ExecutorProtocolError();
+  const evidence=v.evidence===undefined?undefined:readRunnerFailureEvidence(exact(v.evidence,["failureCause"],
+   ["origin","secondaryCause","incidentId","upstreamHttpStatus","jsonRpcCode","exitCode"]));
+  if(evidence&&!evidence.failureCause)throw new ExecutorProtocolError();
+  return{ok:false,reason:v.reason as import("./app-server-client.js").CodexTestFailureReason,...(evidence?{evidence}:{})};
+ }
  async workspaceDiagnostics(environmentKey:string,cwd:string,sandbox:"read-only"|"workspace-write"){const current=await this.executorStatus(),wrapper=exact(await this.request("/internal/v1/workspace/diagnostics","POST",{environmentKey,cwd,sandbox}),["generation","diagnostics"]);if(id(wrapper.generation)!==current.generation)throw new ExecutorGenerationError();return workspace(wrapper.diagnostics)}
  async executionBoundaryDiagnostics(environmentKey:string,sandbox:"read-only"|"workspace-write"){const current=await this.executorStatus(),wrapper=exact(await this.request("/internal/v1/diagnostics/execution-boundary","POST",{environmentKey,sandbox}),["generation","diagnostics"]);if(id(wrapper.generation)!==current.generation)throw new ExecutorGenerationError();return boundary(wrapper.diagnostics)}
  async authEnvironmentDiagnostics(){const current=await this.executorStatus(),wrapper=exact(await this.request("/internal/v1/diagnostics/auth-environment"),["generation","diagnostics"]);if(id(wrapper.generation)!==current.generation)throw new ExecutorGenerationError();return authEnvironment(wrapper.diagnostics)}

@@ -125,6 +125,7 @@ For ordinary environments omit `repository`. Exact schema validation and path ru
 - Connection reachability, protocol compatibility, Codex authentication, environment readiness, model discovery, execution-boundary readiness, Repository Manager readiness, and job readiness are distinct conditions.
 - Controller revalidates environment readiness against the live Executor; managed environments additionally require Repository Manager readiness.
 - **Test Codex** performs a bounded authenticated model-turn health check and is separate from normal Workflow execution.
+- The test reports an allowlisted App Server rejection, timeout, or invalid result when it has that evidence. Clients opt in to the diagnostic fields on the authenticated Runner API.
 - Health and diagnostics expose bounded safe status only and must not return prompts, model output, reasoning, credentials, private paths, arbitrary protocol payloads, or unsafe upstream errors.
 - Certificate/hostname verification and container security controls must not be weakened for troubleshooting.
 

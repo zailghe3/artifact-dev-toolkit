@@ -98,11 +98,12 @@ export const recordedApprovalOutcomeLabels: Record<ApprovalOutcome, string> = {
 };
 
 const requestBase = { version: z.literal(WORKFLOW_INTERACTION_VERSION), question: prompt };
+const inputRequest = z.object({ ...requestBase, kind: z.literal("input"), message: prompt.optional(), placeholder: boundedText(240).optional(),
+  sourceContext: content, showContext: z.boolean(), includeContext: z.boolean(), required: z.boolean() }).strict();
 export const interactionRequestSchema = z.discriminatedUnion("kind", [
   z.object({ ...requestBase, kind: z.literal("decision"), options, allowGuidance: z.boolean(),
     routing: z.enum(["data", "branches"]) }).strict(),
-  z.object({ ...requestBase, kind: z.literal("input"), message: prompt.optional(), placeholder: boundedText(240).optional(),
-    sourceContext: content, showContext: z.boolean(), includeContext: z.boolean(), required: z.boolean() }).strict(),
+  inputRequest,
   humanInputV2ConfigSchema.extend({ version: z.literal(FORM_INTERACTION_VERSION), kind: z.literal("form") }).strict(),
   z.object({ ...requestBase, kind: z.literal("edit"), original: content }).strict(),
   z.object({ ...requestBase, kind: z.literal("approval"), reviewed: content,
@@ -125,6 +126,14 @@ export const graphInteractionSchema = z.object({
   sequence: z.number().int().positive(), request: interactionRequestSchema,
 }).strict();
 export type GraphInteraction = z.infer<typeof graphInteractionSchema>;
+
+export const workflowInteractionViewSchema = graphInteractionSchema.omit({ kind: true, request: true }).extend({
+  id: interactionIdSchema, generation: z.int().positive(), actionable: z.boolean(),
+  request: z.union([interactionRequestSchema, inputRequest.partial({ sourceContext: true })]),
+  response: interactionResponseSchema.optional(), requestedAt: z.string().min(1).max(64),
+  respondedAt: z.string().min(1).max(64).optional(), consumedAt: z.string().min(1).max(64).optional(),
+  responder: z.string().min(1).max(100).optional(),
+}).strict();
 
 /** Checks the exact issued request and builds the text handed to the next block. */
 export function resolveInteraction(request: InteractionRequest, response: InteractionResponse) {
