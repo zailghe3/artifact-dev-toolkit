@@ -145,8 +145,10 @@ async function mintRestrictedInstallationToken(installationId: number, restricti
     }
     let payload: { token?: string; expires_at?: string; permissions?: { contents?: string; pull_requests?: string } };
     try{payload=await readResponseJson(response,32_768) as typeof payload}
-    catch(error){throw new InstallationCredentialError("malformed_response",capability,response.status,
-      error instanceof ResponseJsonError?error.causeCode:"response_body_unreadable")}
+    catch(error){
+      const cause=error instanceof ResponseJsonError?error.causeCode:"response_body_unreadable";
+      throw new InstallationCredentialError(cause==="response_body_unreadable"?"temporarily_unavailable":"malformed_response",capability,response.status,cause);
+    }
     if (!payload || typeof payload.token !== "string" || !payload.token.trim()||payload.token.length>4_096)throw new InstallationCredentialError("malformed_response",capability,response.status,"response_schema_invalid");
     return {
       token: payload.token,

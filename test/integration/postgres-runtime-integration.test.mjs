@@ -27,18 +27,21 @@ import { installTsxHook } from '../render-tsx.mjs';
 
 const connectionString = process.env.ADT_TEST_POSTGRES_URL;
 
+let workerRouteContext;
 function loadSettingsRoutes(getRepositoryAccess, getEnvironment) {
+  workerRouteContext = { getRepositoryAccess, getEnvironment };
   const require = installTsxHook();
   const Module = require('node:module');
   const originalLoad = Module._load;
   Module._load = function(name, parent, isMain) {
-    if (name === '@/lib/auth') return { requireApiRepositoryAccess: getRepositoryAccess };
-    if (name === '@opennextjs/cloudflare') return { getCloudflareContext: () => ({ env: getEnvironment() }) };
+    if (name === '@/lib/auth') return { requireApiRepositoryAccess: request => workerRouteContext.getRepositoryAccess(request) };
+    if (name === '@opennextjs/cloudflare') return { getCloudflareContext: () => ({ env: workerRouteContext.getEnvironment() }) };
     return originalLoad.call(this, name, parent, isMain);
   };
   try {
     return {
       'codex.list': require('../app/api/workflow-codex-environments/route.ts').GET,
+      'runs.detail': require('../app/api/workflow-runs/[runId]/route.ts').GET,
     };
   } finally {
     Module._load = originalLoad;
@@ -58,7 +61,7 @@ async function verifyProductionStartup(t, keyPath, pool) {
         .end(JSON.stringify({ protocolVersion: 'adt-runtime-v1', ...value }));
     }
     if (request.headers['x-codex-runner-secret'] !== 'fixture-runner-secret') return response.writeHead(401).end();
-    if (request.url === '/v1/capabilities' && runnerReply) {
+    if (runnerReply && request.url === (runnerReply.path ?? '/v1/capabilities')) {
       return response.writeHead(runnerReply.status, { 'content-type': 'application/json', ...runnerReply.headers })
         .end(JSON.stringify(runnerReply.body));
     }
@@ -159,7 +162,10 @@ async function verifyProductionStartup(t, keyPath, pool) {
     const response = await getSettings(operation);
     assert.equal(response.status, status);
     const body = await response.json();
-    assert.deepEqual(Object.keys(body).sort(), ['code', 'error', 'requestId']);
+    const expectedCause = ({response_validation:'response_json_invalid',nonce:'postgres_permission_denied',storage:'postgres_permission_denied'})[stage];
+    const expectedKeys = expectedCause ? ['code', 'error', 'executionDiagnostic', 'requestId'] : ['code', 'error', 'requestId'];
+    assert.deepEqual(Object.keys(body).sort(), expectedKeys);
+    if (expectedCause) assert.equal(body.executionDiagnostic?.cause, expectedCause);
     assert.equal(body.code, code);
     const worker = workerEvents.at(-1);
     assert.equal(worker.requestId, body.requestId);
@@ -270,6 +276,15 @@ async function verifyProductionStartup(t, keyPath, pool) {
         error.code === code && error.observation.httpStatus === managementStatus &&
         error.observation.result === 'operation_rejected');
     }
+    runnerReply = { path: '/v1/environments', status: 503, body: {
+      error: 'repository_manager_unavailable', origin: 'repository_manager',
+      failureCause: 'repository_manager_timeout', private: 'synthetic-private-manager-response',
+    } };
+    const repositoryFailure = await runtimeControl(config, {
+      operation: 'runner', repositoryId: scope.repositoryId, method: 'environments', arguments: [],
+    });
+    assert.deepEqual(repositoryFailure, { ok: false, failure: { category: 'runner_unavailable',
+      runnerCode: 'repository_manager_unavailable', details: { origin: 'repository_manager', failureCause: 'repository_manager_timeout' } } });
     runnerReply = undefined;
     await assert.rejects(runtimeControl(config, { operation: 'runs.diagnose', repositoryId: 7, scope }), error =>
       error.message === 'permission_denied' && error.observation.httpStatus === 403 && error.observation.dispatched === true);
@@ -661,7 +676,7 @@ test('signed launches run inside PostgreSQL-backed Runtime and approvals survive
     },
   };
   let application = createRuntimeApplication(applicationOptions);
-  let turns = 0;
+  let turns = 0, rejectProvider = false;
   const runtime = await createRuntimeServer({
     host: '127.0.0.1', port: 0, authSecret, privateKeyPem: keys.privateKey,
     revision: 'postgres-coordinator', control: command => application.store(command),
@@ -670,6 +685,7 @@ test('signed launches run inside PostgreSQL-backed Runtime and approvals survive
       const body = JSON.parse(init.body);
       assert.equal(new Headers(init.headers).get("authorization"), `Bearer ${storedOpenAI}`);
       turns++;
+      if (rejectProvider) return Response.json({ error: { message: storedOpenAI } }, { status: 401 });
       const tool = turns === 1;
       if (turns === 2) assert.match(JSON.stringify(body), /"?tokens/);
       return Response.json({ id: `chat-${turns}`, object: 'chat.completion', created: 1, model: 'gpt-5',
@@ -819,4 +835,28 @@ test('signed launches run inside PostgreSQL-backed Runtime and approvals survive
   assert.equal(cancelled.run.status, 'cancelled', JSON.stringify({ stages, cancelled }));
   assert.equal(turns, 5);
 
+  rejectProvider = true;
+  const failed = run({ agents: [selected], connections: [frozen],
+    executionPlan: compileWorkflowV2ExecutionPlan(workflow, [selected]), clientIdempotencyKey: 'provider-auth-failure' });
+  await runtimeControl(config, { operation: 'runs.launch', repositoryId: context.repositoryId, snapshot: failed });
+  const persisted = await waitFor(failed.id, ['failed']);
+  assert.equal(persisted.run.status, 'failed');
+  const failureCause = persisted.attempts[0].agentFailure;
+  assert.equal(failureCause.execution.cause, 'http_rejected');
+  assert.equal(failureCause.execution.upstreamStatus, 401);
+  assert.match(failureCause.diagnostics.clientRequestId, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+  const routes = loadSettingsRoutes(() => ({ access: context }), () => env);
+  const response = await routes['runs.detail'](new Request('https://adt.example/api/workflow-runs/' + failed.id),
+    { params: Promise.resolve({ runId: failed.id }) });
+  assert.equal(response.status, 200);
+  const apiDetail = await response.json();
+  assert.deepEqual(apiDetail.attempts[0].agentFailure, failureCause);
+  assert.doesNotMatch(JSON.stringify(apiDetail), new RegExp(storedOpenAI));
+  const require = installTsxHook();
+  const { WorkflowProviderDiagnostics } = require('../components/WorkflowProviderDiagnostics.tsx');
+  const { createElement } = require('react');
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const html = renderToStaticMarkup(createElement(WorkflowProviderDiagnostics, { attempt: apiDetail.attempts[0] }));
+  assert.match(html, /upstream service rejected/i);
+  assert.match(html, new RegExp(failureCause.diagnostics.clientRequestId));
 });

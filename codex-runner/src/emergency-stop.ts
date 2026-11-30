@@ -1,9 +1,13 @@
+import {readRunnerFailureEvidence,type RunnerFailureEvidence} from "./runner-failure-contract.js";
 import {mkdir,readFile,rename,writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import {randomBytes} from "node:crypto";
 
-export interface EmergencyState{emergencyStopped:boolean;stoppedGeneration?:string;updatedAt:string;hardRestart:{attempted:boolean;succeeded:boolean;reason?:"not_configured"|"request_failed"}}
-function parseState(value:unknown):EmergencyState{if(!value||typeof value!=="object"||Array.isArray(value))throw new Error("control_state_untrusted");const v=value as Record<string,unknown>,keys=Object.keys(v);if(keys.some(key=>!["emergencyStopped","stoppedGeneration","updatedAt","hardRestart"].includes(key))||!Object.hasOwn(v,"emergencyStopped")||!Object.hasOwn(v,"updatedAt")||!Object.hasOwn(v,"hardRestart")||typeof v.emergencyStopped!=="boolean"||typeof v.updatedAt!=="string"||v.updatedAt.length>40||!Number.isFinite(Date.parse(v.updatedAt)))throw new Error("control_state_untrusted");if(v.stoppedGeneration!==undefined&&(typeof v.stoppedGeneration!=="string"||v.stoppedGeneration.length<1||v.stoppedGeneration.length>256||!/^[A-Za-z0-9._:-]+$/.test(v.stoppedGeneration)))throw new Error("control_state_untrusted");if(!v.emergencyStopped&&v.stoppedGeneration!==undefined)throw new Error("control_state_untrusted");if(!v.hardRestart||typeof v.hardRestart!=="object"||Array.isArray(v.hardRestart))throw new Error("control_state_untrusted");const h=v.hardRestart as Record<string,unknown>;if(Object.keys(h).some(key=>!["attempted","succeeded","reason"].includes(key))||typeof h.attempted!=="boolean"||typeof h.succeeded!=="boolean"||(h.reason!==undefined&&h.reason!=="not_configured"&&h.reason!=="request_failed"))throw new Error("control_state_untrusted");const valid=(!h.attempted&&!h.succeeded&&(h.reason===undefined||h.reason==="not_configured"))||(h.attempted&&h.succeeded&&h.reason===undefined)||(h.attempted&&!h.succeeded&&h.reason==="request_failed");if(!valid)throw new Error("control_state_untrusted");return v as unknown as EmergencyState}
+export interface EmergencyState{emergencyStopped:boolean;stoppedGeneration?:string;updatedAt:string;hardRestart:{attempted:boolean;succeeded:boolean;reason?:"not_configured"|"request_failed";failure?:RunnerFailureEvidence}}
+function parseState(value:unknown):EmergencyState{if(!value||typeof value!=="object"||Array.isArray(value))throw new Error("control_state_untrusted");const v=value as Record<string,unknown>,keys=Object.keys(v);if(keys.some(key=>!["emergencyStopped","stoppedGeneration","updatedAt","hardRestart"].includes(key))||!Object.hasOwn(v,"emergencyStopped")||!Object.hasOwn(v,"updatedAt")||!Object.hasOwn(v,"hardRestart")||typeof v.emergencyStopped!=="boolean"||typeof v.updatedAt!=="string"||v.updatedAt.length>40||!Number.isFinite(Date.parse(v.updatedAt)))throw new Error("control_state_untrusted");if(v.stoppedGeneration!==undefined&&(typeof v.stoppedGeneration!=="string"||v.stoppedGeneration.length<1||v.stoppedGeneration.length>256||!/^[A-Za-z0-9._:-]+$/.test(v.stoppedGeneration)))throw new Error("control_state_untrusted");if(!v.emergencyStopped&&v.stoppedGeneration!==undefined)throw new Error("control_state_untrusted");if(!v.hardRestart||typeof v.hardRestart!=="object"||Array.isArray(v.hardRestart))throw new Error("control_state_untrusted");const h=v.hardRestart as Record<string,unknown>;if(Object.keys(h).some(key=>!["attempted","succeeded","reason","failure"].includes(key))||typeof h.attempted!=="boolean"||typeof h.succeeded!=="boolean"||(h.reason!==undefined&&h.reason!=="not_configured"&&h.reason!=="request_failed"))throw new Error("control_state_untrusted");const valid=(!h.attempted&&!h.succeeded&&(h.reason===undefined||h.reason==="not_configured"))||(h.attempted&&h.succeeded&&h.reason===undefined)||(h.attempted&&!h.succeeded&&h.reason==="request_failed");if(!valid)throw new Error("control_state_untrusted");
+ const failure=h.failure&&typeof h.failure==="object"&&!Array.isArray(h.failure)?readRunnerFailureEvidence(h.failure as Record<string,unknown>):undefined;
+ if(h.failure!==undefined&&(!failure?.failureCause||h.reason!=="request_failed"))throw new Error("control_state_untrusted");
+ return {...v,hardRestart:{attempted:h.attempted,succeeded:h.succeeded,reason:h.reason,...(failure?{failure}:{})}} as EmergencyState}
 export class EmergencyStopController{
  private state:EmergencyState={emergencyStopped:false,updatedAt:new Date(0).toISOString(),hardRestart:{attempted:false,succeeded:false}};
  private transition=Promise.resolve();
@@ -13,7 +17,20 @@ export class EmergencyStopController{
  restartPhaseComplete(){return this.state.hardRestart.attempted||this.state.hardRestart.reason==="not_configured"}
  private serialize<T>(operation:()=>Promise<T>){const result=this.transition.then(operation,operation);this.transition=result.then(()=>{},()=>{});return result}
  private async persist(next:EmergencyState){const target=join(this.directory,"control.json"),temp=`${target}.${randomBytes(8).toString("hex")}.tmp`;await writeFile(temp,JSON.stringify(next),{mode:0o600,flag:"wx"});await rename(temp,target);this.state=next}
- private async requestExecutorRestart(){let hardRestart:EmergencyState["hardRestart"]={attempted:false,succeeded:false,reason:"not_configured"};if(this.webhook){try{const response=await fetch(new URL(this.webhook),{method:"POST",redirect:"manual",signal:AbortSignal.timeout(10_000)});hardRestart={attempted:true,succeeded:response.status>=200&&response.status<300};if(!hardRestart.succeeded)hardRestart.reason="request_failed"}catch{hardRestart={attempted:true,succeeded:false,reason:"request_failed"}}}return hardRestart}
+ private async requestExecutorRestart():Promise<EmergencyState["hardRestart"]>{
+  if(!this.webhook)return {attempted:false,succeeded:false,reason:"not_configured"};
+  const signal=AbortSignal.timeout(10_000);
+  const failure=(failureCause:NonNullable<RunnerFailureEvidence["failureCause"]>,upstreamHttpStatus?:number)=>{
+   const evidence:RunnerFailureEvidence={failureCause,origin:"runner",...(upstreamHttpStatus!==undefined?{upstreamHttpStatus}:{})};
+   console.error(JSON.stringify({event:"runner_executor_restart_unconfirmed",...evidence}));
+   return {attempted:true,succeeded:false,reason:"request_failed" as const,failure:evidence};
+  };
+  try{
+   const response=await fetch(new URL(this.webhook),{method:"POST",redirect:"manual",signal});
+   void response.body?.cancel().catch(()=>undefined);
+   return response.ok?{attempted:true,succeeded:true}:failure("runner_restart_webhook_rejected",response.status);
+  }catch{return failure(signal.aborted?"runner_restart_webhook_timeout":"runner_restart_webhook_transport_failed")}
+ }
  async latch(generation?:string){return this.serialize(async()=>{const stoppedGeneration=generation??this.state.stoppedGeneration;await this.persist({emergencyStopped:true,...(stoppedGeneration?{stoppedGeneration}:{}),updatedAt:new Date().toISOString(),hardRestart:{attempted:false,succeeded:false}});return this.snapshot()})}
  async recordStoppedGeneration(generation:string){return this.serialize(async()=>{if(!this.state.emergencyStopped||this.state.stoppedGeneration)return this.snapshot();await this.persist({...this.state,stoppedGeneration:generation,updatedAt:new Date().toISOString()});return this.snapshot()})}
  async triggerAutomaticHardRestart(){return this.requestExecutorRestart()}

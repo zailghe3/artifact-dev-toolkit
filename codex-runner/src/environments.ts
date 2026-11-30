@@ -31,11 +31,29 @@ export async function loadRunnerEnvironments(file:string|undefined,probeFilesyst
   if(typeof key!=="string"||key.length>80||!ID.test(key)||keys.has(key)||typeof name!=="string"||!name.trim()||name.length>120||typeof cwd!=="string"||!isAbsolute(cwd)||typeof enabled!=="boolean"||(sandbox!=="read-only"&&sandbox!=="workspace-write"))throw new SafeError("invalid_environments_configuration",503,{failureCause:"environment_configuration_schema_invalid"});
   let managed:ManagedRepositoryConfiguration|undefined;if(repository!==undefined){if(sandbox!=="workspace-write"||!repository||typeof repository!=="object"||Array.isArray(repository)||!exact(repository as Record<string,unknown>,["managed","owner","repo","baseBranch"]))throw new SafeError("invalid_environments_configuration",503,{failureCause:"environment_configuration_schema_invalid"});const r=repository as Record<string,unknown>;if(r.managed!==true||typeof r.owner!=="string"||!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(r.owner)||typeof r.repo!=="string"||!/^[A-Za-z0-9._-]{1,100}$/.test(r.repo)||r.repo==="."||r.repo===".."||typeof r.baseBranch!=="string"||!/^[A-Za-z0-9](?:[A-Za-z0-9._/-]{0,98}[A-Za-z0-9])?$/.test(r.baseBranch)||r.baseBranch.includes("..")||r.baseBranch.includes("//")||r.baseBranch.startsWith("adt/codex/"))throw new SafeError("invalid_environments_configuration",503,{failureCause:"environment_configuration_schema_invalid"});managed={managed:true,owner:r.owner,repo:r.repo,baseBranch:r.baseBranch}}
   keys.add(key);let canonical=cwd;if(probeFilesystem&&!managed)try{canonical=await realpath(cwd);if(!(await stat(canonical)).isDirectory())throw new Error()}catch(error){throw new SafeError("invalid_environments_configuration",503,{failureCause:filesystemFailure(error)??"workspace_validation_failed"})}
-  result.push({key,name:name.trim(),cwd:canonical,enabled,sandbox,ready:enabled&&!managed&&probeFilesystem?await workspaceReadiness(canonical,sandbox):false,...(managed?{repository:managed}:{})});
+  const readiness=enabled&&!managed&&probeFilesystem?await observeWorkspaceReadiness(canonical,sandbox):{ready:false};
+  result.push({key,name:name.trim(),cwd:canonical,enabled,sandbox,ready:readiness.ready,
+   ...(readiness.failure?{readinessFailure:readiness.failure}:{}),...(managed?{repository:managed}:{})});
  }
  return result.sort((a,b)=>a.name.localeCompare(b.name)||a.key.localeCompare(b.key));
 }
-export async function workspaceReadiness(cwd:string,sandbox:RunnerSandbox){try{await access(cwd,constants.R_OK|constants.X_OK);if(sandbox==="workspace-write"){const probe=join(cwd,`.adt-runner-probe-${randomBytes(12).toString("hex")}`);try{const handle=await open(probe,"wx",0o600);await handle.close()}finally{await rm(probe,{force:true})}}return true}catch{return false}}
+export async function observeWorkspaceReadiness(cwd:string,sandbox:RunnerSandbox):Promise<{ready:boolean;failure?:RunnerFailureEvidence}>{
+ try{
+  await access(cwd,constants.R_OK|constants.X_OK);
+  if(sandbox==="workspace-write"){
+   const probe=join(cwd,`.adt-runner-probe-${randomBytes(12).toString("hex")}`);
+   const handle=await open(probe,"wx",0o600);
+   try{await handle.close()}
+   catch(error){await rm(probe,{force:true}).catch(()=>undefined);throw error}
+   await rm(probe,{force:true});
+  }
+  return {ready:true};
+ }catch(error){
+  return {ready:false,failure:{origin:"runner",failureCause:filesystemFailure(error)??"workspace_probe_unavailable"}};
+ }
+}
+export async function workspaceReadiness(cwd:string,sandbox:RunnerSandbox){return (await observeWorkspaceReadiness(cwd,sandbox)).ready}
+
 export function publicEnvironment(value:RunnerEnvironment,includeEvidence=false):PublicRunnerEnvironment{return{key:value.key,name:value.name,enabled:value.enabled,ready:value.ready,sandbox:value.sandbox,...(value.repository?{managedRepository:true}:{}),...(includeEvidence&&value.readinessFailure?{readinessFailure:value.readinessFailure}:{})}}
 function git(cwd:string,args:string[]):Promise<{ok:boolean;stdout:string}>{return new Promise(resolve=>execFile("git",args,{cwd,timeout:2_000,maxBuffer:8_192,encoding:"utf8"},(error,stdout)=>resolve({ok:!error,stdout:stdout.slice(0,4096)})))}
 /** Read-only bounded diagnostics; paths, stderr, branches, remotes, and filenames never escape. */

@@ -1,3 +1,4 @@
+import type {ExecutionFailureEvidence} from "../adt-runtime/src/provider-execution.ts";
 import type {WorkflowOperationDiagnostic} from "./workflow-operation-diagnostics.ts";
 import type { ConnectionDescriptor, ResolvedConnection } from "./workflow-connections.ts";
 import type {RunRepositoryContext} from "./workflow-storage.ts";
@@ -18,7 +19,7 @@ export type ProviderTransportDiagnostics={clientRequestId:string;requestId?:stri
 export type AdapterResult = ({ state: "pending"; taskId: string; pollAfterMs?: number; providerState?:string; outputText?:string; taskUrl?:string } | { state: "completed"; outputText: string; externalUrl?: string; taskUrl?:string })&{transportDiagnostics?:ProviderTransportDiagnostics};
 export type AdapterCancellationState="cancelled"|"cancellation_pending"|"already_terminal"|"unsupported";
 export type AdapterCancellation=AdapterCancellationState|{state:AdapterCancellationState;diagnostic:WorkflowOperationDiagnostic};
-export type ConnectionTestResult = {ok:true;outputText:string}|{ok:false;category:FailureCategory;safeMessage:string};
+export type ConnectionTestResult = {ok:true;outputText:string}|{ok:false;category:FailureCategory;safeMessage:string;executionEvidence?:ExecutionFailureEvidence};
 export interface AgentProviderAdapter {
   readonly kind: string;
   validateConnection(descriptor: ConnectionDescriptor): Promise<{ ok: true } | { ok: false; safeMessage: string }>;

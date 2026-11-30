@@ -30,3 +30,15 @@ test("exclusive lease fails closed without queueing and always releases",async()
 test("production gate blocks without positive evidence before execution",async()=>{let starts=0;const gate=new ProductionAdrianSecurityGate({handleToolStart:async()=>{starts++},handleToolEnd:async()=>{},handleToolError:async()=>{}},{loginAcked:()=>true,policyActive:()=>true,waitForToolCallVerdict:async()=>null},5);await assert.rejects(gate.authorize({name:"mcp",arguments:{},callId:"call"}),error=>error instanceof SecurityDecisionError&&error.category==="security_unavailable");assert.equal(starts,1)});
 test("production integration observes model turns and preserves proposed provider call IDs",async()=>{const events=[],handler={handleChatModelStart:async(_model,input,turn)=>events.push(["start",turn,input]),handleLLMEnd:async(data,turn)=>events.push(["end",turn,data]),handleLLMError:async()=>{},handleToolStart:async()=>{},handleToolEnd:async()=>{},handleToolError:async()=>{}},gate=new ProductionAdrianSecurityGate(handler,{loginAcked:()=>true,policyActive:()=>true,waitForToolCallVerdict:async()=>verdict},250);await gate.modelTurnStarted({turnId:"turn-1",model:"gpt-test",request:{systemInstructions:"safe",input:"hello"}});await gate.modelTurnCompleted({turnId:"turn-1",model:"gpt-test",response:{output:[{type:"function_call",callId:"provider-call-7",name:"mcp_tool",arguments:'{"query":"safe"}'}],usage:{inputTokens:2,outputTokens:3,totalTokens:5}}});assert.deepEqual(events.map(item=>item[0]),["start","end"]);assert.equal(events[1][2].toolCalls[0].id,"provider-call-7")});
 test("security-critical observer failures are security unavailable",async()=>{const handler={handleChatModelStart:async()=>{throw Error("secret backend")},handleLLMEnd:async()=>{},handleLLMError:async()=>{},handleToolStart:async()=>{throw Error("secret backend")},handleToolEnd:async()=>{},handleToolError:async()=>{}},gate=new ProductionAdrianSecurityGate(handler,{loginAcked:()=>true,policyActive:()=>true,waitForToolCallVerdict:async()=>verdict},250);await assert.rejects(gate.modelTurnStarted({turnId:"turn",model:"model",request:{input:"safe"}}),{category:"security_unavailable"});await assert.rejects(gate.authorize({name:"tool",arguments:{},callId:"call"}),{category:"security_unavailable"})});
+
+test("a missing verdict or disconnected session preserves infrastructure cause without granting authority", async () => {
+  const missing={loginAcked:()=>true,policyActive:()=>true,waitForToolCallVerdict:async()=>null};
+  const first=await evaluateAdrianToolCall(missing,"exact-call",20);
+  assert.equal(first.outcome,"unavailable");
+  assert.equal(first.cause,"adrian_verdict_missing");
+  let ack=true;
+  const disconnected={loginAcked:()=>ack,policyActive:()=>true,waitForToolCallVerdict:async()=>{ack=false;return null}};
+  const second=await evaluateAdrianToolCall(disconnected,"exact-call",20);
+  assert.equal(second.outcome,"unavailable");
+  assert.equal(second.cause,"adrian_session_disconnected");
+});

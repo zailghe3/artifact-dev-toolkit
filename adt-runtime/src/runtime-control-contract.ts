@@ -310,6 +310,7 @@ export const providerReadinessSchema = z.object({
   readinessCause: z.enum(["credential_missing", "credential_unavailable", "account_disconnected", "provider_rejected",
     "provider_unavailable", "provider_model_unavailable", "configuration_invalid", "runtime_unavailable", "response_invalid",
     "verification_failed"]).optional(),
+  readinessEvidence: executionFailureEvidenceSchema.optional(),
 });
 export type ProviderReadiness = z.infer<typeof providerReadinessSchema>;
 export type ProviderReadinessCause = NonNullable<ProviderReadiness["readinessCause"]>;

@@ -94,3 +94,37 @@ test("base branch drift fails before fresh prepare fetch or task creation",async
 test("existing prepared task is not reused after base branch drift",async t=>{const f=await fixture(t),prepared=await f.service.prepare({environmentKey:"project",taskId:"stale-existing",credential:"temporary",expectedRepository:{owner:"example",repo:"project",baseBranch:"main"}});f.environment.repository.baseBranch="develop";let remoteMutations=0;const original=f.service.runGit;f.service.runGit=async(cwd,args,...rest)=>{if(args.includes("fetch")||args.includes("push"))remoteMutations++;return original(cwd,args,...rest)};await assert.rejects(f.service.prepare({environmentKey:"project",taskId:"stale-existing",credential:"temporary",expectedRepository:{owner:"example",repo:"project",baseBranch:"develop"}}),/managed_repository_identity_mismatch/);assert.equal(remoteMutations,0);assert.equal(await readFile(join(prepared.cwd,"README.md"),"utf8"),"one\n")});
 
 test("base branch drift fails publication before sealing, reconciliation, or push",async t=>{const f=await fixture(t),prepared=await f.service.prepare({environmentKey:"project",taskId:"stale-publish",credential:"temporary",expectedRepository:{owner:"example",repo:"project",baseBranch:"main"}});await writeFile(join(prepared.cwd,"change.txt"),"still usable\n");f.environment.repository.baseBranch="develop";let remoteMutations=0;const original=f.service.runGit;f.service.runGit=async(cwd,args,...rest)=>{if(args.includes("fetch")||args.includes("push"))remoteMutations++;return original(cwd,args,...rest)};await assert.rejects(f.service.publish({environmentKey:"project",taskId:"stale-publish",credential:"temporary",message:"Managed change",expectedRepository:{owner:"example",repo:"project",baseBranch:"main"}}),/managed_repository_identity_mismatch/);assert.equal(remoteMutations,0);const record=JSON.parse(await readFile(join(f.stateRoot,"project","tasks","stale-publish","record.json"),"utf8"));assert.equal(record.state,"prepared");assert.equal(record.worktreeAvailable,true);assert.equal(await readFile(join(prepared.cwd,"change.txt"),"utf8"),"still usable\n")});
+
+test("controller retains a signed Repository Manager readiness failure for capable clients", async t => {
+  const { createRunnerServer } = await import("../dist/server.js");
+  const f = await fixture(t);
+  const verifier = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" });
+  const controllerKey = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" });
+  const manager = createRepositoryManagerServer({ executorVerifyingPublicKey: verifier, workspaceRoot: f.workspaceRoot }, f.service);
+  const address = async server => {
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    return `http://127.0.0.1:${server.address().port}`;
+  };
+  const repositoryManagerBaseUrl = await address(manager);
+  const environmentsFile = join(f.root, "controller-environments.json");
+  const { ready: _ready, ...environment } = f.environment;
+  await writeFile(environmentsFile, JSON.stringify({ schemaVersion: 1, environments: [environment] }));
+  const app = { close: async () => {}, workspaceDiagnostics: async () => ({ filesystemReady: true }) };
+  const controller = createRunnerServer({ role: "controller", sharedSecret: "synthetic-controller-secret",
+    executorSigningPrivateKey: controllerKey, repositoryManagerBaseUrl, environmentsFile,
+    stateDirectory: join(f.root, "controller-state"), requestBodyLimit: 4096 }, app);
+  const url = await address(controller) + "/v1/environments";
+  const headers = { "x-codex-runner-secret": "synthetic-controller-secret" };
+  const legacyResponse = await fetch(url, { headers });
+  assert.equal(legacyResponse.status, 200);
+  const legacy = (await legacyResponse.json()).environments[0];
+  assert.equal(legacy.ready, false);
+  assert.equal(legacy.readinessFailure, undefined);
+  const response = await fetch(url, { headers: { ...headers, "x-adt-runner-evidence": "1" } });
+  assert.equal(response.status, 200);
+  const modern = (await response.json()).environments[0];
+  assert.deepEqual(modern, { ...legacy, readinessFailure: { origin: "repository_manager",
+    failureCause: "repository_manager_authentication_rejected", upstreamHttpStatus: 401 } });
+  assert.doesNotMatch(JSON.stringify(modern), /synthetic-controller-secret|PRIVATE KEY/);
+});

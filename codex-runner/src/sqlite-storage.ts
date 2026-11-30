@@ -29,7 +29,9 @@ export interface BackupMetadata {
   codexVersion: string;
   databases: { filename: string; size: number; sha256: string }[];
 }
+export type OmittedBackupSets={unreadable:number;invalid:number};
 export interface SqliteStorageStatus {
+  omittedBackupSets?:OmittedBackupSets;
   separateSqliteHomeConfigured: boolean;
   sqliteFilesystemClass: FilesystemClass;
   sqliteHomeReadable: boolean;
@@ -203,7 +205,7 @@ export class SqliteStorageManager {
   }
   stopScheduler() { if (this.timer) clearInterval(this.timer); }
 
-  async list(): Promise<BackupMetadata[]> {
+  async inventory() {
     let entries;
     try {
       await mkdir(this.config.sqliteBackupRoot, { recursive: true, mode: 0o700 });
@@ -211,25 +213,34 @@ export class SqliteStorageManager {
     } catch (error) {
       throw new SafeError("backup_inventory_unavailable", 503, { failureCause: filesystemFailure(error) ?? "backup_inventory_unavailable" });
     }
-    const result: BackupMetadata[] = [];
-    for (const entry of entries.slice(0, 1_000)) {
+    const result: BackupMetadata[] = [],omittedBackupSets:OmittedBackupSets={unreadable:0,invalid:0};
+    for (const entry of entries) {
       if (!entry.isDirectory() || !BACKUP_ID.test(entry.name)) continue;
       try {
         const directory = await safeBackupDirectory(this.config.sqliteBackupRoot, entry.name);
         const raw = JSON.parse(await readFile(join(directory, MANIFEST), "utf8"));
-        if (raw.schemaVersion !== BACKUP_SCHEMA) continue;
+        if(raw?.schemaVersion!==BACKUP_SCHEMA){omittedBackupSets.invalid++;continue}
         result.push(parseBackupMetadata(raw, entry.name));
-      } catch { /* Incomplete and invalid sets are never advertised. */ }
+      } catch(error) {
+        if(filesystemFailure(error))omittedBackupSets.unreadable++;
+        else omittedBackupSets.invalid++;
+      }
     }
-    return result.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 365);
+    return {backups:result.sort((a,b)=>b.createdAt.localeCompare(a.createdAt)).slice(0,365),omittedBackupSets};
   }
-  async status(backups?: BackupMetadata[]): Promise<SqliteStorageStatus> {
+
+  async list():Promise<BackupMetadata[]>{return (await this.inventory()).backups}
+  async status(backups?: BackupMetadata[],omittedBackupSets?:OmittedBackupSets): Promise<SqliteStorageStatus> {
     const mounts = parseMountInfo(await readFile("/proc/self/mountinfo", "utf8").catch(() => ""));
     const sqlitePath = this.config.sqliteHome ?? this.config.codexHome;
     const sqliteFilesystemClass = classifyFilesystem(sqlitePath, mounts);
-    backups ??= await this.list();
+    if(!backups){
+      const observed=await this.inventory();
+      backups=observed.backups;omittedBackupSets=observed.omittedBackupSets;
+    }
     return {
       separateSqliteHomeConfigured: Boolean(this.config.sqliteHome), sqliteFilesystemClass,
+      ...(omittedBackupSets&&(omittedBackupSets.invalid||omittedBackupSets.unreadable)?{omittedBackupSets}:{}),
       sqliteHomeReadable: await usable(sqlitePath, constants.R_OK), sqliteHomeWritable: await usable(sqlitePath, constants.W_OK),
       codexHomeFilesystemClass: classifyFilesystem(this.config.codexHome, mounts),
       backupDirectoryAvailable: await usable(this.config.sqliteBackupRoot, constants.R_OK),
@@ -323,18 +334,19 @@ export class SqliteStorageManager {
           await this.fileOperations.rename(join(this.config.sqliteHome, name), join(preRestoreSafety, name));
           movedNames.push(name);
         }
-      } catch {
+      } catch(primary) {
+        const cause=filesystemFailure(primary)??"sqlite_restore_failed";
         try {
           for (const name of movedNames.reverse()) await this.fileOperations.rename(join(preRestoreSafety, name), join(this.config.sqliteHome, name));
           await this.fileOperations.rm(preRestoreSafety, { recursive: true, force: true });
           safety = undefined;
-          throw new SafeError("restore_failed_rolled_back", 503);
+          throw new SafeError("restore_failed_rolled_back",503,{failureCause:cause});
         } catch (rollbackError) {
           if (rollbackError instanceof SafeError && rollbackError.code === "restore_failed_rolled_back") throw rollbackError;
           this.recoveryRequired = true;
           this.operation = "restore";
           await this.fileOperations.writeFile(join(preRestoreSafety, ".adt-recovery-required"), "restore rollback incomplete\n", { mode: 0o600 }).catch(() => undefined);
-          throw new SafeError("restore_rollback_failed", 503);
+          throw new SafeError("restore_rollback_failed",503,{failureCause:cause,secondaryCause:filesystemFailure(rollbackError)??"sqlite_rollback_failed"});
         }
       }
       movedCurrent = true;
@@ -344,6 +356,7 @@ export class SqliteStorageManager {
       safety = undefined;
       return { backupId: selected, rollbackOccurred: false };
     } catch (error) {
+      const cause=filesystemFailure(error)??(error instanceof Error&&error.message==="restore_readiness_failed"?"sqlite_restore_readiness_failed":"sqlite_restore_failed");
       if (movedCurrent && safety) {
         const safetyDirectory = safety;
         try { await hooks.closeAndWait(); }
@@ -351,23 +364,24 @@ export class SqliteStorageManager {
           this.recoveryRequired = true;
           this.operation = "restore";
           await this.fileOperations.writeFile(join(safetyDirectory, ".adt-recovery-required"), "restore rollback incomplete\n", { mode: 0o600 }).catch(() => undefined);
-          throw new SafeError("restore_rollback_failed", 503);
+          throw new SafeError("restore_rollback_failed",503,{failureCause:cause,secondaryCause:"sqlite_rollback_shutdown_failed"});
         }
         try {
-          for (const name of await readdir(this.config.sqliteHome).catch(() => [])) {
+          for (const name of await readdir(this.config.sqliteHome)) {
             if (DATABASE_FILENAME.test(name) || name.endsWith("-wal") || name.endsWith("-shm")) await this.fileOperations.rm(join(this.config.sqliteHome, name), { force: true });
           }
           for (const name of await readdir(safetyDirectory)) await this.fileOperations.copyFile(join(safetyDirectory, name), join(this.config.sqliteHome, name), constants.COPYFILE_EXCL);
           if (!await hooks.ready()) throw new Error("rollback_readiness_failed");
           await this.fileOperations.rm(safety, { recursive: true, force: true });
           safety = undefined;
-          throw new SafeError("restore_failed_rolled_back", 503);
+          throw new SafeError("restore_failed_rolled_back",503,{failureCause:cause});
         } catch (rollbackError) {
           if (rollbackError instanceof SafeError && rollbackError.code === "restore_failed_rolled_back") throw rollbackError;
           this.recoveryRequired = true;
           this.operation = "restore";
           await this.fileOperations.writeFile(join(safetyDirectory, ".adt-recovery-required"), "restore rollback incomplete\n", { mode: 0o600 }).catch(() => undefined);
-          throw new SafeError("restore_rollback_failed", 503);
+          throw new SafeError("restore_rollback_failed",503,{failureCause:cause,secondaryCause:filesystemFailure(rollbackError)??
+            (rollbackError instanceof Error&&rollbackError.message==="rollback_readiness_failed"?"sqlite_rollback_readiness_failed":"sqlite_rollback_failed")});
         }
       }
       throw error;

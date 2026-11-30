@@ -11,7 +11,9 @@ export const runnerFailureCauses = [
  "repository_git_timeout", "repository_git_authorization_failed", "repository_git_network_failed", "repository_git_remote_rejected",
  "job_state_read_failed", "job_state_invalid", "job_state_write_failed", "job_reconciliation_failed", "job_execution_failed",
  "job_terminal_persistence_failed", "job_cancellation_failed", "job_execution_timeout", "job_model_unavailable",
- "job_reasoning_effort_unsupported", "backup_inventory_unavailable", "unexpected_runner_failure",
+ "job_reasoning_effort_unsupported", "workspace_probe_unavailable", "sqlite_restore_failed", "sqlite_restore_readiness_failed",
+ "sqlite_rollback_failed", "sqlite_rollback_readiness_failed", "sqlite_rollback_shutdown_failed", "runner_restart_webhook_timeout",
+ "runner_restart_webhook_transport_failed", "runner_restart_webhook_rejected", "backup_inventory_unavailable", "unexpected_runner_failure",
  "environment_configuration_unreadable", "environment_configuration_json_invalid", "environment_configuration_schema_invalid", "workspace_validation_failed",
 ] as const;
 export type RunnerFailureCause = typeof runnerFailureCauses[number];

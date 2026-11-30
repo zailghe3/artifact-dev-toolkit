@@ -33,7 +33,9 @@ export type ADTRuntimeDiagnostic={configured:boolean;reachable:boolean;authentic
 export type ExecutionPathTarget="checkpoint"|"graph-node"|"artifact-search";
 export type ExecutionPathDiagnosticResult={target:ExecutionPathTarget;configured:boolean;endpoint?:string;responseReceived:boolean;authorityAccepted:boolean|null;backendAvailable:boolean|null;httpStatus?:number;elapsedMs:number;failureCode?:"timeout"|"network_error"|"http_401"|"http_403"|"http_409"|"http_503"|"malformed_response"|"backend_unavailable"|"authority_rejected"|"unsupported"|"not_configured"};
 export type ExecutionPathDiagnosticState="available"|"unsupported"|"not_configured"|"unreachable"|"authentication_rejected"|"protocol_incompatible"|"malformed_response"|"runtime_unavailable"|"configuration_invalid";
-export type ExecutionPathDiagnostic={state:ExecutionPathDiagnosticState;results:ExecutionPathDiagnosticResult[]};
+export type ExecutionPathDiagnostic={state:ExecutionPathDiagnosticState;results:ExecutionPathDiagnosticResult[];
+ diagnostic?:{stage:"readiness"|"preparation"|"dispatch"|"response";requestId?:string;cause?:ExecutionFailureEvidence["cause"];
+  runtimeCode?:string;httpStatus?:number;elapsedMs?:number}};
 type RuntimeErrorCode="runtime_authentication_failed"|"invalid_request"|"credential_invalid"|"unsupported_operation"|"protocol_incompatible"|"capability_unavailable"|"runtime_unavailable"|"execution_failed"|"wrapping_key_invalid"|AdrianTestSafeCode;
 export type AdrianTestSafeCode="adrian_ws_unreachable"|"adrian_ws_authentication_failed"|"adrian_ws_access_forbidden"|"adrian_ws_upgrade_rejected"|"adrian_ws_closed_before_login"|"adrian_login_timeout"|"adrian_protocol_invalid"|"adrian_policy_alert_mode"|"adrian_policy_hitl_unsupported"|"adrian_policy_unspecified"|"adrian_sdk_readiness_failed"|"ready";
 export type AdrianTestDiagnostic={stage:"transport"|"upgrade"|"login"|"policy"|"sdk"|"ready";safeCode:AdrianTestSafeCode;elapsedMs:number;httpStatus?:number;websocketCloseCode?:number;policyMode?:"alert"|"block"|"hitl"|"unspecified"};
@@ -222,7 +224,7 @@ function record(value:unknown):Record<string,unknown>{return value&&typeof value
 export function parseRuntimeRedeployTargets(value:unknown,capabilities:unknown):RedeployTarget[]{if(!Array.isArray(capabilities)||!capabilities.includes(ADT_RUNTIME_REDEPLOY_CAPABILITY)||!Array.isArray(value)||value.length>2||value.some(target=>target!=="runtime"&&target!=="runner")||new Set(value).size!==value.length)return[];return value as RedeployTarget[]}
 const boundedProtocolString=(value:unknown,max:number)=>typeof value==="string"&&value.length>=1&&value.length<=max;
 const executionTargets=new Set(["checkpoint","graph-node","artifact-search"]),executionFailures=new Set(["timeout","network_error","http_401","http_403","http_409","http_503","malformed_response","backend_unavailable","authority_rejected"]);
-function validExecutionPathResult(value:unknown){const item=record(value);return executionTargets.has(String(item.target))&&item.configured===true&&typeof item.responseReceived==="boolean"&&(typeof item.authorityAccepted==="boolean"||item.authorityAccepted===null)&&(typeof item.backendAvailable==="boolean"||item.backendAvailable===null)&&Number.isInteger(item.elapsedMs)&&(item.httpStatus===undefined||Number.isInteger(item.httpStatus))&&(item.endpoint===undefined||boundedProtocolString(item.endpoint,2048))&&(item.failureCode===undefined||executionFailures.has(String(item.failureCode)))&&Object.keys(item).every(key=>["target","configured","endpoint","responseReceived","authorityAccepted","backendAvailable","httpStatus","elapsedMs","failureCode"].includes(key))}
+function validExecutionPathResult(value:unknown){const item=record(value);return executionTargets.has(String(item.target))&&item.configured===true&&typeof item.responseReceived==="boolean"&&(typeof item.authorityAccepted==="boolean"||item.authorityAccepted===null)&&(typeof item.backendAvailable==="boolean"||item.backendAvailable===null)&&Number.isInteger(item.elapsedMs)&&Number(item.elapsedMs)>=0&&Number(item.elapsedMs)<=60_000&&(item.httpStatus===undefined||Number.isInteger(item.httpStatus)&&Number(item.httpStatus)>=100&&Number(item.httpStatus)<=599)&&(item.endpoint===undefined||boundedProtocolString(item.endpoint,2048))&&(item.failureCode===undefined||executionFailures.has(String(item.failureCode)))&&Object.keys(item).every(key=>["target","configured","endpoint","responseReceived","authorityAccepted","backendAvailable","httpStatus","elapsedMs","failureCode"].includes(key))}
 function validApprovalResult(result:Record<string,unknown>){return boundedProtocolString(result.nodeId,256)&&boundedProtocolString(result.activationId,256)&&boundedProtocolString(result.interruptId,256)&&boundedProtocolString(result.message,2000)&&(result.message as string).trim()===(result.message as string)&&typeof result.text==="string"&&encoder.encode(result.text).byteLength<=MAX_OUTPUT_BYTES}
 export function parseAdrianTestDiagnostic(value:unknown,outerCode?:string):AdrianTestDiagnostic|undefined{const item=record(value),keys=Object.keys(item);if(keys.some(key=>!["stage","safeCode","elapsedMs","httpStatus","websocketCloseCode","policyMode"].includes(key))||!adrianTestStages.has(item.stage as AdrianTestDiagnostic["stage"])||!adrianTestCodes.has(item.safeCode as AdrianTestSafeCode)||!Number.isInteger(item.elapsedMs)||(item.elapsedMs as number)<0||(item.elapsedMs as number)>ADRIAN_TEST_DIAGNOSTIC_MAX_ELAPSED_MS||(item.httpStatus!==undefined&&(!Number.isInteger(item.httpStatus)||(item.httpStatus as number)<100||(item.httpStatus as number)>599))||(item.websocketCloseCode!==undefined&&(!Number.isInteger(item.websocketCloseCode)||(item.websocketCloseCode as number)<1000||(item.websocketCloseCode as number)>4999))||(item.policyMode!==undefined&&!adrianPolicyModes.has(item.policyMode as NonNullable<AdrianTestDiagnostic["policyMode"]>))||(outerCode?.startsWith("adrian_")&&item.safeCode!==outerCode))return undefined;return{stage:item.stage as AdrianTestDiagnostic["stage"],safeCode:item.safeCode as AdrianTestSafeCode,elapsedMs:item.elapsedMs as number,...(item.httpStatus===undefined?{}:{httpStatus:item.httpStatus as number}),...(item.websocketCloseCode===undefined?{}:{websocketCloseCode:item.websocketCloseCode as number}),...(item.policyMode===undefined?{}:{policyMode:item.policyMode as NonNullable<AdrianTestDiagnostic["policyMode"]>})}}
 function parseSafeError(value:unknown){const wire=record(value),error=record(wire.error);if(wire.protocolVersion!==ADT_RUNTIME_PROTOCOL||wire.ok!==false||!knownCodes.has(error.code as RuntimeErrorCode)||!knownCategories.has(error.category as FailureCategory)||typeof error.safeMessage!=="string"||encoder.encode(error.safeMessage).byteLength>512||error.retryable!==false||typeof error.providerExecutionEntered!=="boolean")return undefined;const code=error.code as RuntimeErrorCode;return{
@@ -314,19 +316,97 @@ export class RemoteProviderRuntime implements AgentRuntime{
    };
   }
  }
- async diagnoseExecutionPath():Promise<ExecutionPathDiagnostic>{const names:ExecutionPathTarget[]=["checkpoint","graph-node","artifact-search"],empty=(target:ExecutionPathTarget,code:ExecutionPathDiagnosticResult["failureCode"]="not_configured"):ExecutionPathDiagnosticResult=>({target,configured:Boolean(this.config.diagnosticTargets?.[target]),responseReceived:false,authorityAccepted:null,backendAvailable:null,elapsedMs:0,failureCode:code}),result=(state:ExecutionPathDiagnosticState,code:ExecutionPathDiagnosticResult["failureCode"]="not_configured"):ExecutionPathDiagnostic=>({state,results:names.map(target=>empty(target,code))});if(!transportConfigured(this.config))return result("not_configured");let ready;try{ready=await this.readiness("",nonce(),{requireAgentCapability:false,requireWrappingKey:false})}catch(error){const failure=error as RemoteRuntimeFailure,state:ExecutionPathDiagnosticState=failure.runtimeCode==="runtime_authentication_failed"?"authentication_rejected":failure.runtimeCode==="protocol_incompatible"?"protocol_incompatible":failure.runtimeCode==="runtime_unavailable"?"runtime_unavailable":failure.category==="malformed_response"?"malformed_response":failure.transportDiagnostics?.outcome==="network_error"||failure.transportDiagnostics?.outcome==="timeout"?"unreachable":"configuration_invalid";return result(state,state==="malformed_response"?"malformed_response":"network_error")}if(!(record(ready.value).capabilities as unknown[]).includes(ADT_RUNTIME_EXECUTION_PATH_DIAGNOSTIC_CAPABILITY))return result("unsupported","unsupported");const selected=names.filter(target=>this.config.diagnosticTargets?.[target]);if(!this.config.diagnosticAuthority)return result("configuration_invalid");let targets:Record<string,{url:string;authority:string}>;try{targets=Object.fromEntries(await Promise.all(selected.map(async target=>[target,{url:this.config.diagnosticTargets![target]!,authority:await this.config.diagnosticAuthority!(target)}])))}catch{return result("configuration_invalid")}const requestId=nonce(),body=JSON.stringify({protocolVersion:ADT_RUNTIME_PROTOCOL,capability:ADT_RUNTIME_EXECUTION_PATH_DIAGNOSTIC_CAPABILITY,requestId,targets}),headers=await signedHeaders(this.config.authSecret,"POST",ADT_RUNTIME_EXECUTION_PATH_DIAGNOSTIC_PATH,body,requestId),started=Date.now();let response:Response;try{response=await this.fetcher()(this.base()+ADT_RUNTIME_EXECUTION_PATH_DIAGNOSTIC_PATH,{method:"POST",headers,body,signal:AbortSignal.timeout(20_000)})}catch{return result("unreachable","network_error")}let value:unknown;try{value=await boundedJson(response)}catch{return result("malformed_response","malformed_response")}const wire=record(value),results=wire.results;if(!response.ok){const safe=parseSafeError(value);if(safe){const state:ExecutionPathDiagnosticState=safe.code==="runtime_authentication_failed"?"authentication_rejected":safe.code==="protocol_incompatible"?"protocol_incompatible":safe.code==="runtime_unavailable"?"runtime_unavailable":safe.category==="malformed_response"?"malformed_response":"configuration_invalid";return result(state,state==="malformed_response"?"malformed_response":"network_error")}return result("malformed_response","malformed_response")}if(wire.protocolVersion!==ADT_RUNTIME_PROTOCOL||wire.ok!==true||!Array.isArray(results)||!results.every(validExecutionPathResult))return{...result("malformed_response","malformed_response"),results:names.map(target=>({...empty(target,"malformed_response"),elapsedMs:Date.now()-started}))};const received=new Map((results as ExecutionPathDiagnosticResult[]).map(item=>[item.target,item]));return{state:"available",results:names.map(target=>received.get(target)??empty(target))}}
+ async diagnoseExecutionPath():Promise<ExecutionPathDiagnostic>{
+  const names:ExecutionPathTarget[]=["checkpoint","graph-node","artifact-search"];
+  const empty=(target:ExecutionPathTarget,code:ExecutionPathDiagnosticResult["failureCode"]="not_configured"):ExecutionPathDiagnosticResult=>
+   ({target,configured:Boolean(this.config.diagnosticTargets?.[target]),responseReceived:false,authorityAccepted:null,backendAvailable:null,elapsedMs:0,failureCode:code});
+  const result=(state:ExecutionPathDiagnosticState,code?:ExecutionPathDiagnosticResult["failureCode"],
+   diagnostic?:ExecutionPathDiagnostic["diagnostic"]):ExecutionPathDiagnostic=>
+   ({state,results:names.map(target=>empty(target,code)),...(diagnostic?{diagnostic}:{})});
+  const stateOf=(code:string|undefined,category:FailureCategory,unreachable=false):ExecutionPathDiagnosticState=>
+   code==="runtime_authentication_failed"?"authentication_rejected":code==="protocol_incompatible"?"protocol_incompatible":
+   code==="runtime_unavailable"?"runtime_unavailable":category==="malformed_response"?"malformed_response":unreachable?"unreachable":"configuration_invalid";
+  if(!transportConfigured(this.config))return result("not_configured");
+  let ready;
+  try{ready=await this.readiness("",nonce(),{requireAgentCapability:false,requireWrappingKey:false})}
+  catch(error){
+   if(!(error instanceof RemoteRuntimeFailure))return result("configuration_invalid",undefined,{stage:"readiness"});
+   const transport=error.transportDiagnostics,state=stateOf(error.runtimeCode,error.category,
+    transport?.outcome==="network_error"||transport?.outcome==="timeout");
+   return result(state,state==="malformed_response"?"malformed_response":transport?.outcome==="timeout"?"timeout":"network_error",
+    {stage:"readiness",requestId:transport?.clientRequestId,runtimeCode:error.runtimeCode,cause:error.executionEvidence?.cause??transport?.reason,
+     httpStatus:transport?.httpStatus,elapsedMs:transport?.elapsedMs});
+  }
+  if(!(record(ready.value).capabilities as unknown[]).includes(ADT_RUNTIME_EXECUTION_PATH_DIAGNOSTIC_CAPABILITY))return result("unsupported","unsupported");
+  const selected=names.filter(target=>this.config.diagnosticTargets?.[target]);
+  if(!this.config.diagnosticAuthority)return result("configuration_invalid",undefined,{stage:"preparation"});
+  const requestId=nonce();
+  let body:string,headers:Awaited<ReturnType<typeof signedHeaders>>;
+  try{
+   const targets=Object.fromEntries(await Promise.all(selected.map(async target=>[target,{
+    url:this.config.diagnosticTargets![target]!,authority:await this.config.diagnosticAuthority!(target)}])));
+   body=JSON.stringify({protocolVersion:ADT_RUNTIME_PROTOCOL,capability:ADT_RUNTIME_EXECUTION_PATH_DIAGNOSTIC_CAPABILITY,requestId,targets});
+   headers=await signedHeaders(this.config.authSecret,"POST",ADT_RUNTIME_EXECUTION_PATH_DIAGNOSTIC_PATH,body,requestId);
+  }catch{return result("configuration_invalid",undefined,{stage:"preparation",requestId})}
+  const started=Date.now(),signal=AbortSignal.timeout(20_000);
+  let response:Response;
+  try{
+   response=await this.fetcher()(this.base()+ADT_RUNTIME_EXECUTION_PATH_DIAGNOSTIC_PATH,{method:"POST",headers,body,signal,redirect:"manual"});
+  }catch(error){
+   const cause=signal.aborted?"timeout":classifyTransportException(error).reason;
+   return result("unreachable",cause==="timeout"?"timeout":"network_error",{stage:"dispatch",requestId,cause,elapsedMs:elapsed(started)});
+  }
+  const observe=(cause?:ExecutionFailureEvidence["cause"],runtimeCode?:string)=>({stage:"response" as const,
+   requestId,cause,runtimeCode,httpStatus:response.status,elapsedMs:elapsed(started)});
+  let value:unknown;
+  try{value=await readResponseJson(response,32_768)}
+  catch(error){return result("malformed_response","malformed_response",observe(error instanceof ResponseJsonError?error.causeCode:"response_body_unreadable"))}
+  const wire=record(value),results=wire.results;
+  if(!response.ok){
+   const safe=parseSafeError(value);
+   if(safe){const state=stateOf(safe.code,safe.category);return result(state,state==="malformed_response"?"malformed_response":"network_error",
+    observe(safe.evidence?.cause??"http_rejected",safe.code))}
+   return result("malformed_response","malformed_response",observe("response_schema_invalid"));
+  }
+  if(wire.protocolVersion!==ADT_RUNTIME_PROTOCOL||wire.ok!==true||!Array.isArray(results)||results.length>selected.length||
+     !results.every(item=>validExecutionPathResult(item)&&selected.includes(item.target))||
+     new Set(results.map(item=>item.target)).size!==results.length)
+   return result("malformed_response","malformed_response",observe("response_schema_invalid"));
+  const received=new Map((results as ExecutionPathDiagnosticResult[]).map(item=>[item.target,item]));
+  return {state:"available",results:names.map(target=>received.get(target)??empty(target))};
+ }
  async discoverProviderModels(configuration:unknown,credential?:string):Promise<string[]>{
   const policy=requireProviderConnectionType("ollama-chat");let safeConfiguration;try{safeConfiguration=normalizeProviderSafeConfiguration(policy,configuration)!;if(safeConfiguration.authMode==="bearer"?typeof credential!=="string"||!credential.trim()||credential.length>8192:credential!==undefined)throw Error()}catch{throw failure("configuration_invalid","Ollama commissioning configuration is invalid.")}
   let wrapping;try{wrapping=await this.wrappingKey()}catch{throw failure("configuration_invalid","ADT Runtime wrapping key is invalid.")}
   const ready=await this.readiness(wrapping.keyId,nonce(),{requireAgentCapability:false}),capabilities=record(ready.value).capabilities as string[];
   if(!capabilities.includes("provider-model-discovery")||!capabilities.includes("ollama-chat"))throw failure("connection_unavailable","ADT Runtime provider model discovery capability is unavailable.",ready.diagnostics,"capability_unavailable");
   const requestId=nonce(),path="/v1/providers/models",capability="provider-model-discovery",wrapped=credential===undefined?undefined:await envelope(credential,wrapping.key,wrapping.keyId,`${ADT_RUNTIME_PROTOCOL}:${capability}:ollama-chat:${requestId}`),body=JSON.stringify({protocolVersion:ADT_RUNTIME_PROTOCOL,capability,provider:"ollama-chat",requestId,configuration:safeConfiguration,...(wrapped?{credential:wrapped}:{})}),headers=await signedHeaders(this.config.authSecret!,"POST",path,body,requestId);
-  let response:Response;try{response=await this.fetcher()(this.base()+path,{method:"POST",headers,body,redirect:"error",signal:AbortSignal.timeout(21_000)})}catch(error){throw failure(transportError(error).outcome==="timeout"?"provider_timeout":"provider_unavailable","Runtime model discovery is unavailable.")}
-  let value:unknown;try{value=await boundedJson(response)}catch{throw failure("malformed_response","Runtime model discovery returned an invalid response.")}
+  const started=Date.now(),signal=AbortSignal.timeout(21_000);
+  const evidenceFor=(cause:ExecutionFailureEvidence["cause"],upstreamStatus?:number):ExecutionFailureEvidence=>({
+   component:"adt_runtime",operation:"provider_discovery",cause,...(upstreamStatus!==undefined?{upstreamStatus}:{}),
+  });
+  let response:Response;
+  try{response=await this.fetcher()(this.base()+path,{method:"POST",headers,body,redirect:"manual",signal})}
+  catch(error){
+   const transport=transportError(error,signal);
+   const diagnostics={clientRequestId:requestId,elapsedMs:elapsed(started),...transport};
+   throw failure(transport.outcome==="timeout"?"provider_timeout":"provider_unavailable",
+    "Runtime provider model discovery is temporarily unavailable.",diagnostics,undefined,undefined,undefined,undefined,
+    evidenceFor(transport.reason??"unknown"));
+  }
+  const diagnostics={clientRequestId:requestId,elapsedMs:elapsed(started),httpStatus:response.status,outcome:"response_received" as const};
+  let value:unknown;
+  try{value=await boundedJson(response)}catch(error){
+   throw failure("malformed_response","Runtime model discovery returned an unreadable response.",diagnostics,undefined,undefined,undefined,undefined,
+    evidenceFor(error instanceof ResponseJsonError?error.causeCode:"response_body_unreadable",response.status));
+  }
   const wire=record(value),models=record(wire.result).models;
-  if(response.ok&&wire.protocolVersion===ADT_RUNTIME_PROTOCOL&&wire.ok===true&&Array.isArray(models)&&models.length<=256&&models.every(model=>typeof model==="string"&&model.length>0&&model.length<=120&&!/[\s\x00-\x1f\x7f]/.test(model))&&new Set(models).size===models.length)return [...models].sort();
-  const safe=parseSafeError(value);if(safe)throw failure(safe.category,safe.safeMessage,undefined,safe.code,undefined,undefined,undefined,safe.evidence);
-  throw failure("malformed_response","Runtime model discovery returned an invalid response.");
+  if(response.ok&&wire.protocolVersion===ADT_RUNTIME_PROTOCOL&&wire.ok===true&&Array.isArray(models)&&models.length<=256&&models.every(model=>typeof model==="string"&&model.length>0&&model.length<=120&&!/[\s\x00-\x1f\x7f]/.test(model))&&new Set(models).size===models.length)return models as string[];
+  const safe=parseSafeError(value);
+  if(safe)throw failure(safe.category,safe.safeMessage,diagnostics,safe.code,undefined,undefined,undefined,
+   safe.evidence?{...evidenceFor(safe.evidence.cause),...safe.evidence}:evidenceFor("http_rejected",response.status));
+  throw failure("malformed_response","Runtime model discovery returned an invalid response.",diagnostics,undefined,undefined,undefined,undefined,
+   evidenceFor(response.ok?"response_schema_invalid":"unexpected_http_status",response.status));
  }
  async agentOperation(path:string,payload:Record<string,unknown>,credential?:string):Promise<unknown>{
   const operation=path===AGENT_PROGRESS_PATH?"model_progression":path===AGENT_TOOL_PATH?"tool_execution":path===AGENT_SECURITY_PATH?"security_decision":undefined;

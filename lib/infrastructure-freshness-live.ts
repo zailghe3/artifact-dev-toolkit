@@ -1,6 +1,8 @@
 import "server-only";
 import {getDeploymentMetadata} from "./deployment-metadata.server.ts";
 import {runnerReleaseFreshness} from "./codex-runner-compatibility.ts";
+import {RuntimeManagementError} from "./runtime-service-client.ts";
+import {type InfrastructureFreshnessUnknownReason} from "./infrastructure-freshness.ts";
 import type {RunnerCapabilities} from "./codex-runner-client.ts";
 import {diagnoseADTRuntime,workflowRuntimeCommand} from "./workflow-services.ts";
 import {adtRuntimeReleaseFreshness} from "./adt-runtime-release.ts";
@@ -9,7 +11,27 @@ import {infrastructureFreshnessServerTtl,INFRASTRUCTURE_FRESHNESS_SERVER_TIMEOUT
 let cached:{expiresAt:number;snapshot:InfrastructureFreshnessSnapshot}|undefined,inFlight:Promise<InfrastructureFreshnessSnapshot>|undefined;
 let cacheGeneration=0;
 export const resolveRuntimeReleaseFreshness=(diagnostic:{runtimeRevision?:unknown;runtimeReleaseRevision?:unknown})=>adtRuntimeReleaseFreshness(diagnostic);
-async function collectLiveInfrastructureFreshness(){return collectInfrastructureFreshness({workerRevision:getDeploymentMetadata()?.commitSha,runtimeFreshness:async()=>{const diagnostic=await diagnoseADTRuntime();return{...resolveRuntimeReleaseFreshness(diagnostic),redeployTargets:diagnostic.protocolCompatible?diagnostic.redeployTargets??[]:[]}},runnerFreshness:async()=>{try{return runnerReleaseFreshness(await workflowRuntimeCommand<RunnerCapabilities>({operation:"runner.release"}))}catch{return{state:"unknown" as const,unknownReason:"observation_unavailable" as const}}},timeoutMs:INFRASTRUCTURE_FRESHNESS_SERVER_TIMEOUT_MS})}
+async function collectLiveInfrastructureFreshness(){
+ return collectInfrastructureFreshness({workerRevision:getDeploymentMetadata()?.commitSha,
+  runtimeFreshness:async()=>{
+   const diagnostic=await diagnoseADTRuntime(),freshness=resolveRuntimeReleaseFreshness(diagnostic);
+   const reason:InfrastructureFreshnessUnknownReason|undefined=diagnostic.configured===false?"configuration_missing":
+    diagnostic.authenticationAccepted===false?"authentication_rejected":diagnostic.reachable===false?"service_unreachable":
+    diagnostic.protocolCompatible===false?"protocol_incompatible":undefined;
+   return {...freshness,...(freshness.state==="unknown"&&reason?{unknownReason:reason}:{}),
+    redeployTargets:diagnostic.protocolCompatible?diagnostic.redeployTargets??[]:[]};
+  },
+  runnerFreshness:async()=>{
+   try{return runnerReleaseFreshness(await workflowRuntimeCommand<RunnerCapabilities>({operation:"runner.release"}))}
+   catch(error){
+    const code=error instanceof RuntimeManagementError?error.code:undefined;
+    const reason:InfrastructureFreshnessUnknownReason=code==="runtime_authentication_failed"?"authentication_rejected":
+     code==="runtime_not_configured"?"configuration_missing":code==="protocol_incompatible"?"protocol_incompatible":
+     code==="runtime_response_invalid"?"response_invalid":code==="runtime_transport_unavailable"?"service_unreachable":"observation_unavailable";
+    return {state:"unknown",unknownReason:reason};
+   }
+  },timeoutMs:INFRASTRUCTURE_FRESHNESS_SERVER_TIMEOUT_MS});
+}
 
 export async function getFreshInfrastructureFreshnessSnapshot() {
  const generation=++cacheGeneration;

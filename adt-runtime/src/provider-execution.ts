@@ -10,7 +10,7 @@ export const executionFailureCauseSchema = z.enum([
  "unexpected_model_failure", "unexpected_tool_failure", "unexpected_security_failure",
  "adrian_lease_contended", "adrian_client_missing", "adrian_call_identity_missing", "adrian_login_unverified",
  "adrian_policy_inactive", "adrian_policy_mode_unsupported", "adrian_invalid_verdict", "adrian_verdict_timeout",
- "adrian_event_publication_failed", "adrian_policy_denied", "adrian_sdk_failed",
+ "adrian_event_publication_failed", "adrian_policy_denied", "adrian_sdk_failed", "adrian_verdict_missing", "adrian_session_disconnected",
  "managed_repository_authority_denied", "managed_publication_response_invalid", "managed_publication_persistence_failed",
  "managed_publication_failed", "invalid_managed_continuation", "conversation_unavailable", "managed_task_has_no_changes", "managed_publication_write_permission_missing", "publication_outcome_unknown",
  "repository_git_timeout", "repository_git_authorization_failed", "repository_git_network_failed", "repository_git_remote_rejected",
@@ -27,7 +27,8 @@ export const executionFailureCauseSchema = z.enum([
  "knowledge_repository_read_failed", "knowledge_index_head_changed", "knowledge_index_refresh_failed", "knowledge_index_query_failed",
  "knowledge_index_write_failed", "knowledge_index_recovery_failed", "embedding_configuration_invalid", "embedding_connection_unavailable",
  "embedding_request_failed", "query_rejected_by_secret_safety",
- "invalid_front_matter", "invalid_metadata",
+ "invalid_front_matter", "invalid_metadata", "work_iq_content_policy_rejected",
+ "provider_stream_incomplete", "provider_stream_rejected", "provider_stream_invalid_encoding",
 ]);
 export type ExecutionFailureCause = z.infer<typeof executionFailureCauseSchema>;
 export const executionFailureEvidenceSchema = z.object({
@@ -35,7 +36,8 @@ export const executionFailureEvidenceSchema = z.object({
  secondaryCause: executionFailureCauseSchema.optional(),
  upstreamStatus: z.number().int().min(100).max(599).optional(),
  component: z.enum(["adt_runtime","worker","codex_runner","repository_manager","github"]).optional(),
- operation: z.enum(["managed_publication"]).optional(),
+ operation: z.enum(["managed_publication","work_iq_conversation_create","work_iq_chat","execution_path_probe","provider_discovery"]).optional(),
+ upstreamCode: z.enum(["rate_limit_error","overloaded_error","api_error","authentication_error","permission_error","invalid_request_error"]).optional(),
  outcome: z.enum(["not_started","failed","unconfirmed","completed"]).optional(),
 }).strict();
 export type ExecutionFailureEvidence = z.infer<typeof executionFailureEvidenceSchema>;

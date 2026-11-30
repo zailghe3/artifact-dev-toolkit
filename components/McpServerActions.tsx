@@ -1,8 +1,9 @@
 "use client";
+import { z } from "zod";
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { apiErrorMessage, apiRequest } from "@/lib/api-request";
+import { apiErrorMessage, apiRequest, fetchApiResponse, invalidApiResponse } from "@/lib/api-request";
 
 export function McpServerActions({ id, fileSha }: { id: string; fileSha: string }) {
   const router = useRouter();
@@ -13,11 +14,17 @@ export function McpServerActions({ id, fileSha }: { id: string; fileSha: string 
     setBusy(true);
     setError("");
     try {
-      await apiRequest('/api/tools/mcp/' + id + (kind === "discover" ? "/discover" : ""), {
-        method: kind === "delete" ? "DELETE" : "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ fileSha }),
-      });
+      const url = '/api/tools/mcp/' + encodeURIComponent(id);
+      const init = { method: kind === "delete" ? "DELETE" : "POST",
+        headers: { "content-type": "application/json" }, body: JSON.stringify({ fileSha }) };
+      if (kind === "delete") {
+        const response = await fetchApiResponse(url, init);
+        if (response.status !== 204) throw invalidApiResponse(response.status, true);
+      } else {
+        await apiRequest(url + "/discover", init, fetch, { schema: z.object({
+          definition: z.object({ id: z.literal(id) }), fileSha: z.string().min(1).max(100),
+        }) });
+      }
     } catch (failure) {
       setError(apiErrorMessage(failure, kind === "discover" ? "MCP discovery failed." : "The MCP server could not be deleted.",
         "Refresh the tool catalogue and check the server before repeating the action."));

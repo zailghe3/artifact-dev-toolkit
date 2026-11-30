@@ -17,14 +17,18 @@ async function probe(fetcher){
  const status=await getSafeCodexConnectionStatus({clientFactory:()=>new CodexRunnerClient(configuration,fetcher),logger:value=>logs.push(value)});
  assert.equal(logs.length,1);
  const serialized=logs[0];
- for(const secret of secrets)assert.doesNotMatch(serialized,new RegExp(secret));
+ for(const secret of secrets){
+  assert.doesNotMatch(serialized,new RegExp(secret));
+  assert.doesNotMatch(JSON.stringify(status),new RegExp(secret));
+ }
  return{status,log:JSON.parse(serialized)};
 }
 
 test("logs a safe category for an access rejection of unverified origin",async()=>{
  const {status,log}=await probe(async()=>new Response("response-body-sentinel",{status:403,headers:{"cf-ray":"ray-id"}}));
  assert.deepEqual(log,{event:"codex_runner_status_failed",stage:"capabilities",category:"access_denied"});
- assert.deepEqual(status,{state:"unavailable",label:"Runner unavailable"});
+ assert.deepEqual(status,{state:"unavailable",label:"Runner unavailable",issue:{stage:"capabilities",
+  cause:{failureCause:"runner_response_json_invalid",upstreamHttpStatus:403},transport:undefined}});
 });
 
 test("logs a safe auth-stage category for Runner shared-secret rejection",async()=>{
@@ -41,7 +45,7 @@ test("logs a safe auth-stage category for Runner shared-secret rejection",async(
 test("logs a safe fetch transport reason without a sensitive raw fetch error",async()=>{
  const {status,log}=await probe(async()=>{throw new Error("thrown-error-sentinel")});
  assert.deepEqual(log,{event:"codex_runner_status_failed",stage:"capabilities",category:"runner_unavailable",transport:"fetch_error"});
- assert.deepEqual(status,{state:"unavailable",label:"Runner unavailable"});
+ assert.deepEqual(status,{state:"unavailable",label:"Runner unavailable",issue:{stage:"capabilities",cause:{},transport:"fetch_error"}});
 });
 
 test("logs a safe timeout transport reason",async t=>{
@@ -57,7 +61,7 @@ test("logs a safe timeout transport reason",async t=>{
  t.mock.timers.tick(RUNNER_CAPABILITIES_TIMEOUT_MS);
  const status=await pending;
  assert.deepEqual(JSON.parse(logs[0]),{event:"codex_runner_status_failed",stage:"capabilities",category:"runner_unavailable",transport:"timeout"});
- assert.deepEqual(status,{state:"unavailable",label:"Runner unavailable"});
+ assert.deepEqual(status,{state:"unavailable",label:"Runner unavailable",issue:{stage:"capabilities",cause:{},transport:"timeout"}});
  for(const secret of secrets)assert.doesNotMatch(logs[0],new RegExp(secret));
 });
 
@@ -120,7 +124,8 @@ test("capabilities parser rejects malformed release metadata and unsupported pro
 test("logs invalid_response without including the malformed response body",async()=>{
  const {status,log}=await probe(async()=>new Response("response-body-sentinel",{status:200}));
  assert.deepEqual(log,{event:"codex_runner_status_failed",stage:"capabilities",category:"invalid_response"});
- assert.deepEqual(status,{state:"unavailable",label:"Runner unavailable"});
+ assert.deepEqual(status,{state:"unavailable",label:"Runner unavailable",issue:{stage:"capabilities",
+  cause:{origin:"runner",failureCause:"runner_response_json_invalid",upstreamHttpStatus:200},transport:undefined}});
 });
 
 test("preserves an invalid response category during auth_status",async()=>{

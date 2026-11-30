@@ -17,7 +17,7 @@ export function runtimeProviderClient(repositoryId: number, send: ProviderComman
   async function models(input: ModelsRequest) {
     const result = await request<ProviderModelResult>(input);
     if (result.ok) return result.models ?? [];
-    if (result.openAI) throw new OpenAIModelError(result.openAI.code, result.openAI.httpStatus);
+    if (result.openAI) throw new OpenAIModelError(result.openAI.code, result.openAI.httpStatus,result.openAI.executionEvidence);
     if (result.runtime) {
       const failure = result.runtime;
       throw new RemoteRuntimeFailure(failure.category, "Runtime model commissioning failed.", failure.transportDiagnostics, failure.runtimeCode,

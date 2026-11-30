@@ -21,7 +21,7 @@ import { WorkflowResponseStream } from "./WorkflowResponseStream";
 import { WorkflowRunActivity } from "@/components/WorkflowRunActivity";
 import { WorkflowResponse, safeResponseHref } from "@/components/WorkflowResponse";
 import { apiErrorMessage } from "@/lib/api-request";
-import { WorkflowProviderDiagnostics } from "@/components/WorkflowProviderDiagnostics";
+import { WorkflowProviderDiagnostics } from "@/components/WorkflowProviderDiagnosticsView";
 import { conversationHref, conversationRequest, ConversationRequestError, jsonTurnRequest, submitConversationTurn, type ConversationView } from "@/lib/conversation-client";
 import { isTerminalTurn, type ConversationDetail, type ConversationList, type ConversationSummary,
   type ConversationTargetOption, type ConversationTurn } from "@/lib/conversation-types";

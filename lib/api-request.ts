@@ -46,6 +46,7 @@ export class ApiRequestError extends Error {
   readonly execution?: ExecutionFailureEvidence;
   readonly recoveryBranch?: string;
   runnerEvidence?: RunnerFailureEvidence;
+  securityTest?: { stage: "transport" | "upgrade" | "login" | "policy" | "sdk" | "runtime"; httpStatus?: number };
   deviceAuthReason?: string;
   signInUrl?: string;
   runnerTransport?: string;
@@ -121,8 +122,9 @@ export async function readApiFailure(response: Response, mutation: boolean): Pro
   const execution = executionFailureEvidenceSchema.safeParse(value.executionDiagnostic).data;
   const hasExecution = Boolean(diagnostic?.execution ?? execution);
   const dispatched = diagnostic?.dispatched === true;
-  const contradictory = response.redirected || value.diagnostic !== undefined && !diagnostic ||
-    diagnostic?.dispatched === false && (diagnostic.accepted === true || hasExecution);
+  const contradictory = response.redirected || response.type === "cors" || value.diagnostic !== undefined && !diagnostic ||
+    diagnostic?.dispatched === false && (diagnostic.accepted === true || hasExecution) ||
+    dispatched && (diagnostic.accepted === false || diagnostic.authenticated === false || diagnostic.noncePersisted === false);
   const trustedPreAdmission = diagnostic?.dispatched === false && diagnostic.accepted === false &&
     !contradictory && diagnostic.result !== "ok" && diagnostic.stage !== "response";
   // Conversation preparation only reads the current timeline and submission identity.
@@ -130,7 +132,7 @@ export async function readApiFailure(response: Response, mutation: boolean): Pro
   const rejected = mutation && !contradictory && (trustedPreAdmission ||
     explicitOutcome === "rejected" && (!dispatched && !hasExecution || readPreparation));
   const publicationFailure = diagnostic?.operation === "runs.publish" && diagnostic.authenticated === true &&
-    diagnostic.dispatched === true && diagnostic.execution?.operation === "managed_publication" && diagnostic.execution.outcome === "failed";
+    diagnostic.dispatched === true && diagnostic.accepted === true && diagnostic.execution?.operation === "managed_publication" && diagnostic.execution.outcome === "failed";
   const failed = mutation && !trustedPreAdmission && !contradictory && (explicitOutcome === "definitive_failure" || publicationFailure);
   const dispatch = rejected ? "not_started" : dispatched || failed ? "dispatched" : "unknown";
   const error = new ApiRequestError(status, code ?? invalidResponse, message, "http",
@@ -141,6 +143,13 @@ export async function readApiFailure(response: Response, mutation: boolean): Pro
     ["failureCause","incidentId","upstreamHttpStatus","jsonRpcCode","exitCode","origin"].filter(key=>Object.hasOwn(value,key)).map(key=>[key,value[key]]),
   )});
   if(Object.keys(runner).length)error.runnerEvidence=runner;
+  const securityStages = ["transport", "upgrade", "login", "policy", "sdk", "runtime"] as const;
+  const securityStage = securityStages.find(stage => stage === value.stage);
+  if (securityStage) {
+    const httpStatus = typeof value.httpStatus === "number" && Number.isInteger(value.httpStatus) &&
+      value.httpStatus >= 100 && value.httpStatus <= 599 ? value.httpStatus : undefined;
+    error.securityTest = { stage: securityStage, httpStatus };
+  }
   if(value.runnerCode==="device_auth_start_failed"&&typeof value.deviceAuthReason==="string"&&
     ["chatgpt_login_disabled","device_auth_not_enabled","device_auth_upstream_forbidden","device_auth_rate_limited",
      "device_auth_upstream_unavailable","device_auth_upstream_rejected","device_auth_transport_error","device_auth_ca_configuration",
@@ -189,8 +198,9 @@ export function apiErrorMessage(error: unknown, fallback: string, reconciliation
   const reference = requestId ? " Reference " + requestId + "." : "";
   const cause = error.execution?.cause ?? error.causeCode ?? error.runnerEvidence?.failureCause ?? error.runnerTransport;
   const detail = cause ? failureCauseLabel(cause) : "";
-  const explanation = detail && !error.message.toLowerCase().includes(detail.toLowerCase()) ? " Cause — " + detail + "." : "";
-  const cleanup = error.execution?.secondaryCause ? " Restoration could not be confirmed (" +
-    failureCauseLabel(error.execution.secondaryCause) + ")." : "";
-  return (primaryMessage ?? error.message) + explanation + cleanup + (fields ? " " + fields : "") + outcome + reference;
+  const primary = primaryMessage ?? error.message;
+  const explanation = detail && !primary.toLowerCase().includes(detail.toLowerCase()) ? " Cause — " + detail + "." : "";
+  const secondaryCause = error.execution?.secondaryCause ?? error.runnerEvidence?.secondaryCause;
+  const cleanup = secondaryCause ? " Recovery could not be confirmed (" + failureCauseLabel(secondaryCause) + ")." : "";
+  return primary + explanation + cleanup + (fields ? " " + fields : "") + outcome + reference;
 }

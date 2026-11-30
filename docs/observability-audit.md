@@ -2,8 +2,8 @@
 
 The baseline is main at 1f563acf492066e85cd09812ad47a5205a9cde73. The search covered 524 first-party application, Runtime, Runner, script and workflow files. It found 5,317 candidates in 2,581 original file, function and operation groups.
 
-- The findings report tracks 33 original defects. It records 26 corrected boundaries and seven partially corrected findings. The dispositions name the remaining checks and gaps. [Findings inventory](observability-audit.csv)
-- The candidate report classifies 710 sites by the behavior at the candidate boundary. Of these, 34 represent instances of corrected information loss grouped into six routes. The remaining 4,607 candidates still need source and caller review. That count includes possible additional defects and expected control flow. [Candidate inventory](observability-sites.csv)
+- The findings report tracks 33 original defects. Each original finding has a recorded correction at its named boundary. The dispositions identify intentional generic outcomes and any remaining caller review. [Findings inventory](observability-audit.csv)
+- The candidate report classifies 1,173 sites by the behavior at the candidate boundary. Of these, 159 are associated with corrected information-loss paths grouped by shared boundary. The remaining 4,144 candidates still need source and caller review. That count includes possible additional defects and expected control flow. [Candidate inventory](observability-sites.csv)
 
 ## Disposition groups
 
@@ -20,8 +20,15 @@ The baseline is main at 1f563acf492066e85cd09812ad47a5205a9cde73. The search cov
 | E9 | 51 | Definition repositories carry typed conflict and missing-record evidence into the route mapper. |
 | E10 | 23 | Delivery expressions select the exact revision, concurrency settings, or validation steps. |
 | E11 | 25 | A literal records replay policy. The accompanying cause is established at the error construction or response site. |
-| F1–F6 | 34 | The affected Agent, Workflow, Runner, browser, indexing and credential paths are traced below. |
-| U1 | 4,607 | Source and caller review is pending. |
+| E12 | 61 | Deadlines, cancellation signals, and serial transitions govern execution. Their callers report the outcome. |
+| E13 | 44 | Runner routes reject malformed inputs before admitting work. Credential and configuration input values remain private. |
+| E14 | 49 | Runner client parsers give the owning service a bounded schema failure. Untrusted field values remain private. |
+| E15 | 34 | Proposal revisions, state, and execution evidence must agree before a mutation is admitted. |
+| E16 | 122 | Verification and smoke scripts report their observed execution and cleanup through CI. |
+| E17 | 27 | Workflow storage rejects invalid historical state and the management boundary reports a distinct storage-data failure. |
+| E18 | 1 | Environment configuration is optional and absent configuration yields an empty catalogue. |
+| F1–F14 | 159 | The corrected information-loss paths share the boundaries described below. |
+| U1 | 4,144 | Source and caller review is pending. |
 
 ## Reviewed information-loss paths
 
@@ -34,8 +41,12 @@ The baseline is main at 1f563acf492066e85cd09812ad47a5205a9cde73. The search cov
 | Browser | The shared reader previously inferred mutation rejection from HTTP status and a code. Explicit admission and dispatch evidence now govern disposition. Success and error decoding are bounded. Conversation receipts validate the submitted identity before clearing the pending record. | [Browser error behavior](../test/error-propagation.test.mjs) and [Conversation submission](../test/conversation-ui.test.mjs) |
 | Credential compensation and indexing | The primary credential error survives a secondary compensation failure. Lexical retrieval keeps the known stage and cause of degraded semantic retrieval. The optional embedding store retains the last classified chunk failure when the index can persist it. | [Credential compensation](../test/error-propagation.test.mjs) and [knowledge readiness](../test/advisor-knowledge-ui.test.mjs) |
 
+| Provider and Runtime discovery | Direct provider requests and Runtime probes now report request transport, rejected HTTP status, invalid JSON, invalid schema or incomplete streams while bounding credentials and provider payloads. | [Provider and stream regressions](../adt-runtime/test/provider-failure-evidence.test.mjs) · [Browser API](../test/error-propagation.test.mjs) |
+| Runner operations | Backup inventory reports omitted invalid or unreadable sets. Restore reports primary and rollback failures. Emergency restart evidence survives the latch reload, and capable clients see the stored outcome. | [Runner restore and inventory](../codex-runner/test/sqlite-storage.test.mjs) · [Split Runner](../codex-runner/test/split-runner.test.mjs) |
+| Authenticated Workflow detail | A real Runtime launches the Workflow, persists a signed Agent failure in PostgreSQL, and serves the specific cause to the Worker’s run-detail API and authenticated panel. | [PostgreSQL integration](../test/integration/postgres-runtime-integration.test.mjs) |
+
 A truly unknown service exception retains a bounded generic incident reference. Anonymous denials remain generic. Those cases can be classified when the available evidence and calling boundary are established. The pending inventory is larger than that set.
 
 ## Rollout
 
-Use the normal release procedure after review. Runtime release 29 applies migration 0020 before the updated Worker consumes persisted operation evidence. Runner release 23 reads historical job records and writes bounded version 2 diagnostics in the existing state directory. Keep a copy of the job volume if an older Runner record reader may be needed for rollback. Existing service clients can continue using the old response shape. [Runtime PostgreSQL operations](runtime-postgresql.md) · [Runner compatibility](../codex-runner/README.md)
+Use the normal release procedure after review. Runtime release 29 applies migration 0020 before the updated Worker consumes persisted operation evidence. Runner release 23 reads historical job records and writes bounded version 2 diagnostics in the existing state directory. Keep a copy of the Runner state volume if an older build may need to read it after rollback. The volume also contains the emergency latch and its latest restart observation. Existing service clients can continue using the old response shape. [Runtime PostgreSQL operations](runtime-postgresql.md) · [Runner compatibility](../codex-runner/README.md)

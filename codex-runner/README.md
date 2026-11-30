@@ -212,7 +212,7 @@ ADT and Runner Git commits do not need to match. Compatibility is determined by 
 
 Job details and the operations catalogue expose bounded diagnostic evidence to clients that request it. The current Runner reads historical job records and stores new failure evidence with the corresponding job revision. A failed durable write is reported as a live observation, with the observed execution outcome shown separately.
 
-Use a Runner build that understands version 2 job records when reopening a volume with persisted failure evidence. Preserve the job volume as part of the Runner recovery set. Restore the corresponding volume backup if an operator rolls back to an older record reader.
+Use a Runner build that understands version 2 job records when reopening a volume with persisted failure evidence. Preserve the Runner state volume as part of the recovery set. It also contains the emergency latch and its latest restart observation. Restore the corresponding volume backup if an operator rolls back to an older state reader.
 
 `release.json` is also a shared application/Runner production input because ADT embeds the expected Runner release. When it changes, the Worker carrying the new expectation must deploy successfully before publication of the corresponding Runner image. Exact ordering is enforced by the trusted main lifecycle.
 

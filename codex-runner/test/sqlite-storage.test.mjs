@@ -39,7 +39,7 @@ test("unconfirmed App Server shutdown performs no SQLite mutation",async()=>{con
 
 test("rollback failure preserves every original in local safety storage and fails closed",async()=>{const f=await fixture();try{await mkdir(f.value.sqliteHome,{recursive:true});const path=join(f.value.sqliteHome,"state.sqlite");sqlite(path,"CREATE TABLE value(v); INSERT INTO value VALUES('backup');");const creator=new SqliteStorageManager(f.value,"0.159.3"),backup=await creator.createBackup();sqlite(path,"UPDATE value SET v='current';");const operations={copyFile:async(source,target,mode)=>{if(source.includes(".adt-pre-restore-")&&source.endsWith("state.sqlite"))throw new Error("injected rollback failure");return copyFile(source,target,mode)},rename,rm,writeFile},manager=new SqliteStorageManager(f.value,"0.159.3",operations);await assert.rejects(manager.restore(backup.backupId,{closeAndWait:async()=>{},ready:async()=>false}),/restore_rollback_failed/);const safety=(await readdir(f.value.sqliteHome)).find(name=>name.startsWith(".adt-pre-restore-"));assert.ok(safety);assert.equal(sqlite(join(f.value.sqliteHome,safety,"state.sqlite"),"SELECT v FROM value;"),"current");assert.equal(await readFile(join(f.value.sqliteHome,safety,".adt-recovery-required"),"utf8"),"restore rollback incomplete\n");const status=await manager.status();assert.equal(status.operation,"restore");assert.equal(status.warning,"restore_recovery_required")}finally{await f.cleanup()}});
 
-test("rollback readiness failure keeps the complete safety copy",async()=>{const f=await fixture();try{await mkdir(f.value.sqliteHome,{recursive:true});const path=join(f.value.sqliteHome,"state.sqlite");sqlite(path,"CREATE TABLE value(v); INSERT INTO value VALUES('backup');");const creator=new SqliteStorageManager(f.value,"0.159.3"),backup=await creator.createBackup();sqlite(path,"UPDATE value SET v='current';");const manager=new SqliteStorageManager(f.value,"0.159.3");await assert.rejects(manager.restore(backup.backupId,{closeAndWait:async()=>{},ready:async()=>false}),/restore_rollback_failed/);const safety=(await readdir(f.value.sqliteHome)).find(name=>name.startsWith(".adt-pre-restore-"));assert.ok(safety);assert.equal(sqlite(join(f.value.sqliteHome,safety,"state.sqlite"),"SELECT v FROM value;"),"current")}finally{await f.cleanup()}});
+test("rollback readiness failure keeps the complete safety copy",async()=>{const f=await fixture();try{await mkdir(f.value.sqliteHome,{recursive:true});const path=join(f.value.sqliteHome,"state.sqlite");sqlite(path,"CREATE TABLE value(v); INSERT INTO value VALUES('backup');");const creator=new SqliteStorageManager(f.value,"0.159.3"),backup=await creator.createBackup();sqlite(path,"UPDATE value SET v='current';");const manager=new SqliteStorageManager(f.value,"0.159.3");await assert.rejects(manager.restore(backup.backupId,{closeAndWait:async()=>{},ready:async()=>false}),error=>error.code==="restore_rollback_failed"&&error.details.failureCause==="sqlite_restore_readiness_failed"&&error.details.secondaryCause==="sqlite_rollback_readiness_failed");const safety=(await readdir(f.value.sqliteHome)).find(name=>name.startsWith(".adt-pre-restore-"));assert.ok(safety);assert.equal(sqlite(join(f.value.sqliteHome,safety,"state.sqlite"),"SELECT v FROM value;"),"current")}finally{await f.cleanup()}});
 
 test("rollback uncertainty permanently poisons executor admission",async()=>{const {ExecutorAdmissionGate}=await import("../dist/executor.js"),gate=new ExecutorAdmissionGate();gate.reserveRestore();gate.failClosed();gate.releaseRestore();assert.equal(gate.restoring(),true);assert.throws(()=>gate.reserveExecution(),/runner_busy/);assert.throws(()=>gate.reserveRestore(),/runner_busy/)});
 
@@ -58,5 +58,28 @@ test("backup status distinguishes empty inventory from an unavailable directory"
       !JSON.stringify(error).includes("synthetic-private-backup-file"));
   } finally {
     await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+
+test("backup inventory distinguishes invalid and unreadable sets while keeping valid backups", async () => {
+  const f = await fixture();
+  try {
+    await mkdir(f.value.sqliteHome, { recursive: true });
+    sqlite(join(f.value.sqliteHome, "state.sqlite"), "CREATE TABLE evidence(value);");
+    const storage = new SqliteStorageManager(f.value, "0.159.3");
+    const valid = await storage.createBackup();
+    const invalid = join(f.value.sqliteBackupRoot, "b-20000101T000000Z-aaaaaaaaaaaa");
+    const unreadable = join(f.value.sqliteBackupRoot, "b-20000101T000001Z-bbbbbbbbbbbb");
+    await mkdir(invalid);
+    await mkdir(unreadable);
+    await writeFile(join(invalid, "manifest.json"), "{synthetic-private-invalid-manifest");
+    const inventory = await storage.inventory();
+    assert.deepEqual(inventory.backups.map(item => item.backupId), [valid.backupId]);
+    assert.deepEqual(inventory.omittedBackupSets, { unreadable: 1, invalid: 1 });
+    assert.deepEqual((await storage.status()).omittedBackupSets, inventory.omittedBackupSets);
+    assert.doesNotMatch(JSON.stringify(inventory), /synthetic-private-invalid-manifest/);
+  } finally {
+    await f.cleanup();
   }
 });

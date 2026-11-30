@@ -12,6 +12,8 @@ const securityCauses:Partial<Record<ExecutionFailureCause,string>>={
  adrian_policy_inactive:"Adrian did not report an active policy.",
  adrian_policy_mode_unsupported:"Adrian did not verify Block policy for the tool call.",
  adrian_invalid_verdict:"Adrian returned an invalid tool verdict.",
+ adrian_verdict_missing:"Adrian returned no verdict for the exact tool call.",
+ adrian_session_disconnected:"Adrian lost the acknowledged session while evaluating the tool call.",
  adrian_verdict_timeout:"The Adrian decision timed out.",
  adrian_event_publication_failed:"ADT could not publish an event required for Adrian enforcement.",
  adrian_policy_denied:"The tool call was denied by the security policy.",
@@ -54,7 +56,11 @@ export async function evaluateAdrianToolCall(client:Pick<WebSocketClient,"loginA
   if(!client.loginAcked())return unavailable("adrian_login_unverified");
   if(!client.policyActive())return unavailable("adrian_policy_inactive");
   const verdict=await Promise.race([client.waitForToolCallVerdict(callId,timeoutMs/1000),new Promise<"timeout">(resolve=>{timer=setTimeout(()=>resolve("timeout"),timeoutMs)})]);
-  const elapsedMs=Date.now()-started;if(verdict==="timeout")return{outcome:"timeout",elapsedMs,cause:"adrian_verdict_timeout"};
+  const elapsedMs=Date.now()-started;
+  if(!client.loginAcked())return unavailable("adrian_session_disconnected");
+  if(!client.policyActive())return unavailable("adrian_policy_inactive");
+  if(verdict==="timeout")return{outcome:"timeout",elapsedMs,cause:"adrian_verdict_timeout"};
+  if(verdict===null)return unavailable("adrian_verdict_missing");
   if(!verdict||typeof verdict!=="object"||typeof verdict.madCode!=="string"||!verdict.policy)return unavailable("adrian_invalid_verdict");
   if(verdict.policy.mode!==Mode.MODE_BLOCK)return unavailable("adrian_policy_mode_unsupported");
   return shouldHalt(verdict)?{outcome:"deny",elapsedMs,cause:"adrian_policy_denied"}:{outcome:"allow",elapsedMs};
