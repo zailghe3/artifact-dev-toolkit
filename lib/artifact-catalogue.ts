@@ -1,7 +1,8 @@
 import { z } from "zod";
+import type { ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
 import { artifactFrontMatterSchema, validateUniqueArtifactIds } from "./artifact-contract.ts";
 import { classifyArtifactPath } from "./repository-layout.ts";
-import { ArtifactRepositoryUnavailableError, type Artifact, type ArtifactRepository, type ArtifactWithRevision } from "./artifact-repository.ts";
+import { artifactReadDiagnostic, ArtifactRepositoryUnavailableError, type Artifact, type ArtifactRepository, type ArtifactWithRevision } from "./artifact-repository.ts";
 
 export const DEFAULT_CATALOGUE_FRESHNESS_SECONDS = 300;
 export const MIN_CATALOGUE_FRESHNESS_SECONDS = 30;
@@ -12,7 +13,7 @@ const maxChunkBytes = 1_500_000;
 export interface CatalogueCacheBinding { get(key: string): Promise<string | null>; put(key: string, value: string): Promise<void>; delete(key: string): Promise<void>; }
 export type CatalogueIdentity = { repositoryId: number; owner: string; repository: string; branch: string; root: string };
 export type CatalogueCacheState = "fresh" | "refreshed" | "stale" | "degraded";
-export type ArtifactCatalogueResult = { artifacts: Artifact[]; revision: string; refreshedAt: string; cacheState: CatalogueCacheState; staleReason?: "repository_unavailable" | "rate_limited"; cacheEnabled?: boolean };
+export type ArtifactCatalogueResult = { artifacts: Artifact[]; revision: string; refreshedAt: string; cacheState: CatalogueCacheState; staleReason?: "repository_unavailable" | "rate_limited"; staleDiagnostic?: ExecutionFailureEvidence; cacheEnabled?: boolean };
 export type CatalogueCacheDiagnostic = { configured: true; state: "fresh" | "stale" | "missing" | "degraded" | "corrupt"; revision?: string; refreshedAt?: string; ageSeconds?: number; artifactCount?: number; currentRevisionMatches?: boolean | "unknown"; reason?: string };
 export class CatalogueCacheUnavailableError extends Error { constructor() { super("The catalogue KV binding is unavailable."); } }
 export class CatalogueSnapshotCorruptError extends Error { constructor() { super("The catalogue snapshot is corrupt."); } }
@@ -45,8 +46,8 @@ export class ArtifactCatalogueService {
   private readonly options: { repository: ArtifactRepository; cache: CatalogueCacheBinding; identity: CatalogueIdentity; now?: () => Date; freshnessSeconds?: number; logger?: Pick<Console, "info" | "error"> };
   constructor(options: { repository: ArtifactRepository; cache: CatalogueCacheBinding; identity: CatalogueIdentity; now?: () => Date; freshnessSeconds?: number; logger?: Pick<Console, "info" | "error"> }) { this.options = options; }
 
-  async list(options: RefreshOptions = {}): Promise<ArtifactCatalogueResult> { const result = await this.resolve(options); return { artifacts: result.artifacts, revision: result.revision, refreshedAt: result.refreshedAt, cacheState: result.cacheState, ...(result.staleReason ? { staleReason: result.staleReason } : {}) }; }
-  async findByIdWithRevision(id: string): Promise<ArtifactCatalogueDetail | undefined> { const result = await this.resolve(); const artifact = result.artifacts.find(candidate => candidate.id === id); const currentFileSha = result.fileShas[id]; return artifact && currentFileSha ? { artifact, currentFileSha, catalogue: { revision: result.revision, refreshedAt: result.refreshedAt, cacheState: result.cacheState, ...(result.staleReason ? { staleReason: result.staleReason } : {}), cacheEnabled: true } } : undefined; }
+  async list(options: RefreshOptions = {}): Promise<ArtifactCatalogueResult> { const result = await this.resolve(options); return { artifacts: result.artifacts, revision: result.revision, refreshedAt: result.refreshedAt, cacheState: result.cacheState, ...(result.staleReason ? { staleReason: result.staleReason, staleDiagnostic: result.staleDiagnostic } : {}) }; }
+  async findByIdWithRevision(id: string): Promise<ArtifactCatalogueDetail | undefined> { const result = await this.resolve(); const artifact = result.artifacts.find(candidate => candidate.id === id); const currentFileSha = result.fileShas[id]; return artifact && currentFileSha ? { artifact, currentFileSha, catalogue: { revision: result.revision, refreshedAt: result.refreshedAt, cacheState: result.cacheState, ...(result.staleReason ? { staleReason: result.staleReason, staleDiagnostic: result.staleDiagnostic } : {}), cacheEnabled: true } } : undefined; }
 
   /** Read-only DATA-003 inspection. It deliberately returns no keys or cached entries. */
   async inspect(currentRevision?: string): Promise<CatalogueCacheDiagnostic> {
@@ -107,7 +108,7 @@ export class ArtifactCatalogueService {
       return this.result(snapshot, degraded ? "degraded" : "refreshed");
     } catch (error) {
       const temporary = error instanceof ArtifactRepositoryUnavailableError; safeLog(this.logger, "error", "artifact_catalogue_refresh_failure", this.options.identity, { category: temporary ? "temporary_unavailable" : "non_retryable", durationMs: Date.now() - started });
-      if (cached && temporary) { const staleReason = error.status === 429 ? "rate_limited" : "repository_unavailable"; safeLog(this.logger, "info", "artifact_catalogue_stale_fallback", this.options.identity, { revision: cached.revision.slice(0, 12), count: cached.entries.length, category: staleReason }); return { ...this.result(cached, "stale"), staleReason }; }
+      if (cached && temporary) { const staleReason = error.status === 429 ? "rate_limited" : "repository_unavailable"; safeLog(this.logger, "info", "artifact_catalogue_stale_fallback", this.options.identity, { revision: cached.revision.slice(0, 12), count: cached.entries.length, category: staleReason }); return { ...this.result(cached, "stale"), staleReason, staleDiagnostic: artifactReadDiagnostic(error) }; }
       throw error;
     }
   }

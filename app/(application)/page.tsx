@@ -6,6 +6,7 @@ import { OperationalState } from "@/components/OperationalState";
 import { PageHeader } from "@/components/Ui";
 import { getArtifactCatalogue } from "@/lib/artifacts";
 import { requireRepositoryAccess } from "@/lib/auth";
+import { failureCauseLabel } from "@/lib/failure-cause-label";
 import { isExpectedOperationalError, mapOperationalError } from "@/lib/operational-errors";
 
 export const dynamic = "force-dynamic";
@@ -24,7 +25,8 @@ async function Catalogue({ data }: { data: ReturnType<typeof getArtifactCatalogu
     <>
       {warning && (
         <p role={catalogue.cacheState === "stale" ? "alert" : "status"} className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-500/50 dark:bg-amber-500/10 dark:text-amber-200">
-          {warning} <Link href="/diagnostics" className="underline underline-offset-4">View Diagnostics</Link>
+          {warning} {catalogue.staleDiagnostic && <>{failureCauseLabel(catalogue.staleDiagnostic.cause)}. </>}
+          <Link href="/diagnostics" className="underline underline-offset-4">View Diagnostics</Link>
         </p>
       )}
       <ArtifactSearch artifacts={catalogue.artifacts} />

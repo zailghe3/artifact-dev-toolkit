@@ -1,6 +1,6 @@
 import { readResponseJson, ResponseJsonError } from "./bounded-json.ts";
 import { classifyTransportException } from "./safe-transport-exception.ts";
-import type {ExecutionFailureCause} from "../adt-runtime/src/provider-execution.ts";
+import {executionFailureEvidenceSchema,type ExecutionFailureCause} from "../adt-runtime/src/provider-execution.ts";
 import { withGitHubDeadline, GitHubRequestTimeoutError, ARTIFACT_VALIDATION_TIMEOUT_MS } from "./github-request.ts";
 import { ArtifactOperation } from "./artifact-operation.ts";
 import {writeGitHubContents,GitContentWriteError} from "./github-content-write.ts";
@@ -282,6 +282,19 @@ export class ArtifactNotFoundError extends Error { constructor() { super("Artifa
 export class ArtifactMutationUncertainError extends ArtifactRepositoryUnavailableError {
   constructor(status?: number,causeCode?:ExecutionFailureCause) { super(status,causeCode); }
 }
+
+export function artifactReadDiagnostic(error:ArtifactRepositoryUnavailableError|ArtifactRepositoryContentError){
+ const content=error instanceof ArtifactRepositoryContentError;
+ const cause=content?error.parseCode??"response_schema_invalid":error.causeCode??(error.status===undefined?undefined:"http_rejected");
+ if(!cause)return;
+ return executionFailureEvidenceSchema.safeParse({
+  component:"github",
+  cause,
+  ...(!content&&error.status!==undefined?{upstreamStatus:error.status}:{}),
+  ...(error instanceof ArtifactMutationUncertainError?{outcome:"unconfirmed"}:{}),
+ }).data;
+}
+
 export class ArtifactWriteResponseError extends Error { constructor() { super("GitHub returned an invalid write response."); } }
 
 

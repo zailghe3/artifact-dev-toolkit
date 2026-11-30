@@ -1,25 +1,15 @@
 import {withApiMutationOutcome} from "./api-request.ts";
-import {executionFailureEvidenceSchema} from "../adt-runtime/src/provider-execution.ts";
 import { noStoreHeaders } from "./auth-core.ts";
 import {
 ArtifactMutationUncertainError, ArtifactDuplicateError, ArtifactNotFoundError, ArtifactRepositoryAccessError, ArtifactRepositoryConfigurationError,
   ArtifactRepositoryUnavailableError, ArtifactSecretRejectedError, ArtifactWriteAuthenticationError,
   ArtifactWriteConflictError, ArtifactWritePermissionError, ArtifactWriteValidationError,
-  ArtifactWriteTooLargeError, ArtifactRepositoryContentError,
+  ArtifactWriteTooLargeError, ArtifactRepositoryContentError, artifactReadDiagnostic,
 } from "./artifact-repository.ts";
 
 function json(body: unknown, status: number) { return Response.json(body, { status, headers: noStoreHeaders }); }
 
 function rejected(body:unknown,status:number){return withApiMutationOutcome(json(body,status),"rejected")}
-
-export function artifactReadDiagnostic(error:ArtifactRepositoryUnavailableError|ArtifactRepositoryContentError){
- return executionFailureEvidenceSchema.safeParse({
-  component:"github",
-  cause:error instanceof ArtifactRepositoryContentError?error.parseCode??"response_schema_invalid":error.causeCode??"http_rejected",
-  upstreamStatus:error instanceof ArtifactRepositoryUnavailableError?error.status:undefined,
-  outcome:error instanceof ArtifactMutationUncertainError?"unconfirmed":undefined,
- }).data;
-}
 
 export function artifactWriteErrorResponse(error: unknown) {
   if (error instanceof ArtifactWriteTooLargeError) return rejected({ error: "Artifact exceeds the maximum allowed size", code: "artifact_too_large" }, 413);

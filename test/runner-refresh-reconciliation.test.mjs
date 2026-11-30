@@ -252,24 +252,67 @@ test('older passive and optional reads cannot replace a confirmed stop or resume
 
 test('failed mutations remain uncertain through failed rechecks and optional control can reconcile despite a workspace failure', async t => {
   let detail = new Response(null, { status: 503 });
+  const requestId = '8f405bc6-a1e4-46f8-bef1-51418ea45535';
   const calls = mockFetch(t, async (url, init) => {
-    if (url.endsWith('/workspaces') || init?.method === 'POST') return new Response(null, { status: 503 });
+    if (url.endsWith('/workspaces')) return new Response(null, { status: 503 });
+    if (init?.method === 'POST') return Response.json({ error: 'unsafe_resume', runnerEvidence: {
+      failureCause: 'executor_request_timeout', incidentId: requestId, opaque: 'private-control-data',
+    } }, { status: 409 });
     if (url.endsWith('/control')) return detail.clone();
     assert.fail(`Unexpected request ${url}`);
   });
   const tree = await mount(t, control(true));
   await click(runnerSection(tree), 'Resume Runner');
   expectControls(tree, false, false);
-  has(runnerSection(tree), 'The control operation outcome is unknown. Refresh the Runner observation or query operational details to verify the current state.');
+  has(runnerSection(tree), /executor request timeout.*The result is unconfirmed.*Reference/i);
+  has(runnerSection(tree), new RegExp(requestId));
+  lacks(runnerSection(tree), /private-control-data/);
   await click(runnerSection(tree), 'Query operational details');
   expectControls(tree, false, false);
-  has(runnerSection(tree), 'The control operation outcome is unknown. Refresh the Runner observation or query operational details to verify the current state.');
+  has(runnerSection(tree), /executor request timeout.*The result is unconfirmed/i);
   detail = Response.json(control(false, later));
   await click(runnerSection(tree), 'Query operational details');
   expectControls(tree, true, false);
   has(runnerSection(tree), 'Runner operational readinessReady');
   has(runnerSection(tree), 'ADT returned an unreadable error response (HTTP 503).');
   assert.equal(calls.filter(call => call.method === 'POST').length, 1);
+});
+
+test('an inconsistent control receipt requires a fresh observation before enabling another action', async t => {
+  const calls = mockFetch(t, async () => Response.json(control(true, later)));
+  const tree = await mount(t, control(true));
+  await click(runnerSection(tree), 'Resume Runner');
+  expectControls(tree, false, false);
+  has(runnerSection(tree), /unexpected format.*The result is unconfirmed/);
+  assert.equal(calls.length, 1);
+});
+
+test('SQLite recovery keeps a mismatched receipt unconfirmed and gates further writes', async t => {
+  const previousConfirm = globalThis.confirm;
+  globalThis.confirm = () => true;
+  t.after(() => { globalThis.confirm = previousConfirm; });
+  const backupId = 'b-20260909T010203Z-abcdef123456';
+  const calls = mockFetch(t, async (url, init) => {
+    assert.ok(url.endsWith('/sqlite-storage'));
+    if (init?.method === 'POST') {
+      assert.deepEqual(JSON.parse(init.body), { action: 'restore', backupId });
+      return Response.json({ backupId: 'b-20260909T010203Z-fedcba654321', rollbackOccurred: false });
+    }
+    return Response.json({
+      status: { separateSqliteHomeConfigured: true, sqliteFilesystemClass: 'local', sqliteHomeReadable: true,
+        sqliteHomeWritable: true, codexHomeFilesystemClass: 'network', backupDirectoryAvailable: true,
+        backupDirectoryWritable: true, retainedBackupCount: 1, retention: 14, operation: 'idle' },
+      backups: [{ backupId, createdAt: time, runnerVersion: 'a'.repeat(40), codexVersion: '1.2.3',
+        databases: [{ filename: 'state.sqlite', size: 42, sha256: 'b'.repeat(64) }] }],
+    });
+  });
+  const tree = await mount(t, control(true));
+  await click(runnerSection(tree), 'Query storage & recovery');
+  await click(runnerSection(tree), 'Restore backup');
+  has(runnerSection(tree), /unexpected format.*The result is unconfirmed/);
+  lacks(runnerSection(tree), /Restore completed/);
+  assert.equal(button(runnerSection(tree), 'Restore backup').props.disabled, true);
+  assert.deepEqual(calls.map(call => call.method), ['GET', 'POST']);
 });
 
 test('an older passive completion cannot replace a newer optional control observation', async t => {

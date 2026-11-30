@@ -7,8 +7,9 @@ import {
 } from "@/app/(application)/diagnostics/actions";
 import { LocalizedTime } from "@/components/LocalizedTime";
 import { buttonStyles } from "@/components/Ui";
+import { apiErrorMessage, apiRequest, ApiRequestError } from "@/lib/api-request";
+import { runnerControlStatusSchema, type RunnerControlStatus } from "@/lib/codex-runner-operational-contract";
 import type { RepositoryAuthenticationDiagnostics } from "@/lib/repository-diagnostics";
-import type { RunnerControlStatus } from "@/lib/codex-runner-client";
 import type { DiagnosticValues, Observation, ObservationScope } from "@/lib/diagnostic-observations";
 
 type ObservationUpdate<T> = {
@@ -19,38 +20,39 @@ type ObservationUpdate<T> = {
 type Updates = { [K in ObservationScope]?: ObservationUpdate<DiagnosticValues[K]> };
 type Refreshers = { [K in ObservationScope]: () => Promise<Observation<DiagnosticValues[K]>> };
 type ControlAction = "emergency-stop" | "resume";
+type ControlObservation = Observation<RunnerControlStatus> & { failure?: string; unconfirmed?: boolean };
 type ConfirmedControl = { value: RunnerControlStatus; observedAt: string };
 type ControlEvidence = {
-  result: Observation<RunnerControlStatus>;
+  result: ControlObservation;
   lastConfirmed?: ConfirmedControl;
   uncertain: boolean;
 };
 
 const unavailable = () => ({ value: null, observedAt: new Date().toISOString() });
 
-function observedRunnerControl(observation: Observation<DiagnosticValues["runner"]>): Observation<RunnerControlStatus> {
+function observedRunnerControl(observation: Observation<DiagnosticValues["runner"]>): ControlObservation {
   const control = observation.value?.control;
   return { value: control?.state === "available" ? control.value : null, observedAt: observation.observedAt };
 }
 
-async function requestRunnerControl(action?: ControlAction): Promise<Observation<RunnerControlStatus>> {
+async function requestRunnerControl(action?: ControlAction): Promise<ControlObservation> {
   try {
-    const response = await fetch("/api/workflow-connections/codex-runner/control", {
-      cache: "no-store",
+    const schema = action
+      ? runnerControlStatusSchema.refine(value => value.emergencyStopped === (action === "emergency-stop"))
+      : runnerControlStatusSchema;
+    const value = await apiRequest("/api/workflow-connections/codex-runner/control", {
       signal: AbortSignal.timeout(40_000),
       ...(action && { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action }) }),
-    });
-    if (!response.ok) return unavailable();
-    const value = await response.json() as RunnerControlStatus;
-    if (typeof value?.emergencyStopped !== "boolean"
-      || !["controller", "integrated"].includes(value.role)
-      || typeof value.hardRestart?.attempted !== "boolean"
-      || typeof value.hardRestart?.succeeded !== "boolean"
-      || (value.executor !== null && typeof value.executor?.healthy !== "boolean")) return unavailable();
+    }, undefined, { schema, maxBytes: 32_768 });
     // The stop response can carry an executor sample taken before the restart.
     return { value: action === "emergency-stop" ? { ...value, executor: null } : value, observedAt: new Date().toISOString() };
-  } catch {
-    return unavailable();
+  } catch (error) {
+    return {
+      ...unavailable(),
+      failure: apiErrorMessage(error, "Runner execution controls could not be verified.",
+        "Query execution controls to verify the current state."),
+      unconfirmed: Boolean(action) && (!(error instanceof ApiRequestError) || error.outcome === "unconfirmed"),
+    };
   }
 }
 
@@ -70,15 +72,20 @@ export function DiagnosticsObservations({ children }: { children: React.ReactNod
   const [controlAction, setControlAction] = useState<ControlAction>();
   const controlRequests = useRef({ issued: 0, applied: 0, mutating: false, evidence: undefined as ControlEvidence | undefined });
 
-  function publishControl(result: Observation<RunnerControlStatus>, uncertain = false) {
+  function publishControl(result: ControlObservation) {
     const requests = controlRequests.current;
     const lastConfirmed = result.value ? { value: result.value, observedAt: result.observedAt } : requests.evidence?.lastConfirmed;
-    const next = { result, lastConfirmed, uncertain: !result.value && (uncertain || !!requests.evidence?.uncertain) };
+    const previous = requests.evidence;
+    const next = {
+      result: !result.value && previous?.uncertain && !result.unconfirmed ? { ...result, failure: previous.result.failure } : result,
+      lastConfirmed,
+      uncertain: !result.value && Boolean(result.unconfirmed || previous?.uncertain),
+    };
     requests.evidence = next;
     setControlEvidence(next);
   }
 
-  function acceptControlRead(request: number, result: Observation<RunnerControlStatus>) {
+  function acceptControlRead(request: number, result: ControlObservation) {
     const requests = controlRequests.current;
     if (requests.mutating || request <= requests.applied) return;
     requests.applied = request;
@@ -100,7 +107,7 @@ export function DiagnosticsObservations({ children }: { children: React.ReactNod
     const result = await requestRunnerControl(action);
     // A read begun before the mutation settled cannot establish post-mutation state.
     requests.applied = requests.issued;
-    publishControl(result, !result.value);
+    publishControl(result);
     requests.mutating = false;
     setControlAction(undefined);
     return Boolean(result.value);
@@ -155,6 +162,7 @@ export function useRunnerControl(original: Observation<DiagnosticValues["runner"
     observedAt: result.observedAt,
     lastConfirmed: controlEvidence?.lastConfirmed ?? (initial.value ? { value: initial.value, observedAt: initial.observedAt } : undefined),
     action: controlAction,
+    failure: result.failure,
     uncertain: controlEvidence?.uncertain ?? false,
     query: queryControl,
     change: (action: ControlAction) => changeControl(action, initial),

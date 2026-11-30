@@ -4,6 +4,7 @@ import { WorkflowOperationDetails } from "./WorkflowProviderDiagnosticsView";
 import { failureCauseLabel } from "@/lib/failure-cause-label";
 
 import {apiErrorMessage,apiRequest,ApiRequestError} from "@/lib/api-request";
+import {runnerSqliteBackupReceiptSchema,runnerSqliteRestoreReceiptSchema,runnerSqliteStorageSchema} from "@/lib/codex-runner-operational-contract";
 import {useCallback,useEffect,useRef,useState} from "react";
 import {LocalizedTime} from "./LocalizedTime";
 import {PendingButtonContent} from "./PendingButtonContent";
@@ -21,6 +22,19 @@ export type OperationalLoadState=
  | {status:"unavailable";error?:string;previous?:RunnerJobList;confirmedAt?:string};
 export function operationalRefreshScope(kind:"manual"|"poll"){return kind==="manual"?["jobs","diagnostics","control"] as const:["jobs"] as const}
 
+const storageEndpoint="/api/workflow-connections/codex-runner/sqlite-storage";
+const storageFailures: Record<string,string> = {
+ runner_busy: "Runner work or maintenance is active. Query storage after it finishes.",
+ backup_not_found: "That completed backup is no longer available. Query storage before another action.",
+ invalid_backup: "The selected backup failed integrity validation.",
+ sqlite_backup_failed: "The Runner could not create a consistent backup.",
+ sqlite_backup_insufficient_space: "Local SQLite storage has insufficient free space for a consistent backup snapshot.",
+ app_server_shutdown_unconfirmed: "App Server shutdown could not be confirmed. The Runner remains in maintenance.",
+ restore_failed_rolled_back: "Restore failed. The Runner restored the pre-restore SQLite state.",
+ restore_rollback_failed: "Restore rollback could not be completed. The Runner remains in maintenance.",
+ storage_operation_result_unknown: "The Runner did not confirm the result.",
+ sqlite_home_not_configured: "A separate local CODEX_SQLITE_HOME is required for recovery operations.",
+};
 const activeStates=new Set(["queued","running","cancelling"]);
 const labels={queued:"Starting",running:"Running",cancelling:"Cancelling",completed:"Completed",failed:"Failed",cancelled:"Cancelled"} as const;
 
@@ -62,7 +76,7 @@ export function WorkspaceSection({items}:{items:WorkspaceItem[]|null}){return <s
    <p>Readiness could not be verified. {failureCauseLabel(environment.readinessFailure.failureCause)}.</p>}{diagnostics?<><dl className="grid grid-cols-[auto_1fr] gap-x-4 text-sm"><dt>Filesystem</dt><dd>{diagnostics.filesystemReady?"Ready":"Unavailable"}</dd><dt>Git</dt><dd>{diagnostics.gitAvailable?"Available":"Unavailable"}</dd><dt>Repository</dt><dd>{diagnostics.gitRepository?"Yes":"Not a Git checkout"}</dd><dt>HEAD</dt><dd>{diagnostics.headCommit?<code>{diagnostics.headCommit.slice(0,8)}…</code>:"Unavailable"}</dd><dt>Working tree</dt><dd>{diagnostics.dirty===true?"Modified":diagnostics.dirty===false?"Clean":"State unavailable"}</dd></dl>{!diagnostics.gitAvailable?<p className="mt-2 text-sm">Git is unavailable in this Runner.</p>:!diagnostics.gitRepository?<p className="mt-2 text-sm">The workspace is available but is not currently a Git checkout. Codex can edit files, but repository-aware operations are unavailable.</p>:null}</>:<p className="mt-2 text-sm">{workspaceFailure?.failureCause?failureCauseLabel(workspaceFailure.failureCause):
   workspaceFailure?"Workspace diagnostics are unavailable.":"Workspace diagnostics require a newer Runner."}</p>}<div className="mt-3 border-t pt-3">{sandboxDiagnostic.state==="available"?<dl className="grid grid-cols-[auto_1fr] gap-x-4 text-sm"><dt>Local execution sandbox</dt><dd>{sandboxDiagnostic.value.status==="available"?"Available":sandboxDiagnostic.value.status==="unavailable"?"Unavailable":"Unknown"}</dd><dt>Backend</dt><dd>{sandboxDiagnostic.value.backend==="bubblewrap"?"Bubblewrap":sandboxDiagnostic.value.backend==="container"?"Docker container boundary":"Unknown"}</dd><dt>Reason</dt><dd>{sandboxReasonLabels[sandboxDiagnostic.value.reason]}</dd></dl>:<p className="text-sm">{sandboxDiagnostic.state==="unsupported"?"Local execution sandbox diagnostics require a newer Runner.":"Local execution sandbox diagnostics are currently unavailable."}</p>}</div></article>)}</div>}</section>}
 export function CodexRunnerOperationalStatus({connection,expectedDigest,runnerControl}:{connection:SafeCodexConnectionStatus;expectedDigest?:string;runnerControl:ReturnType<typeof useRunnerControl>}){
- const[state,setState]=useState<OperationalLoadState>({status:"not-requested"}),[workspaces,setWorkspaces]=useState<WorkspaceItem[]|undefined>(),[workspaceError,setWorkspaceError]=useState<string>(),[detailsPending,setDetailsPending]=useState(false),[jobsPending,setJobsPending]=useState(false),detailsInFlight=useRef(false),jobsInFlight=useRef(false),[storage,setStorage]=useState<RunnerSqliteStorage>(),[storagePending,setStoragePending]=useState(false),[storageMessage,setStorageMessage]=useState<string>(),[storageVerified,setStorageVerified]=useState(false),[selectedBackup,setSelectedBackup]=useState("");
+ const[state,setState]=useState<OperationalLoadState>({status:"not-requested"}),[workspaces,setWorkspaces]=useState<WorkspaceItem[]|undefined>(),[workspaceError,setWorkspaceError]=useState<string>(),[detailsPending,setDetailsPending]=useState(false),[jobsPending,setJobsPending]=useState(false),detailsInFlight=useRef(false),jobsInFlight=useRef(false),storageInFlight=useRef(false),[storage,setStorage]=useState<RunnerSqliteStorage>(),[storagePending,setStoragePending]=useState(false),[storageMessage,setStorageMessage]=useState<string>(),[storageVerified,setStorageVerified]=useState(false),[selectedBackup,setSelectedBackup]=useState("");
  const refreshJobs=useCallback(async()=>{if(jobsInFlight.current)return;jobsInFlight.current=true;setJobsPending(true);setState(current=>current.status==="loaded"||current.status==="unavailable"?current:{status:"loading"});try{const data=await apiRequest<RunnerJobList>("/api/workflow-connections/codex-runner/jobs");setState({status:"loaded",data,confirmedAt:new Date().toISOString()})}catch(failure){setState(current=>({status:"unavailable",error:apiErrorMessage(failure,"The Runner job list is unavailable."),...(current.status==="loaded"?{previous:current.data,confirmedAt:current.confirmedAt}:current.status==="unavailable"&&current.previous?{previous:current.previous,confirmedAt:current.confirmedAt}:{})}))}finally{jobsInFlight.current=false;setJobsPending(false)}},[]);
  async function queryDetails() {
   if (detailsInFlight.current) return;
@@ -84,7 +98,27 @@ export function CodexRunnerOperationalStatus({connection,expectedDigest,runnerCo
     setDetailsPending(false);
   }
  }
- async function queryStorage(){setStoragePending(true);setStorageMessage(undefined);try{const next=await apiRequest<RunnerSqliteStorage>("/api/workflow-connections/codex-runner/sqlite-storage");setStorage(next);setStorageVerified(true);setSelectedBackup(current=>next.backups.some(item=>item.backupId===current)?current:next.backups[0]?.backupId??"")}catch(failure){setStorageVerified(false);setStorageMessage(apiErrorMessage(failure,"Storage status is unavailable."))}finally{setStoragePending(false)}}
+ async function updateStorage() {
+  const next = await apiRequest(storageEndpoint, undefined, undefined, { schema: runnerSqliteStorageSchema, maxBytes: 131_072 });
+  setStorage(next);
+  setStorageVerified(true);
+  setSelectedBackup(current => next.backups.some(item => item.backupId === current) ? current : next.backups[0]?.backupId ?? "");
+ }
+ async function queryStorage() {
+  if (storageInFlight.current) return;
+  storageInFlight.current = true;
+  setStoragePending(true);
+  setStorageMessage(undefined);
+  try {
+   await updateStorage();
+  } catch (failure) {
+   setStorageVerified(false);
+   setStorageMessage(apiErrorMessage(failure, "Storage status is unavailable."));
+  } finally {
+   storageInFlight.current = false;
+   setStoragePending(false);
+  }
+ }
  const control = runnerControl.current;
  const controlPending = Boolean(runnerControl.action);
  async function controlAction(action: "emergency-stop" | "resume") {
@@ -92,7 +126,43 @@ export function CodexRunnerOperationalStatus({connection,expectedDigest,runnerCo
   if (action === "emergency-stop" && !confirm("Emergency stop the Runner and request an executor restart?")) return;
   if (await runnerControl.change(action)) await refreshJobs();
  }
- const storageAction=async(action:"backup"|"restore")=>{const backupId=selectedBackup;if(action==="restore"&&(!backupId||!confirm("Restore this SQLite backup? Current SQLite state will be replaced and Runner execution will temporarily pause. Durable non-SQLite Codex home and session data will not be replaced. A pre-restore safety snapshot will be attempted.")))return;setStoragePending(true);setStorageMessage(undefined);try{await apiRequest("/api/workflow-connections/codex-runner/sqlite-storage",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(action==="backup"?{action}:{action,backupId})});setStorageMessage(action==="backup"?"Backup completed.":"Restore completed and App Server is ready.");await queryStorage()}catch(error){const code=error instanceof ApiRequestError?error.code??"":"",messages:Record<string,string>={runner_busy:"Runner work or maintenance is active. Wait for it to finish, then query storage again.",backup_not_found:"That completed backup is no longer available. Query storage again before another action.",invalid_backup:"The selected backup failed integrity validation and was not restored.",sqlite_backup_failed:"Backup failed safely; previous completed backups were preserved.",sqlite_backup_insufficient_space:"Local SQLite storage has insufficient free space for a consistent backup snapshot.",app_server_shutdown_unconfirmed:"SQLite was not modified, but App Server termination could not be confirmed. The Runner remains fail-closed; restart or redeploy the executor before resuming work.",restore_failed_rolled_back:"Restore failed readiness and the pre-restore SQLite state was restored. Query storage before retrying.",restore_rollback_failed:"Restore rollback could not be completed. The Runner remains in maintenance; preserve local recovery state and contact an operator.",storage_operation_result_unknown:"The operation result is unknown because its response was lost. Query storage status before taking another action.",sqlite_home_not_configured:"Configure a separate local CODEX_SQLITE_HOME before using recovery operations."};setStorageVerified(false);setStorageMessage(apiErrorMessage(error,"The SQLite operation could not be verified.","Query storage before another action.",messages[code]))}finally{setStoragePending(false)}};
+ async function storageAction(action: "backup" | "restore") {
+  if (storageInFlight.current || !storageVerified || storage?.status.operation !== "idle") return;
+  const backupId = selectedBackup;
+  if (action === "restore" && (!backupId || !confirm(
+   "Restore this SQLite backup? Current SQLite state will be replaced and Runner execution will temporarily pause. A pre-restore safety snapshot will be attempted.",
+  ))) return;
+
+  storageInFlight.current = true;
+  setStoragePending(true);
+  setStorageVerified(false);
+  setStorageMessage(undefined);
+  const input: RequestInit = {
+   method: "POST", headers: { "content-type": "application/json" },
+   body: JSON.stringify(action === "backup" ? { action } : { action, backupId }),
+  };
+  try {
+   if (action === "backup") {
+    await apiRequest(storageEndpoint, input, undefined, { schema: runnerSqliteBackupReceiptSchema, maxBytes: 32_768 });
+   } else {
+    await apiRequest(storageEndpoint, input, undefined, { schema: runnerSqliteRestoreReceiptSchema(backupId), maxBytes: 32_768 });
+   }
+   const completed = action === "backup" ? "Backup completed." : "Restore completed and App Server is ready.";
+   setStorageMessage(completed);
+   try {
+    await updateStorage();
+   } catch (failure) {
+    setStorageMessage(completed + " " + apiErrorMessage(failure, "The updated storage state could not be verified."));
+   }
+  } catch (error) {
+   const code = error instanceof ApiRequestError ? error.code : undefined;
+   const message = code && Object.hasOwn(storageFailures, code) ? storageFailures[code] : undefined;
+   setStorageMessage(apiErrorMessage(error, "The SQLite operation could not be verified.", "Query storage before another action.", message));
+  } finally {
+   storageInFlight.current = false;
+   setStoragePending(false);
+  }
+ }
  const known=state.status==="loaded"?state.data:state.status==="unavailable"?state.previous:undefined,shouldPoll=Boolean(known?.capacity.activeJobId),compatibility=evaluateRunnerCompatibility(connection.capabilities),statusLabel=(value:string)=>value.replaceAll("_"," ").replace(/^./,c=>c.toUpperCase());
  useEffect(()=>{if(!shouldPoll)return;const timer=setInterval(()=>void refreshJobs(),4000);return()=>clearInterval(timer)},[shouldPoll,refreshJobs]);
  useEffect(()=>{if(!expectedDigest||state.status!=="not-requested")return;const timer=setTimeout(()=>void refreshJobs(),0);return()=>clearTimeout(timer)},[expectedDigest,state.status,refreshJobs]);
@@ -103,9 +173,13 @@ export function CodexRunnerOperationalStatus({connection,expectedDigest,runnerCo
     <p className="mt-2"><b>Emergency stop:</b> {control ? control.emergencyStopped ? "ACTIVE" : "Clear" : "Not verified"} · <b>Executor:</b> {control?.executor ? control.executor.healthy ? "Healthy" : "Unhealthy" : control?.role === "integrated" ? "Integrated mode" : "Not verified"}</p>
     {control?.hardRestart.failure?.failureCause&&<p className="mt-2">{failureCauseLabel(control.hardRestart.failure.failureCause)}
       {control.hardRestart.failure.upstreamHttpStatus!==undefined&&` (HTTP ${control.hardRestart.failure.upstreamHttpStatus})`}</p>}
+    {control?.executorFailure?.failureCause && <p className="mt-2">Executor status could not be verified. {failureCauseLabel(control.executorFailure.failureCause)}
+      {control.executorFailure.upstreamHttpStatus !== undefined && ` (HTTP ${control.executorFailure.upstreamHttpStatus})`}.
+      {control.executorFailure.incidentId && <> Reference {control.executorFailure.incidentId}.</>}</p>}
+    {runnerControl.failure && !controlPending && <p role="alert" className="mt-2">{runnerControl.failure}</p>}
     {!control && runnerControl.lastConfirmed && <p className="mt-2 text-sm">Last confirmed emergency stop was {runnerControl.lastConfirmed.value.emergencyStopped ? "active" : "clear"} at <LocalizedTime value={runnerControl.lastConfirmed.observedAt} />. This observation is historical.</p>}
-    {runnerControl.uncertain && !controlPending && <p role="alert" className="mt-2">The control operation outcome is unknown. Refresh the Runner observation or query operational details to verify the current state.</p>}
-    {!control && !runnerControl.uncertain && !controlPending && <p className="mt-2 text-sm">Refresh the Runner observation or query operational details to verify execution controls.</p>}
+    {runnerControl.uncertain && !runnerControl.failure && !controlPending && <p role="status" className="mt-2">The control operation outcome is unknown. Refresh the Runner observation or query operational details to verify the current state.</p>}
+    {!control && !runnerControl.uncertain && !runnerControl.failure && !controlPending && <p className="mt-2 text-sm">Refresh the Runner observation or query operational details to verify execution controls.</p>}
     <div className="mt-3 flex flex-wrap gap-2">
       <button className={buttonStyles.danger} disabled={!control || control.emergencyStopped} aria-busy={runnerControl.action === "emergency-stop"} onClick={() => void controlAction("emergency-stop")}>
         <PendingButtonContent pending={runnerControl.action === "emergency-stop"}>{runnerControl.action === "emergency-stop" ? "Stopping…" : "Emergency Stop Runner"}</PendingButtonContent>

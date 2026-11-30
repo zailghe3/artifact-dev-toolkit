@@ -15,6 +15,8 @@ export const runnerFailureCauses = [
  "sqlite_rollback_failed", "sqlite_rollback_readiness_failed", "sqlite_rollback_shutdown_failed", "runner_restart_webhook_timeout",
  "runner_restart_webhook_transport_failed", "runner_restart_webhook_rejected", "backup_inventory_unavailable", "unexpected_runner_failure",
  "environment_configuration_unreadable", "environment_configuration_json_invalid", "environment_configuration_schema_invalid", "workspace_validation_failed",
+ "control_state_read_failed", "control_state_invalid", "control_state_write_failed", "control_restart_pending",
+ "executor_status_unavailable", "executor_generation_unchanged", "executor_not_idle", "sqlite_restore_cleanup_failed",
 ] as const;
 export type RunnerFailureCause = typeof runnerFailureCauses[number];
 export const jobFailureReasons = ["authentication_failed","repository_preparation_failed","repository_revision_changed",

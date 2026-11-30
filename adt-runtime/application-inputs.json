@@ -36,6 +36,7 @@
   "lib/codex-cloud-gateway.ts",
   "lib/codex-runner-adapter.ts",
   "lib/codex-runner-client.ts",
+  "lib/codex-runner-operational-contract.ts",
   "lib/codex-runner-release.ts",
   "lib/codex-runner-workflow-gateway.ts",
   "lib/conversation-context.ts",

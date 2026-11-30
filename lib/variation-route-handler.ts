@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { noStoreHeaders, type SessionRecord } from "./auth-core.ts";
 import { artifactWriteErrorResponse } from "./artifact-write-http.ts";
+import { withApiMutationOutcome } from "./api-request.ts";
+import { readBoundedJson } from "./bounded-json.ts";
+import { MAX_SERIALIZED_ARTIFACT_BYTES } from "./artifact-contract.ts";
 import type { Artifact, CreateVariationResult } from "./artifact-repository.ts";
 import type { RepositoryAccessContext } from "./repository-authorization.ts";
 
@@ -18,14 +21,18 @@ function json(body: unknown, status: number) { return Response.json(body, { stat
 export async function handleVariationPost(request: Request, id: string, dependencies: VariationRouteDependencies) {
   const authorization = await dependencies.authorize(request);
   if (authorization instanceof Response) return authorization;
-  let value: unknown;
-  try { value = await request.json(); } catch { return json({ error: "Artifact input is invalid", code: "validation_failed" }, 400); }
-  const payload = payloadSchema.safeParse(value);
-  if (!payload.success) return json({ error: "Artifact input is invalid", code: "validation_failed" }, 400);
+  const payload = payloadSchema.safeParse(await readBoundedJson(request, MAX_SERIALIZED_ARTIFACT_BYTES * 6).catch(() => undefined));
+  if (!payload.success) return withApiMutationOutcome(
+    json({ error: "Artifact input is invalid", code: "validation_failed" }, 400), "rejected");
+  let dispatched = false;
   try {
     const source = await dependencies.loadArtifact(authorization.access, id);
-    if (!source) return json({ error: "Artifact not found", code: "artifact_not_found" }, 404);
+    if (!source) return withApiMutationOutcome(json({ error: "Artifact not found", code: "artifact_not_found" }, 404), "rejected");
+    dispatched = true;
     const result = await dependencies.persistVariation(authorization.access, source, payload.data.body, authorization.session.login, payload.data.title);
     return json(result, 201);
-  } catch (error) { return artifactWriteErrorResponse(error); }
+  } catch (error) {
+    const response = artifactWriteErrorResponse(error);
+    return dispatched ? response : withApiMutationOutcome(response, "rejected");
+  }
 }

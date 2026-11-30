@@ -3,10 +3,10 @@ import { z } from "zod";
 import { requireApiRepositoryAccess } from "@/lib/auth";
 import { noStoreHeaders } from "@/lib/auth-core";
 import { artifactFrontMatterSchema, normalizeArtifactMetadata } from "@/lib/artifact-contract";
-import { artifactReadDiagnostic, artifactWriteErrorResponse } from "@/lib/artifact-write-http";
+import { artifactWriteErrorResponse } from "@/lib/artifact-write-http";
 import { deleteArtifact, getArtifactWithRevision, updateArtifact } from "@/lib/artifacts";
 import { handleDirectDeletion } from "@/lib/deletion-route-handler";
-import { ArtifactRepositoryAccessError, ArtifactRepositoryContentError, ArtifactRepositoryUnavailableError } from "@/lib/artifact-repository";
+import { ArtifactRepositoryAccessError, ArtifactRepositoryContentError, ArtifactRepositoryUnavailableError, artifactReadDiagnostic } from "@/lib/artifact-repository";
 import { canonicalEditorSnapshot } from "@/lib/artifact-editor-helpers";
 import {createWorkflowDefinitionRepository} from "@/lib/workflow-services";
 

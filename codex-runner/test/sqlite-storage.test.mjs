@@ -83,3 +83,30 @@ test("backup inventory distinguishes invalid and unreadable sets while keeping v
     await f.cleanup();
   }
 });
+test("restore cleanup failure keeps the primary rollback result and preserves maintenance", async () => {
+ const f = await fixture();
+ try {
+  await mkdir(f.value.sqliteHome, { recursive: true });
+  const path = join(f.value.sqliteHome, "state.sqlite");
+  sqlite(path, "CREATE TABLE value(v); INSERT INTO value VALUES('backup');");
+  const backup = await new SqliteStorageManager(f.value, "0.159.3").createBackup();
+  sqlite(path, "UPDATE value SET v='current';");
+  const storage = new SqliteStorageManager(f.value, "0.159.3", {
+   copyFile, rename, writeFile,
+   async rm(directory, options) {
+    if (directory.startsWith(join(f.value.sqliteHome, ".adt-restore-"))) {
+     throw Object.assign(new Error("private-cleanup-path"), { code: "EACCES" });
+    }
+    await rm(directory, options);
+   },
+  });
+  let readyChecks = 0;
+  await assert.rejects(storage.restore(backup.backupId, {
+   closeAndWait: async () => {}, ready: async () => ++readyChecks > 1,
+  }), error => error.code === "restore_failed_rolled_back" && error.details.failureCause === "sqlite_restore_readiness_failed");
+  assert.equal(sqlite(path, "SELECT v FROM value;"), "current");
+  assert.equal((await storage.status()).operation, "restore");
+ } finally {
+  await f.cleanup();
+ }
+});

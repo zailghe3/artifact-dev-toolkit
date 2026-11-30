@@ -1,11 +1,12 @@
 import {
-ArtifactRepositoryAccessError, ArtifactRepositoryConfigurationError,
+  artifactReadDiagnostic, ArtifactRepositoryAccessError, ArtifactRepositoryConfigurationError,
   ArtifactRepositoryContentError, ArtifactRepositoryUnavailableError, ArtifactWritePermissionError, ArtifactRepositoryNotFoundError, ArtifactBranchNotFoundError,
 } from "./artifact-repository.ts";
 import { CatalogueCacheUnavailableError, CatalogueSnapshotCorruptError } from "./artifact-catalogue.ts";
+import type { ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
 
 export type OperationalCategory = "authentication_required" | "repository_authorization_denied" | "github_app_not_installed" | "repository_configuration_invalid" | "repository_not_found" | "branch_not_found" | "repository_read_permission_required" | "repository_write_permission_required" | "github_rate_limited" | "github_temporarily_unavailable" | "artifact_repository_invalid" | "catalogue_cache_unavailable" | "catalogue_cache_corrupt" | "unexpected_error";
-export type OperationalState = { category: OperationalCategory; title: string; explanation: string; guidance: string; retry: boolean; status: number };
+export type OperationalState = { category: OperationalCategory; title: string; explanation: string; guidance: string; retry: boolean; status: number; executionDiagnostic?: ExecutionFailureEvidence };
 
 const states: Record<OperationalCategory, Omit<OperationalState, "category">> = {
   authentication_required: { title: "Sign-in required", explanation: "Your authenticated session is unavailable or expired.", guidance: "Sign in again to continue.", retry: false, status: 401 },
@@ -30,10 +31,14 @@ export function mapOperationalError(error: unknown): OperationalState {
   if (error instanceof CatalogueSnapshotCorruptError) return operationalState("catalogue_cache_corrupt");
   if (error instanceof ArtifactBranchNotFoundError) return operationalState("branch_not_found");
   if (error instanceof ArtifactRepositoryNotFoundError) return operationalState("repository_not_found");
-  if (error instanceof ArtifactRepositoryUnavailableError) return operationalState(error.status === 429 ? "github_rate_limited" : "github_temporarily_unavailable");
+  if (error instanceof ArtifactRepositoryUnavailableError) {
+    return { ...operationalState(error.status === 429 ? "github_rate_limited" : "github_temporarily_unavailable"), executionDiagnostic: artifactReadDiagnostic(error) };
+  }
   if (error instanceof ArtifactRepositoryAccessError) return operationalState("repository_read_permission_required");
   if (error instanceof ArtifactRepositoryConfigurationError) return operationalState("repository_configuration_invalid");
-  if (error instanceof ArtifactRepositoryContentError) return operationalState("artifact_repository_invalid");
+  if (error instanceof ArtifactRepositoryContentError) {
+    return { ...operationalState("artifact_repository_invalid"), executionDiagnostic: artifactReadDiagnostic(error) };
+  }
   if (error instanceof ArtifactWritePermissionError) return operationalState("repository_write_permission_required");
   return operationalState("unexpected_error");
 }

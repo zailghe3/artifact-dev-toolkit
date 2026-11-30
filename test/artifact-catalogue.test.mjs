@@ -39,7 +39,12 @@ test('changed revision publishes a new snapshot and detail SHA belongs to it', a
 test('temporary failures serve marked stale but access and content failures fail closed', async () => {
   for (const [error, stale] of [[new ArtifactRepositoryUnavailableError(429), true], [new ArtifactRepositoryAccessError(), false], [new ArtifactRepositoryContentError(), false]]) {
     const cache = new MemoryCatalogueCache(); const now = { value: '2026-08-02T00:00:00.000Z' }; const repo = repository(); const catalogue = service(repo, cache, now); await catalogue.list(); now.value = '2026-08-02T00:06:00.000Z'; repo.getBaseRevision = async () => { throw error; };
-    if (stale) { const result = await catalogue.list(); assert.equal(result.cacheState, 'stale'); assert.equal(result.staleReason, 'rate_limited'); }
+    if (stale) {
+      const result = await catalogue.list();
+      assert.equal(result.cacheState, 'stale');
+      assert.equal(result.staleReason, 'rate_limited');
+      assert.deepEqual(result.staleDiagnostic, { component: 'github', cause: 'http_rejected', upstreamStatus: 429 });
+    }
     else await assert.rejects(catalogue.list(), error.constructor);
   }
 });

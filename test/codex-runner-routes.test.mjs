@@ -1,7 +1,7 @@
 import test from "node:test";import assert from "node:assert/strict";import {readFile} from "node:fs/promises";import {installTsxHook} from "./render-tsx.mjs";
 const require=installTsxHook(),{codexRunnerFailureFeedback}=require("../lib/codex-runner-feedback.ts");
 const routes=["status","device","logout","diagnostics","test","jobs","control"];
-for(const route of routes)test(`${route} authenticates before Runner work and returns no-store responses`,async()=>{const source=await readFile(new URL(`../app/api/workflow-connections/codex-runner/${route}/route.ts`,import.meta.url),"utf8");const auth=source.indexOf("requireApiRepositoryAccess(request)"),runner=source.lastIndexOf(route==="status"?"getSafeCodexConnectionStatus":"getRuntimeCodexRunnerClient");assert.ok(auth>=0);assert.ok(runner>auth);assert.match(source,/auth instanceof Response\)return auth/);assert.match(source,/noStoreHeaders/);for(const secret of ["CODEX_RUNNER_ACCESS_CLIENT_ID","CODEX_RUNNER_ACCESS_CLIENT_SECRET","CODEX_RUNNER_SHARED_SECRET","CF-Access-Client-Id","CF-Access-Client-Secret","X-Codex-Runner-Secret"])assert.doesNotMatch(source,new RegExp(secret))});
+for(const route of routes)test(`${route} authenticates before Runner work and returns no-store responses`,async()=>{const source=await readFile(new URL(`../app/api/workflow-connections/codex-runner/${route}/route.ts`,import.meta.url),"utf8");const auth=source.indexOf("requireApiRepositoryAccess(request)"),runner=source.lastIndexOf(route==="status"?"getSafeCodexConnectionStatus":"getRuntimeCodexRunnerClient");assert.ok(auth>=0);assert.ok(runner>auth);assert.match(source,/auth instanceof Response\)\s*return auth/);assert.match(source,/noStoreHeaders/);for(const secret of ["CODEX_RUNNER_ACCESS_CLIENT_ID","CODEX_RUNNER_ACCESS_CLIENT_SECRET","CODEX_RUNNER_SHARED_SECRET","CF-Access-Client-Id","CF-Access-Client-Secret","X-Codex-Runner-Secret"])assert.doesNotMatch(source,new RegExp(secret))});
 
 test("connection UI classifies safe failures and only validated sign-in actions",()=>{assert.deepEqual(codexRunnerFailureFeedback(503,{runnerCode:"device_auth_start_failed",error:"raw"},"connect","https://adt.example"),{message:"ChatGPT device connection could not be started. Try again."});assert.deepEqual(codexRunnerFailureFeedback(401,{signInUrl:"https://adt.example/sign-in?returnTo=%2Fworkflows"},"connect","https://adt.example"),{message:"Sign in to ADT to continue.",signInUrl:"/sign-in?returnTo=%2Fworkflows"});assert.equal(codexRunnerFailureFeedback(401,{signInUrl:"https://evil.example/steal"},"connect","https://adt.example").signInUrl,undefined);assert.match(codexRunnerFailureFeedback(403,{},"logout","https://adt.example").message,/rejected/)});
 test("connection UI exposes only allowlisted device guidance",()=>{assert.match(codexRunnerFailureFeedback(503,{runnerCode:"device_auth_start_failed",deviceAuthReason:"device_auth_not_enabled"},"connect","https://adt.example").message,/not enabled or allowed/);assert.match(codexRunnerFailureFeedback(503,{runnerCode:"device_auth_start_failed",deviceAuthReason:"device_auth_upstream_forbidden"},"connect","https://adt.example").message,/rejected/);assert.match(codexRunnerFailureFeedback(503,{runnerCode:"device_auth_start_failed",deviceAuthReason:"device_auth_rate_limited"},"connect","https://adt.example").message,/rate limited/);assert.match(codexRunnerFailureFeedback(503,{runnerCode:"device_auth_start_failed",deviceAuthReason:"device_auth_upstream_unavailable"},"connect","https://adt.example").message,/temporarily unavailable/);assert.doesNotMatch(codexRunnerFailureFeedback(503,{runnerCode:"device_auth_start_failed",deviceAuthReason:"token=SECRET https://evil.invalid"},"connect","https://adt.example").message,/SECRET|evil|token/)});
@@ -70,4 +70,56 @@ test("Workflow attempt guidance follows the frozen provider identity",()=>{
  assert.match(renderToStaticMarkup(React.createElement(WorkflowProviderDiagnostics,{attempt:uncertain})),/Network error.*Fetch type error.*TypeError.*Unconfirmed/);
  const legacy={...attempt,providerTransportDiagnostics:{clientRequestId:'legacy-request',requestId:'provider-request',outcome:'response_received',elapsedMs:210,processingMs:199,httpStatus:422}};
  assert.match(renderToStaticMarkup(React.createElement(WorkflowProviderDiagnostics,{attempt:legacy})),/Provider diagnostics.*legacy-request.*Response received.*210 ms.*422.*provider-request.*199 ms/);
+});
+test("Runner routes preserve rollback and control evidence while rejecting malformed requests before dispatch", async () => {
+ const Module = require("node:module"), load = Module._load;
+ const { CodexRunnerError } = require("../lib/codex-runner-client.ts");
+ const { apiErrorMessage, readApiFailure } = require("../lib/api-request.ts");
+ const incidentId = "8f405bc6-a1e4-46f8-bef1-51418ea45535";
+ const calls = [];
+ const client = {
+  async restoreSqliteBackup(backupId) {
+   calls.push(backupId);
+   throw new CodexRunnerError("runner_unavailable", undefined, "restore_rollback_failed", {
+    origin: "executor", failureCause: "sqlite_restore_readiness_failed",
+    secondaryCause: "sqlite_rollback_shutdown_failed", incidentId,
+   });
+  },
+  async resume() {
+   calls.push("resume");
+   throw new CodexRunnerError("runner_unavailable", undefined, "unsafe_resume", {
+    origin: "executor", failureCause: "executor_request_timeout", incidentId,
+   });
+  },
+ };
+ Module._load = function(name, ...args) {
+  if (name === "@/lib/auth") return { requireApiRepositoryAccess: async () => ({ access: { repositoryId: 42 } }) };
+  if (name === "@/lib/workflow-services") return { getRuntimeCodexRunnerClient: async repositoryId => {
+   assert.equal(repositoryId, 42);
+   return client;
+  } };
+  return load.call(this, name, ...args);
+ };
+ let storage, control;
+ try {
+  storage = require("../app/api/workflow-connections/codex-runner/sqlite-storage/route.ts");
+  control = require("../app/api/workflow-connections/codex-runner/control/route.ts");
+ } finally {
+  Module._load = load;
+ }
+ const post = body => new Request("https://adt.example", { method: "POST", body: JSON.stringify(body) });
+ const rejected = await readApiFailure(await storage.POST(post({ action: "restore", backupId: "bad" })), true);
+ assert.equal(rejected.outcome, "rejected");
+ assert.deepEqual(calls, []);
+
+ const rollback = await readApiFailure(await storage.POST(post({ action: "restore", backupId: "latest" })), true);
+ assert.equal(rollback.outcome, "definitive_failure");
+ assert.equal(rollback.runnerEvidence.origin, "executor");
+ assert.match(apiErrorMessage(rollback, "fallback"), /readiness failed.*rollback shutdown failed.*8f405bc6/);
+
+ const resume = await readApiFailure(await control.POST(post({ action: "resume" })), true);
+ assert.equal(resume.status, 409);
+ assert.equal(resume.outcome, "unconfirmed");
+ assert.equal(resume.runnerEvidence.failureCause, "executor_request_timeout");
+ assert.deepEqual(calls, ["latest", "resume"]);
 });

@@ -1,13 +1,26 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { z } from "zod";
 import Link from "next/link";
 import {PendingButtonContent} from "@/components/PendingButtonContent";
 import { unknownVariationErrorMessage, variationErrorMessage } from "@/lib/variation-errors";
 import { hasPreview, safeGitHubUrl } from "@/lib/edit-ui";
+import { apiErrorMessage, apiRequest, ApiRequestError } from "@/lib/api-request";
 import {FormActions,Panel,buttonStyles} from "@/components/Ui";
 
+const previewReceipt = {
+  safeParse(value: unknown) {
+    return hasPreview(value) ? { success: true, data: value } as const : { success: false } as const;
+  },
+};
+const variationReceipt = z.object({
+  id: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+  commitUrl: z.string().transform(value => safeGitHubUrl(value, "commit")).pipe(z.string()),
+});
+
 export function VariationForm({ artifactId, defaultBody, defaultTitle }: { artifactId: string; defaultBody: string; defaultTitle: string }) {
+  const savingRequest = useRef(false);
   const [title, setTitle] = useState(`${defaultTitle} Variation`);
   const [body, setBody] = useState(defaultBody);
   const [saving, setSaving] = useState(false);
@@ -16,45 +29,41 @@ export function VariationForm({ artifactId, defaultBody, defaultTitle }: { artif
   const [preview, setPreview] = useState<unknown>();
   const [success, setSuccess] = useState<{ artifactUrl: string; commitUrl: string }>();
 
+  const endpoint = `/api/artifacts/${encodeURIComponent(artifactId)}/variation`;
+  const requestBody = () => ({
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title, body }),
+  });
+
   async function previewVariation() {
-    setMessage(""); setPreview(undefined);
+    setMessage("");
+    setPreview(undefined);
     try {
-      const response = await fetch(`/api/artifacts/${encodeURIComponent(artifactId)}/variation/preview`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title, body }) });
-      const data: unknown = await response.json();
-      if (!response.ok || !hasPreview(data)) { setMessage(variationErrorMessage((data as { code?: unknown } | undefined)?.code)); return; }
+      const data = await apiRequest(endpoint + "/preview", requestBody(), undefined, { readOnly: true, schema: previewReceipt });
       setPreview(data);
-    } catch { setMessage(unknownVariationErrorMessage); }
+    } catch (error) {
+      setMessage(apiErrorMessage(error, "The variation preview could not be loaded."));
+    }
   }
 
   async function saveVariation() {
-    if (saving || reconciliationRequired) return;
+    if (savingRequest.current || reconciliationRequired) return;
+    savingRequest.current = true;
     setSaving(true);
     setMessage("");
     try {
-      const response = await fetch(`/api/artifacts/${artifactId}/variation`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title, body }),
+      const data = await apiRequest(endpoint, requestBody(), undefined, {
+        expectedStatus: 201, schema: variationReceipt, maxBytes: 32_768,
       });
-      let data: unknown;
-      try { data = await response.json(); } catch { data = undefined; }
-      if (!response.ok) {
-        if ((data as {code?:unknown}|undefined)?.code === "mutation_uncertain") setReconciliationRequired(true);
-        setMessage(variationErrorMessage((data as { code?: unknown } | undefined)?.code));
-        return;
-      }
-      const id = (data as { id?: unknown } | undefined)?.id;
-      const commitUrl = safeGitHubUrl((data as { commitUrl?: unknown } | undefined)?.commitUrl, "commit");
-      if (response.status !== 201 || typeof id !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || !commitUrl) {
-        setReconciliationRequired(true);
-        setMessage(variationErrorMessage("mutation_uncertain"));
-        return;
-      }
-      setSuccess({ artifactUrl: `/artifacts/${encodeURIComponent(id)}`, commitUrl });
-    } catch {
-      setReconciliationRequired(true);
-      setMessage(variationErrorMessage("mutation_uncertain"));
+      setSuccess({ artifactUrl: `/artifacts/${encodeURIComponent(data.id)}`, commitUrl: data.commitUrl });
+    } catch (error) {
+      const unconfirmed = !(error instanceof ApiRequestError) || error.outcome === "unconfirmed";
+      if (unconfirmed) setReconciliationRequired(true);
+      const specific = error instanceof ApiRequestError && error.code !== "mutation_uncertain"
+        ? variationErrorMessage(error.code) : undefined;
+      setMessage(apiErrorMessage(error, unknownVariationErrorMessage, "Check the Artifact Library and GitHub before submitting again.",
+        specific === unknownVariationErrorMessage ? undefined : specific));
     } finally {
+      savingRequest.current = false;
       setSaving(false);
     }
   }

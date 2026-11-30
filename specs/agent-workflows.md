@@ -155,6 +155,7 @@
 - Runner jobs are durably identifiable and protected against duplicate execution.
 - Temporary observation failure or Runner replacement does not silently recreate accepted side-effecting work.
 - Emergency stop and cancellation preserve uncertainty rather than claiming work has stopped without evidence.
+- Runner diagnostics preserve the cause of unavailable execution controls and evidence of the SQLite restore and rollback outcomes.
 - Detailed deployment, storage, network, and recovery behaviour belongs in [Codex Runner](../codex-runner/README.md).
 
 ## 10. Runner workspaces and managed Git publication

@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import {
   access, constants, copyFile, lstat, mkdir, mkdtemp, open, readFile,
@@ -310,6 +310,7 @@ export class SqliteStorageManager {
     let safety: string | undefined;
     let stage: string | undefined;
     let movedCurrent = false;
+    let restoreFailed = false;
     try {
       const selected = id === "latest" ? (await this.list())[0]?.backupId : id;
       if (!selected) throw new SafeError("backup_not_found", 404);
@@ -352,10 +353,9 @@ export class SqliteStorageManager {
       movedCurrent = true;
       for (const database of manifest.databases) await this.fileOperations.rename(join(stage, database.filename), join(this.config.sqliteHome, database.filename));
       if (!await hooks.ready()) throw new Error("restore_readiness_failed");
-      if (safety) await this.fileOperations.rm(safety, { recursive: true, force: true });
-      safety = undefined;
       return { backupId: selected, rollbackOccurred: false };
     } catch (error) {
+      restoreFailed = true;
       const cause=filesystemFailure(error)??(error instanceof Error&&error.message==="restore_readiness_failed"?"sqlite_restore_readiness_failed":"sqlite_restore_failed");
       if (movedCurrent && safety) {
         const safetyDirectory = safety;
@@ -386,9 +386,23 @@ export class SqliteStorageManager {
       }
       throw error;
     } finally {
-      if (stage) await rm(stage, { recursive: true, force: true });
-      if (!this.recoveryRequired && safety) await rm(safety, { recursive: true, force: true });
-      if (!this.recoveryRequired) this.operation = "idle";
+      let cleanupFailure: SafeError | undefined;
+      const remaining = [stage, this.recoveryRequired ? undefined : safety];
+      for (const directory of remaining) {
+        if (!directory) continue;
+        try {
+          await this.fileOperations.rm(directory, { recursive: true, force: true });
+        } catch (error) {
+          const details = {
+            origin: "executor" as const, failureCause: filesystemFailure(error) ?? "sqlite_restore_cleanup_failed" as const,
+            incidentId: randomUUID(),
+          };
+          console.error(JSON.stringify({ event: "sqlite_restore_cleanup_failed", ...details }));
+          cleanupFailure ??= new SafeError("sqlite_restore_cleanup_failed", 503, details);
+        }
+      }
+      if (cleanupFailure && !restoreFailed) throw cleanupFailure;
+      if (!this.recoveryRequired && !cleanupFailure) this.operation = "idle";
     }
   }
 }

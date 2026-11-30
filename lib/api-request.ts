@@ -170,11 +170,20 @@ export function invalidApiResponse(status?: number, mutation = false) {
     "response", mutation ? "unconfirmed" : "read_failed");
 }
 
-type ApiResponseContract<T> = { maxBytes?: number; readOnly?: boolean; schema?: { safeParse(value: unknown): { success: true; data: T } | { success: false } } };
+type ApiResponseContract<T> = {
+  maxBytes?: number;
+  readOnly?: boolean;
+  expectedStatus?: number;
+  schema?: { safeParse(value: unknown): { success: true; data: T } | { success: false } };
+};
 
 export async function apiRequest<T>(input: string, init?: RequestInit, fetcher?: ApiFetcher, contract?: ApiResponseContract<T>): Promise<T> {
   const mutation = !contract?.readOnly && !readOnly(init?.method);
   const response = await fetchApiResponse(input, init, fetcher, mutation);
+  if (contract?.expectedStatus !== undefined && response.status !== contract.expectedStatus) {
+    void response.body?.cancel().catch(() => undefined);
+    throw invalidApiResponse(response.status, mutation);
+  }
   let value: unknown;
   try {
     if (response.status !== 204) value = await readResponseJson(response, contract?.maxBytes ?? 16 * 1024 * 1024);

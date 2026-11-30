@@ -13,5 +13,6 @@ const variationErrorMessages: Record<string, string> = {
 export const unknownVariationErrorMessage = "The variation could not be saved.";
 
 export function variationErrorMessage(code: unknown) {
-  return typeof code === "string" ? variationErrorMessages[code] ?? unknownVariationErrorMessage : unknownVariationErrorMessage;
+  return typeof code === "string" && Object.hasOwn(variationErrorMessages, code)
+    ? variationErrorMessages[code] : unknownVariationErrorMessage;
 }

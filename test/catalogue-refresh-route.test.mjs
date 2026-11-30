@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { handleCatalogueRefresh } from '../lib/catalogue-refresh-route-handler.ts';
-import { ArtifactRepositoryUnavailableError } from '../lib/artifact-repository.ts';
+import { ArtifactRepositoryContentError, ArtifactRepositoryUnavailableError } from '../lib/artifact-repository.ts';
+import { apiErrorMessage, apiRequest } from '../lib/api-request.ts';
 
 const access = { repositoryId: 1, owner: 'owner', repo: 'repo' };
 const result = { artifacts: [], revision: 'aaaaaaaa', refreshedAt: '2026-08-02T00:00:00.000Z', cacheState: 'refreshed' };
@@ -22,7 +23,24 @@ test('refresh exposes cache degradation safely and with no-store headers', async
   const response = await handleCatalogueRefresh(request('{}'), deps(async () => ({ ...result, cacheState: 'degraded' }))); assert.equal(response.status, 200); assert.equal((await response.json()).cacheState, 'degraded'); assertPrivate(response);
 });
 test('refresh maps temporary GitHub failure without raw upstream data', async () => {
-  const response = await handleCatalogueRefresh(request('{}'), deps(async () => { throw new ArtifactRepositoryUnavailableError(503); })); assert.equal(response.status, 503); assert.deepEqual(await response.json(), { error: 'Artifact repository temporarily unavailable', code: 'repository_unavailable' }); assertPrivate(response);
+  const response = await handleCatalogueRefresh(request('{}'), deps(async () => { throw new ArtifactRepositoryUnavailableError(503, 'response_body_unreadable'); }));
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), {
+    error: 'Artifact repository temporarily unavailable', code: 'repository_unavailable',
+    executionDiagnostic: { component: 'github', cause: 'response_body_unreadable', upstreamStatus: 503 },
+  });
+  assertPrivate(response);
+});
+test('an authenticated refresh preserves the actual parse cause through the browser contract', async () => {
+  const error = new ArtifactRepositoryContentError('invalid_front_matter');
+  Object.defineProperty(error, 'cause', { value: new Error('synthetic-private-markdown') });
+  await assert.rejects(apiRequest('/api/artifacts/refresh', { method: 'POST' },
+    async () => handleCatalogueRefresh(request('{}'), deps(async () => { throw error; }))), failure => {
+    assert.equal(failure.execution.cause, 'invalid_front_matter');
+    assert.match(apiErrorMessage(failure, 'fallback'), /front matter/i);
+    assert.doesNotMatch(JSON.stringify(failure), /synthetic-private-markdown/);
+    return true;
+  });
 });
 test('local file refresh is explicitly unsupported without KV access', async () => {
   const response = await handleCatalogueRefresh(request('{}'), deps(async () => undefined)); assert.equal(response.status, 409); assert.equal((await response.json()).code, 'refresh_unsupported'); assertPrivate(response);

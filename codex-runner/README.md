@@ -65,6 +65,7 @@ The Controller owns the persistent emergency-stop latch.
 - A configured hard-restart webhook is best-effort infrastructure recovery; failure never clears the latch or reports success.
 - The split-stack local `executor_redeploy_webhook` mount maps to the external `Codex_Runner_Executor_Redeploy_Webhook`. ADT Runtime may independently mount that same external secret for footer maintenance; Controller continues to use it only for emergency hard restart.
 - Safe resume requires the recovery conditions enforced by the current Controller/Executor generation contract.
+- A capable client can see the cause of an unavailable latch or executor observation. Resume remains gated on confirmed readiness and the applicable generation.
 - Normal cancellation remains cooperative, but uncertain side-effecting Codex work is never recreated merely because observation failed.
 - Executor replacement makes prior-generation execution terminal rather than replaying it.
 
@@ -169,6 +170,7 @@ Current Codex uses live SQLite state that must remain on local filesystem storag
 - The status interface can create backups and perform confirmed SQLite-only restore.
 - Restore refuses active work, confirms App Server shutdown before mutating live SQLite, validates the backup, keeps a pre-restore safety copy, verifies readiness, and rolls back on failure where safe.
 - If shutdown or rollback cannot be confirmed, execution remains fail-closed for operator recovery.
+- Recovery diagnostics retain the primary restore failure and any rollback failure. The browser verifies the selected backup receipt and refreshes storage status before enabling another change.
 
 The reference split stack keeps Executor and Repository Manager co-located when their shared task workspace uses node-local Docker storage. Operators remain responsible for node placement, durable backup storage, and recovery after node loss.
 

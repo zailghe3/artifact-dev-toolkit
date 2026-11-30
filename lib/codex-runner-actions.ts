@@ -17,6 +17,9 @@ const operationMessages: Partial<Record<RunnerOperationError,string>> = {
  backup_inventory_unavailable:"The Runner could not enumerate SQLite backups. Check the backup directory and permissions.",
  workflow_resources_unavailable:"The Runner could not load its job records or environment configuration.",
  app_server_unavailable:"The Runner could not communicate with Codex App Server.",
+ unsafe_resume:"The Runner could not verify that execution can safely resume.",
+ control_state_untrusted:"The Runner could not verify its saved emergency-stop state.",
+ control_state_write_failed:"The Runner could not persist its emergency-stop state.",
 };
 const causes: Record<string,string> = {
  job_state_read_failed:"The Runner could not read job state.",
@@ -39,7 +42,8 @@ export function runnerOperationalFailure(error:unknown,message:string){
  const guidance=runnerCode?operationMessages[runnerCode]:undefined;
  const errorMessage=guidance??(transport==="timeout"?"The request to Codex Runner timed out.":message);
  const specific=cause&&Object.hasOwn(causes,cause)?causes[cause]:undefined;
- const status=transport==="timeout"?504:category==="invalid_response"||category==="access_denied"||category==="runner_unauthorized"?502:503;
+ const status=runnerCode==="unsafe_resume"?409:transport==="timeout"?504:
+  category==="invalid_response"||category==="access_denied"||category==="runner_unauthorized"?502:503;
  return Response.json({code:runnerCode??category,error:specific&&specific!==errorMessage?errorMessage+" "+specific:errorMessage,
   requestId:details.incidentId,runnerEvidence:details,runnerTransport:transport}, {status,headers:noStoreHeaders});
 }
