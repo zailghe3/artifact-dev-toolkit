@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { DatabaseError, Pool, type PoolClient, type PoolConfig } from "pg";
 import { loadRuntimeRootKey, RuntimeKeyError } from "./runtime-key.js";
+import { postgresOperationFailure, recordedPostgresFailureCause, type PostgresFailureCause } from "./provider-execution.js";
+export type { PostgresFailureCause } from "./provider-execution.js";
 
 const SCHEMA = "adt_runtime";
 const INITIALIZATION_LOCK = 1_104_528_373;
@@ -13,21 +15,13 @@ export class RuntimeDatabaseError extends Error {
   }
 }
 
-export type PostgresFailureCause = "postgres_connection_failed" | "postgres_permission_denied" |
-  "postgres_query_failed" | "postgres_transaction_failed" | "postgres_timeout";
-
-// The scheduler application and HTTP server load PostgreSQL code in different bundles.
-const operationFailure = Symbol.for("adt.postgres-operation-failure");
 export class PostgresOperationError extends Error {
-  readonly [operationFailure] = true;
+  readonly [postgresOperationFailure] = true;
   constructor(readonly code: PostgresFailureCause, cause: unknown) { super(code, { cause }); }
 }
 
 export function postgresFailureCause(error: unknown): PostgresFailureCause | undefined {
-  if (error instanceof Error && operationFailure in error && error[operationFailure] === true) {
-    return (error as PostgresOperationError).code;
-  }
-  if (!(error instanceof DatabaseError)) return;
+  if (!(error instanceof DatabaseError)) return recordedPostgresFailureCause(error);
   if (error.code?.startsWith("08") || ["57P01", "57P02", "57P03", "53300"].includes(error.code ?? "")) return "postgres_connection_failed";
   if (error.code === "42501") return "postgres_permission_denied";
   if (error.code === "57014") return "postgres_timeout";

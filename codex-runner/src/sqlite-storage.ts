@@ -7,6 +7,7 @@ import {
 import { dirname, join } from "node:path";
 import type { RunnerConfiguration } from "./configuration.js";
 import { filesystemFailure, SafeError } from "./errors.js";
+import type { RunnerFailureCause, RunnerFailureEvidence } from "./runner-failure-contract.js";
 
 export const BACKUP_ID = /^b-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$/;
 export const DATABASE_FILENAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(?:sqlite|db)$/i;
@@ -41,6 +42,7 @@ export interface SqliteStorageStatus {
   backupDirectoryWritable: boolean;
   lastSuccessfulBackupAt?: string;
   lastBackupFailureCategory?: StorageFailure;
+  lastBackupFailure?: RunnerFailureEvidence;
   latestBackupId?: string;
   retainedBackupCount: number;
   retention: number;
@@ -68,14 +70,17 @@ export function classifyFilesystem(path: string, mounts: Mount[]): FilesystemCla
 async function usable(path: string, mode: number) {
   try { await access(path, mode); return true; } catch { return false; }
 }
-async function databases(path: string) {
+async function databases(path: string, missingIsEmpty = false) {
   try {
     return (await readdir(path, { withFileTypes: true }))
       .filter((item) => item.isFile() && DATABASE_FILENAME.test(item.name))
       .map((item) => item.name)
       .sort()
       .slice(0, MAX_DATABASES + 1);
-  } catch { return []; }
+  } catch (error) {
+    if (missingIsEmpty && (error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
 }
 async function checksum(path: string) {
   const handle = await open(path, "r");
@@ -87,15 +92,25 @@ async function checksum(path: string) {
 async function sqliteBackup(source: string, destination: string) {
   await new Promise<void>((resolve, reject) => {
     const child = spawn("sqlite3", [source, `.backup ${JSON.stringify(destination)}`], { stdio: ["ignore", "ignore", "ignore"] });
-    child.once("error", reject);
-    child.once("exit", (code) => code === 0 ? resolve() : reject(new Error("sqlite_backup_failed")));
+    child.once("error", error => reject(new SafeError("sqlite_backup_failed", 503, {
+      failureCause: (error as NodeJS.ErrnoException).code === "ENOENT" ? "sqlite_backup_executable_missing" : "sqlite_backup_process_failed",
+    })));
+    child.once("exit", (code) => code === 0 ? resolve() : reject(new SafeError("sqlite_backup_failed", 503, {
+      failureCause: "sqlite_backup_process_failed", ...(code !== null && code > 0 && code <= 255 ? { exitCode: code } : {}),
+    })));
   });
 }
 async function safeBackupDirectory(root: string, id: string) {
   if (!BACKUP_ID.test(id)) throw new SafeError("invalid_backup_id", 400);
   const rootReal = await realpath(root);
   const candidate = join(root, id);
-  const entry = await lstat(candidate).catch(() => undefined);
+  let entry;
+  try { entry = await lstat(candidate); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new SafeError("backup_inventory_unavailable", 503, {
+      failureCause: filesystemFailure(error) ?? "backup_inventory_unavailable",
+    });
+  }
   if (!entry?.isDirectory() || entry.isSymbolicLink()) throw new SafeError("backup_not_found", 404);
   const resolved = await realpath(candidate);
   if (dirname(resolved) !== rootReal) throw new SafeError("invalid_backup_id", 400);
@@ -141,7 +156,7 @@ export async function bootstrapLegacySqlite(config: RunnerConfiguration, operati
   const existing = await databases(config.sqliteHome);
   if (existing.length) return;
   if (await readFile(marker, "utf8").then((value) => value === "legacy-copy-complete\n" || value === "empty\n", () => false)) return;
-  const legacy = await databases(config.codexHome);
+  const legacy = await databases(config.codexHome, true);
   if (legacy.length > MAX_DATABASES) throw new Error("sqlite_bootstrap_failed");
   if (!legacy.length) { await operations.writeFile(marker, "empty\n", { mode: 0o600, flag: "wx" }); return; }
   const stage = await mkdtemp(localStagingPrefix(config.sqliteHome, "bootstrap"));
@@ -175,6 +190,7 @@ export async function bootstrapLegacySqlite(config: RunnerConfiguration, operati
 export class SqliteStorageManager {
   private operation: SqliteStorageStatus["operation"] = "idle";
   private lastFailure?: StorageFailure;
+  private lastFailureEvidence?: RunnerFailureEvidence;
   private timer?: NodeJS.Timeout;
   private recoveryRequired = false;
   constructor(
@@ -222,7 +238,7 @@ export class SqliteStorageManager {
         if(raw?.schemaVersion!==BACKUP_SCHEMA){omittedBackupSets.invalid++;continue}
         result.push(parseBackupMetadata(raw, entry.name));
       } catch(error) {
-        if(filesystemFailure(error))omittedBackupSets.unreadable++;
+        if(filesystemFailure(error)||error instanceof SafeError&&error.code==="backup_inventory_unavailable")omittedBackupSets.unreadable++;
         else omittedBackupSets.invalid++;
       }
     }
@@ -247,6 +263,7 @@ export class SqliteStorageManager {
       backupDirectoryWritable: await usable(this.config.sqliteBackupRoot, constants.W_OK),
       ...(backups[0] ? { lastSuccessfulBackupAt: backups[0].createdAt, latestBackupId: backups[0].backupId } : {}),
       ...(this.lastFailure ? { lastBackupFailureCategory: this.lastFailure } : {}),
+      ...(this.lastFailureEvidence ? { lastBackupFailure: this.lastFailureEvidence } : {}),
       retainedBackupCount: backups.length, retention: this.config.sqliteBackupRetention, operation: this.operation,
       ...(this.recoveryRequired ? { warning: "restore_recovery_required" as const } :
         sqliteFilesystemClass === "network" ? { warning: "network_filesystem_unsupported_for_sqlite" as const } :
@@ -276,6 +293,7 @@ export class SqliteStorageManager {
         records.push({ filename: name, size: file.size, sha256: await checksum(join(local, name)) });
       }
       const manifest = { schemaVersion: BACKUP_SCHEMA, backupId, createdAt, runnerVersion: this.config.runnerVersion, codexVersion: this.codexVersion, databases: records };
+      const backup = parseBackupMetadata(manifest, backupId);
       await mkdir(this.config.sqliteBackupRoot, { recursive: true, mode: 0o700 });
       durableStage = join(this.config.sqliteBackupRoot, `.staging-${backupId}`);
       await mkdir(durableStage, { mode: 0o700 });
@@ -287,16 +305,33 @@ export class SqliteStorageManager {
       await rename(durableStage, join(this.config.sqliteBackupRoot, backupId));
       durableStage = undefined;
       this.lastFailure = undefined;
-      await this.prune();
-      return parseBackupMetadata(manifest, backupId);
+      this.lastFailureEvidence = undefined;
+      try { await this.prune(); }
+      catch (error) {
+        this.lastFailureEvidence = { origin: "runner", failureCause: "sqlite_backup_retention_failed", secondaryCause: filesystemFailure(error) };
+      }
+      return backup;
     } catch (error) {
       const category = error instanceof Error && ["no_sqlite_databases", "sqlite_backup_failed", "backup_verification_failed", "sqlite_backup_insufficient_space"].includes(error.message) ? error.message as StorageFailure : "sqlite_backup_failed";
+      const causes: Record<StorageFailure, RunnerFailureCause> = { no_sqlite_databases: "sqlite_backup_source_empty",
+        sqlite_backup_failed: "sqlite_backup_failed", backup_verification_failed: "sqlite_backup_verification_failed",
+        sqlite_backup_insufficient_space: "sqlite_backup_insufficient_space" };
       this.lastFailure = category;
-      throw new SafeError(category === "sqlite_backup_insufficient_space" ? category : "sqlite_backup_failed", 503);
+      const details = error instanceof SafeError ? error.details : {};
+      const evidence: RunnerFailureEvidence = { ...details, origin: "runner", failureCause: details.failureCause ?? filesystemFailure(error) ?? causes[category] };
+      this.lastFailureEvidence = evidence;
+      throw new SafeError(category === "sqlite_backup_insufficient_space" ? category : "sqlite_backup_failed", 503, evidence);
     } finally {
-      if (local) await rm(local, { recursive: true, force: true });
-      if (durableStage) await rm(durableStage, { recursive: true, force: true });
+      let cleanupFailure: RunnerFailureCause | undefined;
+      for (const path of [local, durableStage]) if (path) {
+        try { await this.fileOperations.rm(path, { recursive: true, force: true }); }
+        catch { cleanupFailure = "sqlite_backup_cleanup_failed"; }
+      }
       this.operation = "idle";
+      if (cleanupFailure) {
+        if (this.lastFailureEvidence) this.lastFailureEvidence.secondaryCause ??= cleanupFailure;
+        else this.lastFailureEvidence = { origin: "runner", failureCause: cleanupFailure };
+      }
     }
   }
   private async prune() {

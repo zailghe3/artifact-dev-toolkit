@@ -1,9 +1,9 @@
-import type { ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
+import { recordedPostgresFailureCause, type ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
 import type {McpAdmissionAuthority} from "./mcp-policy-authority.ts";
 import {hasToolRole} from "./agent-tool-roles.ts";
 import {AgentOperationFailure,RemoteRuntimeFailure} from "./adt-runtime-client.ts";
 import type {FailureCategory} from "./workflow-adapter.ts";
-import {parseJournaledAgentFailure,toolFailureCodes,type AgentFailureCause,type AgentOperationDiagnostics,type JournaledAgentFailure,type ToolDiagnosticCode} from "./workflow-agent-diagnostics.ts";
+import {parseJournaledAgentFailure,readCompletedAgentResult,toolFailureCodes,type AgentFailureCause,type AgentOperationDiagnostics,type JournaledAgentFailure,type ToolDiagnosticCode} from "./workflow-agent-diagnostics.ts";
 import {AgentJournal,agentDigest,type ToolInvocation} from "./agent-journal.ts";
 import {approvalPolicySchema,blockToolsSchema,conversationSchema,evaluateToolPolicy,isAgentToolAllowed,modelProgressResultSchema,narrowLimits,validateToolArguments,type ApprovalPolicy,type Conversation,type ModelProgress,type ToolProposal} from "../adt-runtime/src/agent-contract.ts";
 import type {AgentDefinitionV1} from "./workflow-definitions.ts";
@@ -29,7 +29,7 @@ export async function progressDurableAgent(input:AgentExecutionDependencies):Pro
   return{state:"failed",failure:failure??{category:"internal_error",safeMessage:"Agent activation is terminal. No structured failure was recorded."}};
  }
  if(c.state==="cancelled")return{state:"failed",failure:{category:"internal_error",safeMessage:"Agent activation is cancelled."}};
- if(c.state==="completed"){const last=conversation().at(-1);if(last?.role!=="assistant"||last.calls.length)throw Error("agent_final_state_invalid");return{state:"completed",outputText:last.text}}
+ if(c.state==="completed")return readCompletedAgentResult(c.conversation_json);
  if(c.state==="model_running"){if(journal.now()-(c.operation_started_at??0)>input.timeoutMs+30000)return fail("The model request outcome is uncertain; ADT did not repeat it.","provider_start_ambiguous",undefined,"model_outcome_unknown",undefined,"unknown");return pending()}
 
  if(c.state==="ready"){
@@ -63,8 +63,10 @@ export async function progressDurableAgent(input:AgentExecutionDependencies):Pro
   }
   try{
    if(!await journal.persistResponse(c,result.text,calls,limits.toolProposals,(result.usage?.inputTokens??0)+(result.usage?.outputTokens??0),result.usage!==undefined))return pending();
-  }catch{
-   return fail("ADT could not persist the model response. The model request was not repeated.","internal_error",undefined,"model_result_persistence_failed",undefined,"completed");
+  }catch(error){
+   const cause=recordedPostgresFailureCause(error);
+   return fail("ADT could not persist the model response. The model request was not repeated.","internal_error",undefined,"model_result_persistence_failed",
+    cause?{component:"adt_runtime",cause,outcome:"completed"}:undefined,"completed");
   }
   await journal.event(id,"model_response_persisted",undefined,{turn:c.model_turns,calls:calls.length});return pending();
  }

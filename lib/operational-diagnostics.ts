@@ -5,6 +5,7 @@ import type { RunnerObservation, SafeRunnerDiagnostics } from "./codex-runner-di
 import { authorizationStatusPresentation, configurationStatusPresentation, installationStatusPresentation, permissionStatusPresentation, repositoryMatchPresentation, revisionStatusPresentation, cacheStatusPresentation, validationStatusPresentation, type DiagnosticStatusPresentation } from "./diagnostics-presentation.ts";
 import type { RepositoryAuthenticationDiagnostics, RepositoryDiagnostics } from "./repository-diagnostics.ts";
 import { failureCauseLabel } from "./failure-cause-label.ts";
+import { catalogueDiagnosticMessage } from "./catalogue-presentation.ts";
 
 export type DomainKey = "authentication-access" | "artifact-library" | "application-control-plane" | "adt-runtime" | "codex-runner";
 export type DomainState = "healthy" | "degraded" | "failed" | "not-configured";
@@ -37,7 +38,8 @@ export function artifactLibraryDiagnosticChecks(d: RepositoryDiagnostics): Diagn
     { id: "artifact-repository", label: "Artifact repository", status: d.configuration.backend === "invalid" || (d.configuration.backend === "github" && (!d.configuration.owner || !d.configuration.repository)) ? status("Invalid", "negative") : status("Configured", "positive") },
     { id: "repository-revision", label: "Repository revision", status: revisionStatusPresentation(d.repositoryRevision.state), value: d.repositoryRevision.value?.slice(0, 12) },
     { id: "cache-binding", label: "Cache binding", status: configurationStatusPresentation(d.configuration.cacheBinding) },
-    { id: "catalogue-cache", label: "Catalogue/cache", status: cacheStatusPresentation(d.cache.state) },
+    { id: "catalogue-cache", label: "Catalogue/cache", status: cacheStatusPresentation(d.cache.state),
+      ...(d.cache.cacheDiagnostic ? { value: catalogueDiagnosticMessage(d.cache.cacheDiagnostic) } : {}) },
     { id: "artifact-validation", label: "Content validation", status: validationStatusPresentation(d.validation.state), ...(d.validation.state === "not_run" ? { contributes: false } : {}) },
   ];
 }

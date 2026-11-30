@@ -20,7 +20,7 @@ const runnerRequest = z.record(z.string(),z.unknown()).transform((value):RunnerF
 
 export const workflowOperationDiagnosticSchema = z.object({
  component:z.enum(["worker","adt_runtime","codex_runner","repository_manager","github"]),
- operation:z.enum(["agent_preparation","provider_start","provider_poll","provider_cancel","managed_publication"]),
+ operation:z.enum(["agent_preparation","agent_result_recovery","provider_start","provider_poll","provider_cancel","managed_publication"]),
  stage:z.enum(["preparation","dispatch","response","reconciliation","persistence","rollback"]).optional(),
  cause:z.enum([...agentFailureCauseSchema.options,"provider_task_identity_missing","cancellation_failed","cancellation_pending",
   "provider_connection_unavailable","provider_adapter_unavailable","execution_result_persistence_failed","publication_outcome_unknown",

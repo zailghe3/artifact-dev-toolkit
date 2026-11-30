@@ -1,4 +1,5 @@
 import { executionFailureEvidenceSchema } from "../adt-runtime/src/provider-execution.ts";
+import { conversationSchema } from "../adt-runtime/src/agent-contract.ts";
 import { transportReasons } from "./safe-transport-exception.ts";
 import {z} from "zod";
 import {failureCategories} from "./workflow-adapter.ts";
@@ -21,7 +22,7 @@ export type AgentOperationDiagnostics=z.infer<typeof agentOperationDiagnosticsSc
 
 export const agentFailureCauseSchema = z.enum(["provider_response_invalid","provider_call_identity_reused",
  "tool_proposal_unauthorized","tool_proposal_arguments_invalid","model_result_persistence_failed","model_failure_unknown",
- "model_outcome_unknown","agent_connection_unavailable","agent_snapshot_invalid","agent_progression_failed","tool_result_budget_exceeded","tool_outcome_unknown"]);
+ "model_outcome_unknown","agent_connection_unavailable","agent_snapshot_invalid","agent_progression_failed","agent_final_state_invalid","tool_result_budget_exceeded","tool_outcome_unknown"]);
 export type AgentFailureCause = z.infer<typeof agentFailureCauseSchema>;
 
 export const journaledAgentFailureSchema=z.object({
@@ -36,6 +37,19 @@ export const journaledAgentFailureSchema=z.object({
 export type JournaledAgentFailure=z.infer<typeof journaledAgentFailureSchema>;
 export const agentFailureEvidenceSchema=journaledAgentFailureSchema.omit({safeMessage:true});
 export type AgentFailureEvidence=z.infer<typeof agentFailureEvidenceSchema>;
+
+export function readCompletedAgentResult(value:string):{state:"completed";outputText:string}|{state:"failed";failure:JournaledAgentFailure}{
+ const invalid=(cause:"response_json_invalid"|"response_schema_invalid")=>({state:"failed" as const,failure:{
+  category:"internal_error" as const,cause:"agent_final_state_invalid" as const,
+  safeMessage:"The saved Agent result could not be read.",outcome:"unknown" as const,
+  execution:{component:"adt_runtime" as const,cause,outcome:"unconfirmed" as const},
+ }});
+ let decoded:unknown;
+ try{decoded=JSON.parse(value)}catch{return invalid("response_json_invalid")}
+ const parsed=conversationSchema.safeParse(decoded),last=parsed.data?.at(-1);
+ if(last?.role!=="assistant"||last.calls.length)return invalid("response_schema_invalid");
+ return {state:"completed",outputText:last.text};
+}
 
 export function parseJournaledAgentFailure(value:unknown):JournaledAgentFailure|undefined{
   if(typeof value!=="string"||value.length>4096)return;

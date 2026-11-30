@@ -60,6 +60,32 @@ test("backup status distinguishes empty inventory from an unavailable directory"
     await rm(f.root, { recursive: true, force: true });
   }
 });
+test("backup process and cleanup failure remain separate while maintenance returns to idle", async () => {
+ const f = await fixture();
+ try {
+  await mkdir(f.value.sqliteHome, { recursive: true });
+  await writeFile(join(f.value.sqliteHome, "broken.sqlite"), "private malformed database");
+  const storage = new SqliteStorageManager(f.value, "0.159.3", {
+   copyFile, rename, writeFile,
+   async rm(path, options) {
+    if (path.startsWith(join(f.value.sqliteHome, ".adt-backup-"))) throw new Error("private cleanup path");
+    await rm(path, options);
+   },
+  });
+  await assert.rejects(storage.createBackup(), error => {
+   assert.equal(error.code, "sqlite_backup_failed");
+   assert.equal(error.details.failureCause, "sqlite_backup_process_failed");
+   assert.equal(error.details.secondaryCause, "sqlite_backup_cleanup_failed");
+   assert.doesNotMatch(JSON.stringify(error), /private malformed database|private cleanup path/);
+   return true;
+  });
+  const status = await storage.status();
+  assert.equal(status.operation, "idle");
+  assert.equal(status.lastBackupFailure.failureCause, "sqlite_backup_process_failed");
+  assert.equal(status.lastBackupFailure.secondaryCause, "sqlite_backup_cleanup_failed");
+  assert.equal(status.latestBackupId, undefined);
+ } finally { await f.cleanup(); }
+});
 
 
 test("backup inventory distinguishes invalid and unreadable sets while keeping valid backups", async () => {

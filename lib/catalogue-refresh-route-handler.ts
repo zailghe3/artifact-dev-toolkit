@@ -25,8 +25,8 @@ export async function handleCatalogueRefresh(request: Request, dependencies: Cat
     const result = await dependencies.refresh(authorization.access, parsed.data.full ?? false);
     if (!result) return withApiMutationOutcome(
       Response.json({ error: "Catalogue refresh is unavailable for the local file backend", code: "refresh_unsupported" }, { status: 409, headers: noStoreHeaders }), "rejected");
-    const { revision, refreshedAt, cacheState, staleReason, staleDiagnostic } = result;
-    return Response.json({ revision, refreshedAt, cacheState, staleReason, staleDiagnostic }, { headers: noStoreHeaders });
+    const { revision, refreshedAt, cacheState, staleReason, staleDiagnostic, cacheDiagnostic } = result;
+    return Response.json({ revision, refreshedAt, cacheState, staleReason, staleDiagnostic, cacheDiagnostic }, { headers: noStoreHeaders });
   } catch (error) {
     if (error instanceof ArtifactRepositoryAccessError) return Response.json({ error: "Repository access denied", code: "repository_access_denied" }, { status: 403, headers: noStoreHeaders });
     if (error instanceof ArtifactRepositoryUnavailableError) return Response.json({ error: "Artifact repository temporarily unavailable",

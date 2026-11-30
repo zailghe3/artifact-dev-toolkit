@@ -1,4 +1,4 @@
-import { executionFailureEvidenceSchema } from "./provider-execution.ts";
+import { executionFailureEvidenceSchema, repositoryBrokerCauseSchema } from "./provider-execution.ts";
 import { implementationRequestSchema, proposalOperationSchema, verificationAdmissionSchema } from "./advisor-proposal-contract.ts";
 import { z } from "zod";
 import { knowledgeQuerySchema } from "./knowledge-search-contract.ts";
@@ -22,14 +22,7 @@ export const managementStageSchema = z.enum(["configuration", "transport", "resp
 export const managementResultSchema = z.enum(["ok", "not_configured", "unreachable", "malformed_response",
   "authentication_failed", "protocol_incompatible", "request_rejected", "management_unavailable",
   "nonce_persistence_unavailable", "storage_query_unavailable", "storage_data_invalid", "operation_rejected"]);
-export const repositoryBrokerCauseSchema = z.enum([
-  "broker_authentication_rejected", "broker_authority_denied", "broker_request_invalid", "broker_replay_rejected",
-  "broker_replay_storage_unavailable", "broker_claim_unverified", "broker_dispatch_failed", "github_app_configuration_invalid",
-  "github_installation_missing", "github_credential_rejected", "github_authentication_rejected",
-  "github_rate_limited", "github_timeout", "github_unavailable", "github_response_invalid",
-  "github_dns_failure", "github_tls_failure", "github_connection_refused", "github_connection_lost",
-  "github_response_json_invalid", "github_response_schema_invalid", "github_response_body_unreadable", "github_response_too_large",
-]);
+export { repositoryBrokerCauseSchema };
 export const managementFailureCauseSchema = z.enum([
   "runtime_url_missing", "runtime_authentication_missing", "runtime_url_invalid", "runtime_authentication_invalid",
   "request_signing_failed", "request_timeout", "request_aborted", "dns_failure", "connection_refused", "tls_failure",

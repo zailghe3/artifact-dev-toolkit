@@ -1,6 +1,26 @@
 import { z } from "zod";
 import { transportReasons } from "./transport-diagnostics.ts";
 
+const postgresFailureCauseSchema = z.enum([
+ "postgres_connection_failed", "postgres_permission_denied", "postgres_query_failed", "postgres_transaction_failed", "postgres_timeout",
+]);
+export type PostgresFailureCause = z.infer<typeof postgresFailureCauseSchema>;
+// The Runtime HTTP server and application can load PostgreSQL code in different bundles.
+export const postgresOperationFailure = Symbol.for("adt.postgres-operation-failure");
+export function recordedPostgresFailureCause(error: unknown): PostgresFailureCause | undefined {
+ if (error instanceof Error && postgresOperationFailure in error && error[postgresOperationFailure] === true && "code" in error)
+  return postgresFailureCauseSchema.safeParse(error.code).data;
+}
+
+export const repositoryBrokerCauseSchema = z.enum([
+  "broker_authentication_rejected", "broker_authority_denied", "broker_request_invalid", "broker_replay_rejected",
+  "broker_replay_storage_unavailable", "broker_claim_unverified", "broker_dispatch_failed", "github_app_configuration_invalid",
+  "github_installation_missing", "github_credential_rejected", "github_authentication_rejected",
+  "github_rate_limited", "github_timeout", "github_unavailable", "github_response_invalid",
+  "github_dns_failure", "github_tls_failure", "github_connection_refused", "github_connection_lost",
+  "github_response_json_invalid", "github_response_schema_invalid", "github_response_body_unreadable", "github_response_too_large",
+]);
+
 export const executionFailureCauseSchema = z.enum([
  ...transportReasons, "http_rejected", "unexpected_http_status", "response_body_unreadable", "response_json_invalid",
  "response_schema_invalid", "response_too_large", "invalid_tool_arguments", "tool_arguments_too_large",
@@ -14,13 +34,15 @@ export const executionFailureCauseSchema = z.enum([
  "managed_repository_authority_denied", "managed_publication_response_invalid", "managed_publication_persistence_failed",
  "managed_publication_failed", "invalid_managed_continuation", "conversation_unavailable", "managed_task_has_no_changes", "managed_publication_write_permission_missing", "publication_outcome_unknown",
  "repository_git_timeout", "repository_git_authorization_failed", "repository_git_network_failed", "repository_git_remote_rejected",
+ "repository_inspection_failed", "repository_state_read_failed", "repository_state_invalid",
+ "filesystem_permission_denied", "filesystem_missing", "filesystem_not_directory", "filesystem_full", "filesystem_read_only",
  "repository_manager_transport_failed", "repository_manager_timeout", "repository_manager_response_invalid", "repository_manager_authentication_rejected",
  "github_pull_request_permission_denied", "github_pull_request_not_found", "github_pull_request_conflict", "github_pull_request_rate_limited",
  "github_pull_request_temporarily_unavailable", "github_pull_request_malformed_response",
  "vault_read_failed", "vault_write_failed", "vault_binding_conflict", "vault_compensation_failed", "vault_secret_unavailable",
  "vault_encryption_version_unsupported", "vault_master_key_unavailable", "vault_master_key_invalid",
  "vault_encryption_failed", "vault_decryption_failed", "connection_revision_conflict", "connection_repository_mutation_uncertain",
- "postgres_connection_failed", "postgres_permission_denied", "postgres_query_failed", "postgres_transaction_failed", "postgres_timeout", "postgres_installation_invalid",
+ ...postgresFailureCauseSchema.options, "postgres_installation_invalid",
  "oauth_state_invalid", "oauth_binding_changed", "work_iq_refresh_token_missing", "work_iq_authorization_context_changed",
  "work_iq_credential_bundle_invalid", "work_iq_consent_denied", "work_iq_invalid_grant", "work_iq_invalid_client",
  "work_iq_consent_required", "work_iq_refresh_token_persistence_failed",
@@ -30,6 +52,13 @@ export const executionFailureCauseSchema = z.enum([
  "invalid_front_matter", "invalid_metadata", "invalid_body", "artifact_tree_truncated", "work_iq_content_policy_rejected",
  "provider_stream_incomplete", "provider_stream_rejected", "provider_stream_invalid_encoding",
  "repository_authorization_storage_failed",
+ "catalogue_generation_read_failed", "catalogue_generation_invalid", "catalogue_pointer_read_failed", "catalogue_chunk_read_failed",
+ "catalogue_snapshot_invalid", "catalogue_chunk_write_failed", "catalogue_pointer_write_failed", "catalogue_generation_changed",
+ "catalogue_revision_changed", "catalogue_revision_verification_failed",
+ "catalogue_cleanup_generation_write_failed", "catalogue_cleanup_pointer_delete_failed",
+ ...repositoryBrokerCauseSchema.options, "request_timeout", "request_aborted", "request_signing_failed", "transport_unknown",
+ "runtime_url_missing", "runtime_authentication_missing", "runtime_url_invalid", "runtime_authentication_invalid",
+ "unexpected_redirect", "unexpected_html", "protocol_incompatible", "response_fields_inconsistent",
 ]);
 export type ExecutionFailureCause = z.infer<typeof executionFailureCauseSchema>;
 export const executionFailureEvidenceSchema = z.object({

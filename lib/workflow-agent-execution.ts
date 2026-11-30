@@ -9,7 +9,7 @@ import {D1McpPolicyAuthority,type McpAdmissionAuthority} from "./mcp-policy-auth
 import {AgentJournal,agentDigest} from "./agent-journal.ts";
 import {progressDurableAgent,builtinSearchTool,defaultToolPolicy,type AgentTool,type AgentProgressOutcome} from "./agent-execution.ts";
 import type {FailureCategory} from "./workflow-adapter.ts";
-import {agentFailureEvidence,parseJournaledAgentFailure,type AgentFailureEvidence,type JournaledAgentFailure} from "./workflow-agent-diagnostics.ts";
+import {agentFailureEvidence,parseJournaledAgentFailure,readCompletedAgentResult,type AgentFailureEvidence,type JournaledAgentFailure} from "./workflow-agent-diagnostics.ts";
 import {RemoteOpenAIAgentsRuntime,type ADTRuntimeConfiguration} from "./adt-runtime-client.ts";
 import {resolveFrozenMcpTools} from "./mcp-tool-authority.ts";
 import {resolveFrozenSecurityProfile} from "./security-profile-authority.ts";
@@ -25,7 +25,7 @@ import {GitHubArtifactRepository} from "./artifact-repository.ts";
 import {boundedArtifactSearch} from "./artifact-search-tool.ts";
 import {createGitHubAppJwt,mintInstallationToken,type RepositoryCredential} from "./github-app.ts";
 import type {RepositoryAccessContext} from "./repository-authorization.ts";
-import {blockToolsSchema,conversationSchema,grantKey,type ModelProgress} from "../adt-runtime/src/agent-contract.ts";
+import {blockToolsSchema,grantKey,type ModelProgress} from "../adt-runtime/src/agent-contract.ts";
 
 export async function executeJournaledWorkflowAgent(input:{env:import("./workflow-worker-runtime.ts").WorkflowExecutionEnvironment;scope:GraphNodeAuthorityScope;inputText:string;detail:RunDetail;attempt:StepAttempt;agent:AgentDefinitionV1;restrictions?:unknown;storage:WorkflowRunStorage;configuration:ADTRuntimeConfiguration;vault?:D1ProviderCredentialVault;nativeData?:NativeAdtDataAccess;database?:WorkflowD1Database;repositoryCredential?:(context:RunRepositoryContext)=>Promise<RepositoryCredential>;toolRepository?:Pick<import("./tool-definition-repository.ts").ToolDefinitionRepository,"get">;runtime?:Pick<RemoteOpenAIAgentsRuntime,"agentOperation">;resolveConnection:(key:string,snapshot?:ConnectionDescriptor)=>Promise<ResolvedConnection>}){
  const {env,scope,storage,agent:baseAgent}=input,values=env as unknown as Record<string,string>,database=input.database??env.AUTH_SESSIONS_DB as unknown as WorkflowD1Database,journal=new AgentJournal(database,undefined,values),detail=input.detail;
@@ -45,9 +45,11 @@ export async function executeJournaledWorkflowAgent(input:{env:import("./workflo
  if(attempt.status==="failed")return reportFailure(attempt.failureCategory??"internal_error",attempt.safeFailureMessage??"Agent activation cannot progress.",attempt.agentFailure);
  if(attempt.status!=="starting")return{state:"failed" as const,safeMessage:"Agent activation cannot progress."};
  const failAttempt=async({category,safeMessage,...evidence}:JournaledAgentFailure,journaled=true)=>{
+  const recovery=evidence.cause==="agent_final_state_invalid";
   await storage.failStep(scope.runId,scope.nodeId,scope.iteration,scope.attempt,{category,safeMessage,retryable:false,
-   ...(!journaled&&evidence.cause?{diagnostic:{operation:"agent_preparation",component:"adt_runtime",stage:"preparation",
-    cause:evidence.cause,outcome:"not_started"}}:{})});
+   ...((!journaled||recovery)&&evidence.cause?{diagnostic:{operation:recovery?"agent_result_recovery":"agent_preparation",
+    component:"adt_runtime",stage:recovery?"persistence":"preparation",cause:evidence.cause,
+    outcome:recovery?"unconfirmed":"not_started",execution:evidence.execution}}:{})});
   return reportFailure(category,safeMessage,agentFailureEvidence({category,safeMessage,...evidence}));
  };
  const id=agentDigest([scope.runId,scope.workflowGeneration,scope.nodeId,scope.activationId,scope.iteration,scope.attempt]);
@@ -58,11 +60,11 @@ export async function executeJournaledWorkflowAgent(input:{env:import("./workflo
  const recordedFailure=parseJournaledAgentFailure(existingContinuation?.failure_json);
  if(existingContinuation?.state==="failed"&&recordedFailure)return failAttempt(recordedFailure);
  if(existingContinuation?.state==="completed"){
-  const last=conversationSchema.parse(JSON.parse(existingContinuation.conversation_json)).at(-1);
-  if(last?.role!=="assistant"||last.calls.length)throw Error("agent_final_state_invalid");
-  await storage.completeStep(scope.runId,scope.nodeId,scope.iteration,scope.attempt,last.text);
+  const result=readCompletedAgentResult(existingContinuation.conversation_json);
+  if(result.state==="failed")return failAttempt(result.failure);
+  await storage.completeStep(scope.runId,scope.nodeId,scope.iteration,scope.attempt,result.outputText);
   if(detail.run.failureCode)return{state:"pending" as const,retryAfterMs:1000};
-  return{state:"completed" as const,outputText:last.text};
+  return result;
  }
  if(detail.run.failureCode){
   if(existingContinuation){const outstanding=(await journal.calls(id)).find(call=>call.state==="admitted"||call.state==="unknown");if(outstanding){if(outstanding.state==="admitted")await journal.markUnknown(outstanding,"execution_deadline",true);return{state:"pending" as const,retryAfterMs:1000}}await journal.transition(existingContinuation,existingContinuation.state,"failed")}

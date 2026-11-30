@@ -170,6 +170,7 @@ Current Codex uses live SQLite state that must remain on local filesystem storag
 - Backups use SQLite-consistent online backup into staging, verify completed databases, and store cold backup sets under durable Codex home storage.
 - The status interface can create backups and perform confirmed SQLite-only restore.
 - Restore refuses active work, confirms App Server shutdown before mutating live SQLite, validates the backup, keeps a pre-restore safety copy, verifies readiness, and rolls back on failure where safe.
+- Backup diagnostics preserve the primary failure and any temporary-file cleanup failure. A verified backup remains available when retention cannot be applied.
 - If shutdown or rollback cannot be confirmed, execution remains fail-closed for operator recovery.
 - Recovery diagnostics retain the primary restore failure and any rollback failure. The browser verifies the selected backup receipt and refreshes storage status before enabling another change.
 

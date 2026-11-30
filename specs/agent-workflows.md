@@ -181,6 +181,8 @@
 - Safe diagnostics never make raw external payloads, prompts, credentials, private paths, or arbitrary exception text authoritative application data.
 - Workflow scheduler diagnostics can retain the initial and latest known causes across recovery attempts.
 - Signed Runtime readiness reports bounded PostgreSQL and response validation causes. The request reference is derived from the signed nonce. An unsuccessful readiness probe occurs before Agent dispatch.
+- An invalid saved Agent result is recorded against the exact attempt for recovery. The completed journal remains available and the provider request is not repeated.
+- Managed pull-request publication retains an unconfirmed outcome when a verified branch write is followed by an unsuccessful credential operation or an unverified pull-request result.
 - Authenticated Workflow and Conversation views can retrieve bounded Agent failure evidence associated with the exact attempt. Advisor receives safe causes and timing while operator views retain incident references.
 - Cancellation and managed publication retain the known cause and any remaining uncertainty about external work.
 - Operational Runner diagnostics distinguish the observed execution result from the ability to persist it. Persisted evidence remains available after restart.

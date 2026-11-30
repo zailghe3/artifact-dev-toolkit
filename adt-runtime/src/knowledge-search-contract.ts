@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { executionFailureEvidenceSchema } from "./provider-execution.ts";
+import { executionFailureEvidenceSchema, recordedPostgresFailureCause } from "./provider-execution.ts";
 
 const id = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80);
 const revision = z.string().min(1).max(128);
@@ -27,8 +27,7 @@ export function classifyKnowledgeFailure(error:unknown,stage:KnowledgeFailure["s
   error instanceof Error&&"executionEvidence" in error?error.executionEvidence:undefined;
  const evidence=executionFailureEvidenceSchema.safeParse(observed).data;
  const code=error instanceof Error?error.message:undefined;
- const postgres=error instanceof Error&&Symbol.for("adt.postgres-operation-failure") in error&&"code" in error?
-  executionFailureEvidenceSchema.shape.cause.safeParse(error.code).data:undefined;
+ const postgres=recordedPostgresFailureCause(error);
  const cause=postgres??(code==="knowledge_index_head_changed"?"knowledge_index_head_changed":
   code==="embedding_response_invalid"||error instanceof z.ZodError?"response_schema_invalid":
   code==="embedding_connection_unavailable"?"embedding_connection_unavailable":fallback);

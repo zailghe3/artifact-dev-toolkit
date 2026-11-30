@@ -91,7 +91,10 @@ export function createRunnerServer(configuration:RunnerConfiguration,appServer:A
    const report=configuration.role==="controller"?await (appServer as RemoteExecutorClient).sqliteStorage():
     {status:await new SqliteStorageManager(configuration,RUNNER_RELEASE.codexVersion).status(),backups:[]};
    const status={...report.status};
-   if(request.headers["x-adt-runner-evidence"]!=="1")delete status.omittedBackupSets;
+   if(request.headers["x-adt-runner-evidence"]!=="1"){
+    delete status.omittedBackupSets;
+    delete status.lastBackupFailure;
+   }
    return json(response,200,{...report,status});
   }
   if(request.method==="POST"&&path==="/v1/sqlite-storage/backups"){if(body.size)throw new SafeError("invalid_request",400);if(configuration.role!=="controller")throw new SafeError("operation_unavailable",409);return json(response,201,{backup:await storageOperation((appServer as RemoteExecutorClient).createSqliteBackup())})}

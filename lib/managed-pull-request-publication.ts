@@ -1,4 +1,4 @@
-import {executionFailureEvidenceSchema,type ExecutionFailureEvidence} from "../adt-runtime/src/provider-execution.ts";
+import {executionFailureEvidenceSchema,recordedPostgresFailureCause,type ExecutionFailureEvidence} from "../adt-runtime/src/provider-execution.ts";
 import {workflowOperationDiagnosticSchema,type WorkflowOperationDiagnostic} from "./workflow-operation-diagnostics.ts";
 import {isRepositoryBrokerError,runtimeControlErrorCodeSchema} from "../adt-runtime/src/runtime-control-contract.ts";
 import {assertPublicationPolicy} from "./workflow-execution-policy.ts";
@@ -33,7 +33,7 @@ export class ManagedPublicationFailure extends Error {
  }
 }
 type PublicationStage="preparation"|"dispatch"|"response"|"persistence";
-export function managedPublicationFailure(error:unknown,stage:PublicationStage):ManagedPublicationFailure {
+export function managedPublicationFailure(error:unknown,stage:PublicationStage,branchWriteConfirmed=false):ManagedPublicationFailure {
  if(error instanceof ManagedPublicationFailure)return error;
  const runner=error instanceof RunnerGatewayError?error:undefined,github=error instanceof GitHubPullRequestError?error:undefined;
  const broker=isRepositoryBrokerError(error)?error:undefined;
@@ -41,11 +41,12 @@ export function managedPublicationFailure(error:unknown,stage:PublicationStage):
  const cause=known??(error instanceof Error&&error.message==="permission_denied"?"managed_repository_authority_denied":
   stage==="response"?"managed_publication_response_invalid":stage==="persistence"?"managed_publication_persistence_failed":"managed_publication_failed");
  const component=runner?(runner.evidence.origin==="repository_manager"?"repository_manager":"codex_runner"):github?"github":"adt_runtime";
- const outcome=github?.executionEvidence?.outcome??(stage==="persistence"?"completed":stage==="preparation"?"not_started":
-  runner?.ambiguous||github?.category==="malformed_response"||stage==="response"?"unconfirmed":"failed");
- const proposed=github?.executionEvidence?.cause??runner?.evidence.failureCause??broker?.causeCode??github?.message??cause;
+ const outcome=stage==="persistence"?"completed":branchWriteConfirmed?"unconfirmed":github?.executionEvidence?.outcome??
+  (stage==="preparation"?"not_started":runner?.ambiguous||github?.category==="malformed_response"||stage==="response"?"unconfirmed":"failed");
+ const proposed=github?.executionEvidence?.cause??runner?.evidence.failureCause??broker?.causeCode??recordedPostgresFailureCause(error)??github?.message??cause;
+ const secondaryCause=executionFailureEvidenceSchema.shape.cause.safeParse(github?.executionEvidence?.secondaryCause??runner?.evidence.secondaryCause).data;
  const execution=executionFailureEvidenceSchema.safeParse({
-  cause:proposed,component,operation:"managed_publication",outcome,
+  cause:proposed,component,operation:"managed_publication",outcome,secondaryCause,
   upstreamStatus:github?.executionEvidence?.upstreamStatus??runner?.evidence.upstreamHttpStatus??broker?.httpStatus,
  }).data??{cause:"managed_publication_failed",component,operation:"managed_publication",outcome} as const;
  const code=outcome==="unconfirmed"||outcome==="completed"?"provider_publish_ambiguous":
@@ -55,7 +56,7 @@ export function managedPublicationFailure(error:unknown,stage:PublicationStage):
   transport:runner?.transportDiagnostics,runnerRequest:runner?.evidence},execution);
 }
 export async function publishManagedPullRequest(input:{detail:RunDetail;stepId:string;associationStepId?:string;title:string;body:string;draft:boolean;access:RepositoryAccessContext;database:WorkflowD1Database;runner:{baseUrl:string;accessClientId:string;accessClientSecret:string;sharedSecret:string};fetcher?:typeof fetch;credentialProvider?:(capability:"write"|"pull_requests")=>Promise<RepositoryCredential>;beforeDispatch?:()=>Promise<void>;runnerGateway?:Pick<CodexRunnerWorkflowGateway,"publish">;pullRequestClient?:Pick<GitHubPullRequestClient,"createOrUpdate"|"update">}){
- let stage:PublicationStage="preparation";
+ let stage:PublicationStage="preparation",branchWriteConfirmed=false;
  try{
  const {detail}=input,associationStepId=input.associationStepId??input.stepId;
  assertPublicationPolicy(detail.run);
@@ -73,6 +74,7 @@ export async function publishManagedPullRequest(input:{detail:RunDetail;stepId:s
  const runner=input.runnerGateway??new CodexRunnerWorkflowGateway(input.runner,input.fetcher),published=await runner.publish({environmentKey:(agent.adapterOptions as {environmentKey:string}).environmentKey,taskId:id,credential:write.token,message:`ADT: ${input.title.trim().slice(0,180)}`,expectedRepository:{owner:context.owner,repo:context.repository,baseBranch:context.baseBranch}}) as Record<string,unknown>,expectedBranch=prior?.head_branch??`adt/codex/${id}`;
  stage="response";
  const {changed,branch,baseBranch,commit}=validateManagedPublishResult(published,{owner:context.owner,repo:context.repository,baseBranch:context.baseBranch,branch:expectedBranch});
+ branchWriteConfirmed=changed;
  if(changed===false&&!prior){stage="preparation";throw new Error("managed_task_has_no_changes")}
  stage="preparation";
  const prCredential=await credential("pull_requests");
@@ -81,5 +83,5 @@ export async function publishManagedPullRequest(input:{detail:RunDetail;stepId:s
  stage="persistence";
  await input.database.prepare("INSERT INTO workflow_managed_pull_requests (run_id,step_id,runner_job_id,repository_task_id,repository_id,installation_id,owner,repository,base_branch,head_branch,commit_sha,pull_request_number,pull_request_url,draft,publication_created,state,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(run_id,step_id) DO UPDATE SET runner_job_id=excluded.runner_job_id,repository_task_id=excluded.repository_task_id,head_branch=excluded.head_branch,commit_sha=excluded.commit_sha,pull_request_number=excluded.pull_request_number,pull_request_url=excluded.pull_request_url,draft=excluded.draft,publication_created=excluded.publication_created,state=excluded.state,updated_at=excluded.updated_at").bind(detail.run.id,associationStepId,attempt.providerTaskId,id,context.repositoryId,context.installationId,context.owner,context.repository,baseBranch,branch,commit,result.pullRequest.number,result.pullRequest.url,result.pullRequest.draft?1:0,result.created?1:0,result.pullRequest.state,now,now).run();
  return{number:result.pullRequest.number,url:result.pullRequest.url,branch,commitSha:commit,draft:result.pullRequest.draft,created:result.created};
- }catch(error){throw managedPublicationFailure(error,stage)}
+ }catch(error){throw managedPublicationFailure(error,stage,branchWriteConfirmed)}
 }

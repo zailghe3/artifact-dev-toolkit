@@ -1,5 +1,13 @@
 import type { CatalogueCacheState } from "./artifact-catalogue.ts";
 import type { Artifact } from "./artifact-repository.ts";
+import type { ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
+import { failureCauseLabel } from "./failure-cause-label.ts";
+
+export function catalogueDiagnosticMessage(diagnostic: ExecutionFailureEvidence) {
+  const status = diagnostic.upstreamStatus === undefined ? "" : ` (HTTP ${diagnostic.upstreamStatus})`;
+  const secondary = diagnostic.secondaryCause ? ` ${failureCauseLabel(diagnostic.secondaryCause)}.` : "";
+  return `${failureCauseLabel(diagnostic.cause)}${status}.${secondary}`;
+}
 
 export function catalogueStatusMessage(cacheState: CatalogueCacheState) {
   if (cacheState === "stale") return "GitHub is temporarily unavailable. This artifact may be older than the current repository version; submitting a change may return a conflict.";

@@ -17,7 +17,7 @@ const preAdmission:Record<string,number>={unauthorized:401,runner_busy:409,idemp
  unknown_environment:400,environment_disabled:409,environment_not_ready:409,configuration_unavailable:503,
  managed_task_required:409,conversation_unavailable:409,emergency_stopped:503,request_too_large:413};
 const publicErrors=new Set([...Object.keys(preAdmission),"not_found","managed_task_not_found","operation_unavailable",
- "repository_state_invalid","repository_revision_changed","repository_identity_mismatch","repository_push_uncertain",
+ "repository_state_invalid","repository_state_unavailable","repository_revision_changed","repository_identity_mismatch","repository_push_uncertain",
  "repository_push_failed","repository_publish_result_unknown","repository_operation_timeout","repository_operation_failed",
  "managed_repository_identity_mismatch","managed_environment_unavailable","managed_task_sealed","workspace_outside_root","managed_root_not_empty","managed_repository_unavailable","repository_manager_unavailable","repository_manager_invalid_response",
  "workflow_resources_unavailable","workflow_storage_unavailable","runner_internal_error","workspace_unavailable","access_denied","runner_unauthorized"]);

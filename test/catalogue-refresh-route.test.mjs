@@ -20,7 +20,13 @@ test('refresh returns authentication and authorization responses before catalogu
   for (const status of [401, 403]) { let called = false; const denied = new Response('{}', { status }); const response = await handleCatalogueRefresh(request('{}'), deps(async () => { called = true; return result; }, async () => denied)); assert.equal(response, denied); assert.equal(called, false); }
 });
 test('refresh exposes cache degradation safely and with no-store headers', async () => {
-  const response = await handleCatalogueRefresh(request('{}'), deps(async () => ({ ...result, cacheState: 'degraded' }))); assert.equal(response.status, 200); assert.equal((await response.json()).cacheState, 'degraded'); assertPrivate(response);
+  const cacheDiagnostic = { component: 'worker', cause: 'catalogue_pointer_write_failed', secondaryCause: 'catalogue_cleanup_pointer_delete_failed' };
+  const response = await handleCatalogueRefresh(request('{}'), deps(async () => ({ ...result, cacheState: 'degraded', cacheDiagnostic })));
+  assert.equal(response.status, 200);
+  const receipt = await response.json();
+  assert.equal(receipt.cacheState, 'degraded');
+  assert.deepEqual(receipt.cacheDiagnostic, cacheDiagnostic);
+  assertPrivate(response);
 });
 test('refresh maps temporary GitHub failure without raw upstream data', async () => {
   const response = await handleCatalogueRefresh(request('{}'), deps(async () => { throw new ArtifactRepositoryUnavailableError(503, 'response_body_unreadable'); }));

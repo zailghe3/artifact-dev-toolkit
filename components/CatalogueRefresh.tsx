@@ -9,6 +9,7 @@ import { apiErrorMessage, apiRequest } from "@/lib/api-request";
 import { failureCauseLabel } from "@/lib/failure-cause-label";
 import type { CatalogueRefreshAvailability } from "@/lib/diagnostics-model";
 import { executionFailureEvidenceSchema } from "../adt-runtime/src/provider-execution.ts";
+import { catalogueDiagnosticMessage } from "@/lib/catalogue-presentation";
 
 const guidance: Record<Exclude<CatalogueRefreshAvailability, { available: true }>["reason"], string> = {
   local_backend: "Manual catalogue refresh is not used by the local file backend.",
@@ -28,6 +29,7 @@ const receipt = z.strictObject({
   cacheState: z.enum(["fresh", "refreshed", "stale", "degraded"]),
   staleReason: z.enum(["repository_unavailable", "rate_limited"]).optional(),
   staleDiagnostic: executionFailureEvidenceSchema.optional(),
+  cacheDiagnostic: executionFailureEvidenceSchema.optional(),
 });
 
 function AvailableCatalogueRefreshControls() {
@@ -45,7 +47,8 @@ function AvailableCatalogueRefreshControls() {
         const reason = result.staleDiagnostic?.cause ?? result.staleReason;
         setError("The last successful catalogue is still in use." + (reason ? " " + failureCauseLabel(reason) + "." : ""));
       } else if (result.cacheState === "degraded") {
-        setError("Repository data is available. The catalogue cache reported a problem.");
+        setError("Repository data is available. " + (result.cacheDiagnostic
+          ? catalogueDiagnosticMessage(result.cacheDiagnostic) : "The catalogue cache reported a problem."));
       }
       router.refresh();
     } catch (failure) {

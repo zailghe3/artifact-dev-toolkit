@@ -68,6 +68,7 @@ export const runnerSqliteStorageSchema = z.strictObject({
     lastBackupFailureCategory: z.enum([
       "no_sqlite_databases", "sqlite_backup_failed", "backup_verification_failed", "sqlite_backup_insufficient_space",
     ]).optional(),
+    lastBackupFailure: failure.optional(),
     latestBackupId: backupId.optional(),
     retainedBackupCount: z.int().min(0).max(365),
     retention: z.int().min(1).max(365),

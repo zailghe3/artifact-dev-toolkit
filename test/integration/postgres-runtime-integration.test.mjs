@@ -581,6 +581,25 @@ test('Runtime initializes PostgreSQL and retains its scoped vault and Workflow j
   await store.completeStep(...identity, 'verified result');
   assert.equal((await store.getRun(pollingRun.id)).attempts[0].failureDiagnostic, undefined);
 
+  let providerCalls = 0;
+  const malformed = await nativeFixture(t, { db, vault, remote: { agentOperation: async () => {
+    providerCalls++;
+    return { version: 1, text: 'observed model output', calls: [] };
+  } } });
+  assert.equal((await malformed.step()).state, 'pending');
+  assert.equal((await malformed.journal.get(malformed.id)).state, 'completed');
+  await db.prepare('UPDATE agent_continuations SET conversation_json=? WHERE id=?')
+    .bind(JSON.stringify([{ role: 'assistant', text: 'private damaged response' }]), malformed.id).run();
+  assert.equal((await malformed.step()).state, 'failed');
+  const recovered = (await store.getRun(malformed.value.id)).attempts[0];
+  assert.equal(recovered.failureCategory, 'internal_error');
+  assert.equal(recovered.failureDiagnostic.operation, 'agent_result_recovery');
+  assert.equal(recovered.failureDiagnostic.execution.cause, 'response_schema_invalid');
+  assert.equal(recovered.failureDiagnostic.outcome, 'unconfirmed');
+  assert.doesNotMatch(JSON.stringify(recovered.failureDiagnostic), /private damaged response/);
+  assert.equal((await malformed.journal.get(malformed.id)).state, 'completed');
+  assert.equal(providerCalls, 1);
+
   const approvals = new D1WorkflowApprovalStore(db);
   const approval = await approvals.require({
     runId: run.run.id, workflowGeneration: 1, nodeId: 'approve', activationId: 'a2',

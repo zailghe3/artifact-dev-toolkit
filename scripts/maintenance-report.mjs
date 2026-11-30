@@ -34,14 +34,24 @@ function fail(message) { failures.push(message); }
 function warn(message) { warnings.push(message); }
 function section(title) { report.push(`\n## ${title}`); }
 function bullet(message) { report.push(`- ${message}`); }
+const npmFailureCodes = new Set([
+  'E401', 'E403', 'E404', 'E429', 'E500', 'E503', 'EACCES', 'ECONNREFUSED', 'ECONNRESET',
+  'ENETUNREACH', 'ENOENT', 'ENOSPC', 'ENOTFOUND', 'ETIMEDOUT', 'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+]);
+function npmFailure(result, reportedCode) {
+  const code = reportedCode ?? result.code;
+  return npmFailureCodes.has(code) ? code : 'failure cause unavailable';
+}
 function runNpm(args, cwd = repoRoot) {
   try {
-    return { ok: true, text: execFileSync('npm', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }), errorText: '' };
+    return { ok: true, text: execFileSync('npm', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) };
   } catch (error) {
+    const code = typeof error.code === 'string' ? error.code : /^npm (?:ERR!|error) code ([A-Z0-9_]+)$/m.exec(error.stderr ?? '')?.[1];
     return {
       ok: false,
       text: `${error.stdout ?? ''}`.trim(),
-      errorText: `${error.stderr ?? ''}`.trim(),
+      code,
     };
   }
 }
@@ -80,13 +90,21 @@ for (const root of packageRoots) {
   if (outdatedResult.text) {
     try {
       const parsed = JSON.parse(outdatedResult.text);
-      if (parsed.error) warn(`${root.directory}: npm outdated could not query the registry: ${parsed.error.summary ?? parsed.error.code}`);
+      if (parsed?.error) {
+        warn(`${root.directory}: npm outdated could not query the registry (${npmFailure(outdatedResult, parsed.error.code)}).`);
+        continue;
+      }
       else outdated = parsed;
     }
-    catch { warn(`${root.directory}: could not parse npm outdated output: ${outdatedResult.text.slice(0, 200)}`); }
+    catch { warn(`${root.directory}: npm outdated returned invalid JSON.`); continue; }
   }
   else if (!outdatedResult.ok) {
-    warn(`${root.directory}: npm outdated failed: ${outdatedResult.errorText.slice(0, 200)}`);
+    warn(`${root.directory}: npm outdated failed (${npmFailure(outdatedResult)}).`);
+    continue;
+  }
+  if (!outdated || typeof outdated !== 'object' || Array.isArray(outdated)) {
+    warn(`${root.directory}: npm outdated returned an invalid result.`);
+    continue;
   }
   const directOutdated = Object.entries(outdated).filter(([name]) => root.directDependencies[name]);
   if (directOutdated.length === 0) bullet(`${root.directory}: no outdated direct dependencies reported by npm outdated.`);
@@ -102,7 +120,7 @@ for (const root of packageRoots) {
     const result = runNpm(['view', name, 'deprecated', '--json'], resolve(repoRoot, root.path));
     const value = result.text.trim();
     if (!result.ok) {
-      warn(`${root.directory}: npm view could not query ${name}: ${(value || result.errorText).slice(0, 200)}`);
+      warn(`${root.directory}: npm view could not query ${name} (${npmFailure(result)}).`);
       continue;
     }
     if (!value || value === 'null' || value === 'undefined') continue;
@@ -121,7 +139,7 @@ for (const root of packageRoots) {
     try { audit = JSON.parse(result.text); } catch { /* An unavailable scan is reported below. */ }
     const counts = audit?.metadata?.vulnerabilities;
     if (!counts || !audit.vulnerabilities || !Number.isInteger(counts.total)) {
-      warn(`${root.directory} (${scope}): npm audit unavailable.`);
+      warn(`${root.directory} (${scope}): npm audit unavailable (${npmFailure(result, audit?.error?.code)}).`);
       continue;
     }
     bullet(`${root.directory} (${scope}) has ${counts.total} findings, including ${counts.critical} critical and ${counts.high} high.`);

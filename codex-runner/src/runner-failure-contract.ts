@@ -9,6 +9,7 @@ export const runnerFailureCauses = [
  "repository_manager_transport_failed", "repository_manager_timeout", "repository_manager_response_invalid",
  "repository_manager_authentication_rejected", "repository_preparation_failed", "repository_revision_changed",
  "repository_inspection_failed", "repository_publication_failed", "repository_cleanup_failed", "repository_readiness_unavailable",
+ "repository_state_read_failed", "repository_state_invalid",
  "repository_git_timeout", "repository_git_authorization_failed", "repository_git_network_failed", "repository_git_remote_rejected",
  "job_state_read_failed", "job_state_invalid", "job_state_write_failed", "job_reconciliation_failed", "job_execution_failed",
  "job_terminal_persistence_failed", "job_cancellation_failed", "job_execution_timeout", "job_model_unavailable",
@@ -18,6 +19,8 @@ export const runnerFailureCauses = [
  "environment_configuration_unreadable", "environment_configuration_json_invalid", "environment_configuration_schema_invalid", "workspace_validation_failed",
  "control_state_read_failed", "control_state_invalid", "control_state_write_failed", "control_restart_pending",
  "executor_status_unavailable", "executor_generation_unchanged", "executor_not_idle", "sqlite_restore_cleanup_failed",
+ "sqlite_backup_source_empty", "sqlite_backup_failed", "sqlite_backup_process_failed", "sqlite_backup_executable_missing", "sqlite_backup_verification_failed",
+ "sqlite_backup_insufficient_space", "sqlite_backup_cleanup_failed", "sqlite_backup_retention_failed",
 ] as const;
 export type RunnerFailureCause = typeof runnerFailureCauses[number];
 export const jobFailureReasons = ["authentication_failed","repository_preparation_failed","repository_revision_changed",
