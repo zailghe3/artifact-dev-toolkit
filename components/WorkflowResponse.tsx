@@ -1,5 +1,6 @@
 "use client";
 
+import { apiErrorMessage } from "@/lib/api-request";
 import { BookOpen, FileCode2, FileText } from "lucide-react";
 import type { Definition, ListItem, PhrasingContent, RootContent, TableCell, TableRow } from "mdast";
 import { useRouter } from "next/navigation";
@@ -173,7 +174,7 @@ function ResponseSectionView({ runId, section, raw, preview, references }: {
         await preview(id);
       }
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "The response action is unavailable.");
+      setError(apiErrorMessage(failure, "The response action is unavailable."));
     } finally {
       setPending(undefined);
     }

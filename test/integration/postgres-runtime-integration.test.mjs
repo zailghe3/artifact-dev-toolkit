@@ -12,6 +12,7 @@ import { initializeRuntimeDatabase, runtimePostgresPool } from '../../adt-runtim
 import { PostgresWorkflowDatabase } from '../../adt-runtime/dist/workflow-database.js';
 import { workflowLeases, WorkflowLeaseLost } from '../../adt-runtime/dist/workflow-leases.js';
 import { D1ProviderCredentialVault } from '../../lib/provider-credential-vault.ts';
+import { resolveApiKeySnapshotCredential } from '../../lib/git-workflow-provider-connection-store.ts';
 import { D1WorkflowRunStorage } from '../../lib/workflow-d1-storage.ts';
 import { D1WorkflowApprovalStore } from '../../lib/workflow-approvals.ts';
 import { D1LangGraphCheckpointStore } from '../../lib/langgraph-checkpoints.ts';
@@ -599,6 +600,21 @@ test('Runtime initializes PostgreSQL and retains its scoped vault and Workflow j
   assert.doesNotMatch(JSON.stringify(recovered.failureDiagnostic), /private damaged response/);
   assert.equal((await malformed.journal.get(malformed.id)).state, 'completed');
   assert.equal(providerCalls, 1);
+
+  const unavailable = await nativeFixture(t, { db, vault: rotatedVault });
+  unavailable.base.resolveConnection = (key, snapshot) => resolveApiKeySnapshotCredential(key, snapshot, {
+    resolve: async () => rotatedVault.resolve('sec_' + 'z'.repeat(43)),
+  });
+  const rejected = await unavailable.step();
+  assert.equal(rejected.state, 'failed');
+  assert.equal(rejected.agentFailure.execution.cause, 'vault_secret_unavailable');
+  const preflight = (await store.getRun(unavailable.value.id)).attempts[0];
+  assert.equal(preflight.failureCategory, 'connection_unavailable');
+  assert.equal(preflight.failureDiagnostic.operation, 'agent_preparation');
+  assert.equal(preflight.failureDiagnostic.execution.cause, 'vault_secret_unavailable');
+  assert.equal(preflight.failureDiagnostic.outcome, 'not_started');
+  assert.equal(await unavailable.journal.get(unavailable.id), undefined);
+  assert.equal(unavailable.models, 0);
 
   const approvals = new D1WorkflowApprovalStore(db);
   const approval = await approvals.require({

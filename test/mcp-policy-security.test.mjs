@@ -10,6 +10,19 @@ const agent={id:'agent',tools:[{type:'mcp',serverId:'docs',toolName:'search'}]};
 async function setup(t,policy){const f=await policyFixture(t);let saved=await createMcpServer(repositoryId,input,f.repo,f.vault,f.context('member'));saved=await discoverMcpServer(repositoryId,'docs',saved.fileSha,f.repo,f.vault,{discoverMcp:async()=>[{name:'search',inputSchema:schema}]},f.context('member'));if(policy)saved=await updateMcpServer(repositoryId,{...input,fileSha:saved.fileSha,toolPolicies:{search:policy}},f.repo,f.vault,f.context());return Object.assign(f,{saved,freeze:()=>freezeAuthorizedMcpTools(repositoryId,[agent],f.repo,f.vault,f.authority),resolve:snapshot=>resolveFrozenMcpTools(repositoryId,agent,snapshot,f.vault,{repository:f.repo,policies:f.authority})})}
 const p=value=>approvalPolicySchema.parse(value);
 
+test('an unavailable MCP authority read preserves its storage cause and admits no mutation',async t=>{
+ const f=await setup(t,{minimum:'approval'});
+ const before=await f.repo.get('docs'),proof=await f.authority.head(repositoryId,'docs');
+ const failure=Object.assign(new Error('private database cause'),{
+  [Symbol.for('adt.postgres-operation-failure')]:true,code:'postgres_timeout',
+ });
+ f.authority.verify=async()=>{throw failure};
+ await assert.rejects(updateMcpServer(repositoryId,{...input,name:'New name',fileSha:f.saved.fileSha},
+  f.repo,f.vault,f.context('member')),error=>error===failure);
+ assert.deepEqual(await f.repo.get('docs'),before);
+ assert.deepEqual(await f.authority.head(repositoryId,'docs'),proof);
+});
+
 for(const policy of [{minimum:'deny'},{classification:'read_only'}])test(`non-admin cannot indirectly clear ${JSON.stringify(policy)} or mutate credentials/Git`,async t=>{
  const f=await setup(t,policy),before=structuredClone(f.saved),proof=await f.authority.head(repositoryId,'docs');
  for(const change of [{endpointUrl:'https://replacement.example/mcp'},{authenticationMode:'bearer',bearerToken:'replacement-secret'},{toolPolicies:{}},{toolPolicies:{search:p({minimum:'automatic',classification:'mutating'})}}]){

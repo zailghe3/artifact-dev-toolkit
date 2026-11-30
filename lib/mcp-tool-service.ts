@@ -1,6 +1,7 @@
 import {hasToolRole,requireToolRole} from "./agent-tool-roles.ts";
 import {mcpPolicyDigest,mcpPolicyScope,trustedPolicies,type McpPolicyContext} from "./mcp-policy-authority.ts";
 import {approvalPolicySchema} from "../adt-runtime/src/agent-contract.ts";
+import {recordedPostgresFailureCause} from "../adt-runtime/src/provider-execution.ts";
 import {mcpCatalogueToolSchema,mcpServerDefinitionSchema,safeMcpServer,type McpServerDefinition} from "./tool-definitions.ts";
 import type {ToolDefinitionRepository} from "./tool-definition-repository.ts";
 import {compensateCredentialFailure,type D1ProviderCredentialVault} from "./provider-credential-vault.ts";
@@ -69,7 +70,9 @@ async function mutateMcp<T>(repositoryId:number,id:string,repo:ToolDefinitionRep
  const old=await repo.get(id),head=await context.authority.head(repositoryId,id),admin=hasToolRole(context.actor,"policy_admin",context.environment);
  if(kind!=="create"&&(!old||old.fileSha!==input.fileSha))throw Error(old?"definition_conflict":"tool_not_found");
  if(kind==="create"&&old)throw Error("definition_conflict");
- let verified=false;if(old)try{await context.authority.verify(repositoryId,old.definition,vault);verified=true}catch{}
+ let verified=false;if(old)try{await context.authority.verify(repositoryId,old.definition,vault);verified=true}catch(error){
+  if(recordedPostgresFailureCause(error))throw error;
+ }
  const explicit=input.toolPolicies!==undefined;
  if((head&&!old)|| (old&&!verified)){if(!admin||!explicit||kind==="delete"||kind==="discover")throw Error("mcp_policy_unverified")}
  const previous=old?trustedPolicies(old.definition):{},targetChanged=!!old&&(input.endpointUrl!==old.definition.endpointUrl||input.authenticationMode!==old.definition.authentication.mode||Boolean(input.bearerToken?.trim()));

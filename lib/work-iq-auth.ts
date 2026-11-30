@@ -30,23 +30,46 @@ export const workIqAuthenticationFailure=(category:FailureCategory,cause?:Execut
 type Vault=Pick<D1ProviderCredentialVault,"resolveWithRevision"|"replaceIfRevision">;
 type Fetcher=(input:string|URL,init?:RequestInit)=>Promise<Response>;
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v);
-export async function fetchWorkIqToken(url:string,body:URLSearchParams,fetcher:Fetcher=fetch,timeoutMs=WORK_IQ_TOKEN_TIMEOUT_MS){
- const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined,timedOut=false;
- try{const timeout=new Promise<never>((_,reject)=>{timer=setTimeout(()=>{timedOut=true;controller.abort();reject(workIqAuthenticationFailure("provider_timeout","timeout"))},timeoutMs)});try{return await Promise.race([fetcher(url,{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body,signal:controller.signal}),timeout])}catch(error){if(error instanceof WorkIqAuthenticationFailure)throw error;throw workIqAuthenticationFailure(timedOut?"provider_timeout":"provider_unavailable",
- executionFailureCauseSchema.safeParse(classifyTransportException(error).reason).data??"unknown")}}finally{if(timer)clearTimeout(timer)}
+export async function fetchWorkIqToken(url:string,body:URLSearchParams,fetcher:Fetcher=fetch,timeoutMs=WORK_IQ_TOKEN_TIMEOUT_MS,requireRefresh=false){
+ const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined,status:number|undefined;
+ const timeout=new Promise<never>((_,reject)=>{timer=setTimeout(()=>{
+  reject(status!==undefined&&status>=400?tokenHttpFailure(status,undefined,"timeout"):
+   workIqAuthenticationFailure("provider_timeout","timeout",status));
+  controller.abort();
+ },timeoutMs)});
+ try{
+  const request=async()=>{
+   const response=await fetcher(url,{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},
+    body,signal:controller.signal,redirect:"manual"});
+   status=response.status;
+   return readWorkIqTokenResponse(response,requireRefresh);
+  };
+  return await Promise.race([request(),timeout]);
+ }catch(error){
+  if(error instanceof WorkIqAuthenticationFailure)throw error;
+  throw workIqAuthenticationFailure("provider_unavailable",
+   executionFailureCauseSchema.safeParse(classifyTransportException(error).reason).data??"unknown",status);
+ }finally{if(timer)clearTimeout(timer)}
 }
-export async function readWorkIqTokenResponse(response:Response,requireRefresh=false){
+function tokenHttpFailure(status:number,code?:unknown,secondaryCause?:ExecutionFailureEvidence["cause"]){
+ const cause=code==="invalid_grant"?"work_iq_invalid_grant":code==="invalid_client"?"work_iq_invalid_client":
+  code==="consent_required"||code==="interaction_required"?"work_iq_consent_required":"http_rejected";
+ const category=status===400||status===401?"authentication_failed":status===403?"permission_denied":
+  status===429?"rate_limited":status>=500?"provider_unavailable":"configuration_invalid";
+ return new WorkIqAuthenticationFailure(category,{cause,upstreamStatus:status,...(secondaryCause?{secondaryCause}:{})});
+}
+async function readWorkIqTokenResponse(response:Response,requireRefresh:boolean){
+ if(response.status>=300&&response.status<400){
+  void response.body?.cancel().catch(()=>undefined);
+  throw workIqAuthenticationFailure("malformed_response","unexpected_redirect",response.status);
+ }
  let payload:unknown;
+ let decodingFailure:ResponseJsonError["causeCode"]|undefined;
  try{payload=await readResponseJson(response,65_536)}catch(error){
-  if(response.ok)throw workIqAuthenticationFailure("malformed_response",error instanceof ResponseJsonError?error.causeCode:"response_body_unreadable",response.status);
+  decodingFailure=error instanceof ResponseJsonError?error.causeCode:"response_body_unreadable";
+  if(response.ok)throw workIqAuthenticationFailure("malformed_response",decodingFailure,response.status);
  }
- if(!response.ok){
-  const status=response.status,code=object(payload)?payload.error:undefined;
-  const cause=code==="invalid_grant"?"work_iq_invalid_grant":code==="invalid_client"?"work_iq_invalid_client":
-   code==="consent_required"||code==="interaction_required"?"work_iq_consent_required":"http_rejected";
-  throw workIqAuthenticationFailure(status===400||status===401?"authentication_failed":status===403?"permission_denied":
-   status===429?"rate_limited":status>=500?"provider_unavailable":"configuration_invalid",cause,status);
- }
+ if(!response.ok)throw tokenHttpFailure(response.status,object(payload)?payload.error:undefined,decodingFailure);
  if(!object(payload)||typeof payload.access_token!=="string"||!payload.access_token||payload.access_token.length>32_768||
     payload.token_type!=="Bearer"||payload.refresh_token!==undefined&&
     (typeof payload.refresh_token!=="string"||!payload.refresh_token||payload.refresh_token.length>16_384))
@@ -67,8 +90,8 @@ export async function readWorkIqCredential(ref:string,vault:Pick<D1ProviderCrede
 export async function redeemWorkIqRefreshToken(configuration:unknown,bundle:WorkIqPrivateBundle,fetcher:Fetcher=fetch,timeoutMs=WORK_IQ_TOKEN_TIMEOUT_MS){
  let config:Readonly<Record<string,string>>;try{config=normalizeProviderSafeConfiguration(requireProviderConnectionType("work-iq-rest"),configuration)!}catch{throw workIqAuthenticationFailure("configuration_invalid")}
  if(!bundle.refreshToken||!bundle.authorizationContextId)throw workIqAuthenticationFailure("connection_unavailable","work_iq_refresh_token_missing");
- const body=new URLSearchParams({client_id:config.clientId,client_secret:bundle.clientSecret,grant_type:"refresh_token",refresh_token:bundle.refreshToken,scope:WORK_IQ_SCOPES}),response=await fetchWorkIqToken(`https://login.microsoftonline.com/${config.tenantId}/oauth2/v2.0/token`,body,fetcher,timeoutMs);
- return readWorkIqTokenResponse(response);
+ const body=new URLSearchParams({client_id:config.clientId,client_secret:bundle.clientSecret,grant_type:"refresh_token",refresh_token:bundle.refreshToken,scope:WORK_IQ_SCOPES});
+ return fetchWorkIqToken(`https://login.microsoftonline.com/${config.tenantId}/oauth2/v2.0/token`,body,fetcher,timeoutMs);
 }
 function assertWorkIqSnapshot(key:string,snapshot:ConnectionDescriptor){if(snapshot.adapter!=="work-iq-rest"||snapshot.key!==key||snapshot.management!=="git"||snapshot.credentialSource!=="adt-vault"||!snapshot.credentialSecretRef||!snapshot.authorizationContextId)throw workIqAuthenticationFailure("connection_unavailable")}
 export async function resolveWorkIqSnapshotAuthorization(key:string,snapshot:ConnectionDescriptor,vault:Pick<D1ProviderCredentialVault,"resolveWithRevision">):Promise<ConnectionDescriptor>{

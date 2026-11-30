@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { installTsxHook } from "./render-tsx.mjs";
-import { apiErrorMessage, apiRequest } from "../lib/api-request.ts";
+import { apiErrorMessage, apiRequest, readApiResponse } from "../lib/api-request.ts";
+import { notificationPageSchema } from "../adt-runtime/src/execution-notification-contract.ts";
 import { submitConversationTurn } from "../lib/conversation-client.ts";
 
 const require = installTsxHook();
@@ -12,6 +13,25 @@ const secret = "synthetic-private-credential-".repeat(2);
 const config = { baseUrl: "https://runtime.example", authSecret: secret };
 const command = { operation: "runs.list", repositoryId: 42, limit: 1 };
 const managed = { protocolVersion: "adt-runtime-v1", ok: true };
+
+test("conditional notification reads keep the safe failure and validate successful pages", async () => {
+  const contract = {schema: notificationPageSchema, maxBytes: 131_072};
+  const page = {items: [{id: 1, kind: "failed", runId: "run-1", generation: 1, createdAt: "2026-01-01T00:00:00.000Z",
+    read: false, resolved: false, conversationId: null, turnId: null, sectionId: null, advisor: false}], unread: 1, before: null};
+  assert.deepEqual(await readApiResponse(Response.json(page), contract), page);
+  await assert.rejects(readApiResponse(new Response("{" + secret), contract), {code: "response_json_invalid"});
+  await assert.rejects(readApiResponse(Response.json({...page, unread: -1}), contract), {code: "response_schema_invalid"});
+  const reference = "n".repeat(32);
+  await assert.rejects(readApiResponse(Response.json({error: "Notifications unavailable.",
+    code: "storage_query_unavailable", requestId: reference,
+    executionDiagnostic: {cause: "postgres_permission_denied"}, private: secret}, {status: 503}), contract), failure => {
+    const message = apiErrorMessage(failure, "Notifications could not be loaded.");
+    assert.match(message, /PostgreSQL denied/);
+    assert.match(message, new RegExp(reference));
+    assert.doesNotMatch(JSON.stringify(failure), new RegExp(secret));
+    return true;
+  });
+});
 
 test("Security Profile reads retain the credential verification cause", async () => {
   const { safeSecurityProfile } = require("../lib/workflow-services.ts");

@@ -10,6 +10,7 @@ import {AgentJournal,agentDigest} from "./agent-journal.ts";
 import {progressDurableAgent,builtinSearchTool,defaultToolPolicy,type AgentTool,type AgentProgressOutcome} from "./agent-execution.ts";
 import type {FailureCategory} from "./workflow-adapter.ts";
 import {agentFailureEvidence,parseJournaledAgentFailure,readCompletedAgentResult,type AgentFailureEvidence,type JournaledAgentFailure} from "./workflow-agent-diagnostics.ts";
+import {executionFailureEvidenceSchema,recordedPostgresFailureCause} from "../adt-runtime/src/provider-execution.ts";
 import {RemoteOpenAIAgentsRuntime,type ADTRuntimeConfiguration} from "./adt-runtime-client.ts";
 import {resolveFrozenMcpTools} from "./mcp-tool-authority.ts";
 import {resolveFrozenSecurityProfile} from "./security-profile-authority.ts";
@@ -118,6 +119,9 @@ export async function executeJournaledWorkflowAgent(input:{env:import("./workflo
    return{state:"pending" as const,retryAfterMs:1000};
   }
   const stageError=error instanceof Error?error.message:undefined;
+  const postgres=recordedPostgresFailureCause(error);
+  const execution=error instanceof Error&&"executionEvidence" in error?executionFailureEvidenceSchema.safeParse(error.executionEvidence).data:
+   postgres?{component:"adt_runtime" as const,cause:postgres}:undefined;
   let failure:JournaledAgentFailure;
   if(current?.state==="model_running"){
    const adapter=detail.run.connectionSnapshots[baseAgent.connectionKey]?.adapter;
@@ -126,11 +130,12 @@ export async function executeJournaledWorkflowAgent(input:{env:import("./workflo
    failure={category:"provider_start_ambiguous",cause:"model_outcome_unknown",outcome:"unknown",
     safeMessage:"The model request outcome is uncertain. Check provider activity before retrying."};
   }else if(stageError==="connection_unavailable"){
-   failure={category:"connection_unavailable",cause:"agent_connection_unavailable",safeMessage:"The frozen Agent connection is unavailable."};
+   failure={category:"connection_unavailable",cause:"agent_connection_unavailable",safeMessage:"The frozen Agent connection is unavailable.",
+    execution,outcome:"not_started"};
   }else if(stageError==="tool_repository_context_missing"||stageError==="mcp_run_snapshot_missing"||stageError==="workflow_tool_expansion"){
    failure={category:"configuration_invalid",cause:"agent_snapshot_invalid",safeMessage:"The frozen Agent configuration or tool grants could not be validated."};
   }else{
-   failure={category:"internal_error",cause:"agent_progression_failed",safeMessage:"ADT could not progress the Agent."};
+   failure={category:"internal_error",cause:"agent_progression_failed",safeMessage:"ADT could not progress the Agent.",execution};
   }
   if(current&&current.state!=="failed"&&!await journal.transition(current,current.state,"failed",undefined,failure))return{state:"pending" as const,retryAfterMs:1000};
   return failAttempt(failure,Boolean(current));

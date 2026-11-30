@@ -182,6 +182,11 @@ type ApiResponseContract<T> = {
 export async function apiRequest<T>(input: string, init?: RequestInit, fetcher?: ApiFetcher, contract?: ApiResponseContract<T>): Promise<T> {
   const mutation = !contract?.readOnly && !readOnly(init?.method);
   const response = await fetchApiResponse(input, init, fetcher, mutation);
+  return readApiResponse(response, contract, mutation);
+}
+
+export async function readApiResponse<T>(response: Response, contract?: ApiResponseContract<T>, mutation = false): Promise<T> {
+  if (!response.ok) throw await readApiFailure(response, mutation);
   if (contract?.expectedStatus !== undefined && response.status !== contract.expectedStatus) {
     void response.body?.cancel().catch(() => undefined);
     throw invalidApiResponse(response.status, mutation);

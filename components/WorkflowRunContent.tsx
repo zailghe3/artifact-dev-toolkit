@@ -1,5 +1,6 @@
 "use client";
 
+import { apiErrorMessage } from "@/lib/api-request";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { buttonStyles } from "@/components/Ui";
 import { CopyButton } from "@/components/CopyButton";
@@ -33,7 +34,7 @@ function InteractionEntry({ runId, entry, active, onChanged, focused, references
     try {
       setReview(await conversationRequest<WorkflowInteractionView>(`/api/workflow-runs/${runId}/interactions/${entry.id}`));
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "The interaction could not be loaded.");
+      setError(apiErrorMessage(failure, "The interaction could not be loaded."));
     } finally {
       setPending(false);
     }

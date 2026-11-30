@@ -1,5 +1,6 @@
 "use client";
 
+import { apiErrorMessage } from "@/lib/api-request";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -112,14 +113,14 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
   useEffect(() => {
     let active = true;
     void conversationRequest<Item[]>(`${endpoint}?${filters}`).then(value => { if (active) setItems(value); },
-      failure => { if (active) setError(String(failure.message)); });
+      failure => { if (active) setError(apiErrorMessage(failure, "Proposals could not be loaded.")); });
     return () => { active = false; };
   }, [filters]);
   useEffect(() => {
     if (!selected) return;
     let active = true;
     void conversationRequest<Detail>(detailAt(selected)).then(value => { if (active) show(value); },
-      failure => { if (active) setError(String(failure.message)); });
+      failure => { if (active) setError(apiErrorMessage(failure, "The proposal could not be loaded.")); });
     return () => { active = false; };
   }, [selected]);
 
@@ -127,7 +128,7 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
     if (pending) return;
     setPending(true);
     setError("");
-    try { await work(); } catch (failure) { setError(failure instanceof Error ? failure.message : "The proposal action failed."); }
+    try { await work(); } catch (failure) { setError(apiErrorMessage(failure, "The proposal action failed.")); }
     finally { setPending(false); }
   }
   function select(id: string) {
@@ -437,8 +438,13 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
           <CriterionFindings results={record.results} sources={record.evidence.supportingEvidence} limitations={record.evidence.limitations} />
           <div className="flex flex-wrap gap-2">
             <button type="button" className={buttonStyles.secondary} disabled={pending} onClick={() => void operate(async () => {
-              const evidence = await conversationRequest<ImplementationEvidence>(`${detailAt(detail.id)}&verificationHead=${record.id}`).catch(() => null);
-              setFreshness(previous => ({ ...previous, [record.id]: evidence }));
+              try {
+                const evidence = await conversationRequest<ImplementationEvidence>(`${detailAt(detail.id)}&verificationHead=${record.id}`);
+                setFreshness(previous => ({ ...previous, [record.id]: evidence }));
+              } catch (failure) {
+                setFreshness(previous => ({ ...previous, [record.id]: null }));
+                setError(apiErrorMessage(failure, "Current revision evidence is unavailable."));
+              }
             })}>Check current revision</button>
             {record.requestId && record.results.some(result => result.outcome !== "satisfied") && detail.state === "accepted" &&
               <button type="button" className={buttonStyles.secondary} disabled={pending || !current || outdated} onClick={() => {

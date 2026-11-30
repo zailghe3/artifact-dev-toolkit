@@ -40,6 +40,7 @@ export const executionFailureCauseSchema = z.enum([
  "github_pull_request_permission_denied", "github_pull_request_not_found", "github_pull_request_conflict", "github_pull_request_rate_limited",
  "github_pull_request_temporarily_unavailable", "github_pull_request_malformed_response",
  "vault_read_failed", "vault_write_failed", "vault_binding_conflict", "vault_compensation_failed", "vault_secret_unavailable",
+ "vault_secret_id_invalid", "vault_secret_exists", "vault_binding_scope_invalid", "vault_binding_target_invalid",
  "vault_encryption_version_unsupported", "vault_master_key_unavailable", "vault_master_key_invalid",
  "vault_encryption_failed", "vault_decryption_failed", "connection_revision_conflict", "connection_repository_mutation_uncertain",
  ...postgresFailureCauseSchema.options, "postgres_installation_invalid",
