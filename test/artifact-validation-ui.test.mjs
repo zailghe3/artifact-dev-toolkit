@@ -19,18 +19,21 @@ test('validation prevents duplicates, completes, updates health, clears failure 
  await act(async()=>{pending.resolve(Response.json({validation:{state:'invalid',validCount:16,invalidCount:1,errors:[{path:'prompts/a.md',code:'invalid_metadata',message:'Artifact metadata is invalid.'}]}}))});
  assert.equal(button().props.disabled,false);assert.match(text(view),/invalid/);assert.match(text(view),/Needs attention/);
  global.fetch=async()=>{throw new TypeError('private exception token')};
- await act(async()=>{await button().props.onClick()});assert.equal(button().props.disabled,false);assert.match(text(view),/temporarily unavailable/);assert.doesNotMatch(text(view),/private exception|token/);
+ await act(async()=>{await button().props.onClick()});assert.equal(button().props.disabled,false);assert.match(text(view),/browser could not reach ADT/);assert.doesNotMatch(text(view),/private exception|token/);
  global.fetch=async()=>Response.json({validation:{state:'valid',validCount:17,invalidCount:0}});
- await act(async()=>{await button().props.onClick()});assert.equal(button().props.disabled,false);assert.doesNotMatch(text(view),/temporarily unavailable/);assert.match(text(view),/Healthy/);
+ await act(async()=>{await button().props.onClick()});assert.equal(button().props.disabled,false);assert.doesNotMatch(text(view),/browser could not reach ADT/);assert.match(text(view),/Healthy/);
 });
 test('stalled validation response body times out and button becomes actionable',async t=>{
  const old=global.fetch;t.after(()=>{global.fetch=old});let signal;
- global.fetch=async(_url,init)=>{signal=init.signal;return{ok:true,json:()=>new Promise(()=>{})}};
+ global.fetch=async(_url,init)=>{
+  signal=init.signal;
+  return new Response(new ReadableStream({start(body){signal.addEventListener("abort",()=>body.error(signal.reason),{once:true});}}));
+ };
  t.mock.timers.enable({apis:['setTimeout']});let view;
  await act(async()=>{view=create(React.createElement(ArtifactValidationAction))});t.after(()=>act(()=>view.unmount()));
  await act(async()=>{void view.root.findByType('button').props.onClick()});
  await act(async()=>{t.mock.timers.tick(50_001)});
- assert.ok(signal.aborted);assert.equal(view.root.findByType('button').props.disabled,false);assert.match(text(view),/temporarily unavailable/);
+ assert.ok(signal.aborted);assert.equal(view.root.findByType('button').props.disabled,false);assert.match(text(view),/Repository validation timed out/);
 });
 test('unmount cancels in-flight validation',async t=>{
  const old=global.fetch;t.after(()=>{global.fetch=old});let signal;global.fetch=(_url,init)=>{signal=init.signal;return new Promise(()=>{})};let view;

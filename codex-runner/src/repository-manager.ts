@@ -1,4 +1,5 @@
 import type {RunnerFailureCause} from "./runner-failure-contract.js";
+import {readRunnerResponseJson,RunnerResponseError} from "./response-json.js";
 import {createServer,type IncomingMessage,type ServerResponse} from "node:http";
 import {execFile} from "node:child_process";
 import {createHash,createPublicKey,verify,type KeyObject} from "node:crypto";
@@ -160,37 +161,26 @@ export class RepositoryManagerClient {
  constructor(baseUrl:string,privateKey:string){this.baseUrl=baseUrl;this.privateKey=privateKey}
  private async request(path:string,value:unknown,timeout=125_000):Promise<unknown> {
   const raw=Buffer.from(JSON.stringify(value)),signal=AbortSignal.timeout(timeout);
-  const invalid=()=>new SafeError("repository_manager_invalid_response",503,{origin:"repository_manager",failureCause:"repository_manager_response_invalid"});
+  const invalid=(failureCause:RunnerFailureCause="repository_manager_response_invalid",upstreamHttpStatus?:number)=>
+   new SafeError("repository_manager_invalid_response",503,{origin:"repository_manager",failureCause,upstreamHttpStatus});
   try{
    const response=await fetch(new URL(path,this.baseUrl),{method:"POST",redirect:"manual",headers:{
     "content-type":"application/json","x-adt-runner-evidence":"1",...executorRequestHeaders(this.privateKey,"POST",path,raw)},body:raw,signal});
-   if(response.status===401)throw new SafeError("repository_manager_unavailable",503,{origin:"repository_manager",
-    failureCause:"repository_manager_authentication_rejected",upstreamHttpStatus:401});
-   if(!response.headers.get("content-type")?.startsWith("application/json")||Number(response.headers.get("content-length"))>MAX_OUTPUT){
-    void response.body?.cancel().catch(()=>undefined);throw invalid();
+   if(response.status===401){
+    void response.body?.cancel().catch(()=>undefined);
+    throw new SafeError("repository_manager_unavailable",503,{origin:"repository_manager",
+     failureCause:"repository_manager_authentication_rejected",upstreamHttpStatus:401});
    }
-   const reader=response.body?.getReader(),chunks:Uint8Array[]=[];
-   if(!reader)throw invalid();
-   let size=0;
-   try{
-    for(;;){
-     const {done,value}=await reader.read();
-     if(done)break;
-     size+=value.byteLength;
-     if(size>MAX_OUTPUT){void reader.cancel().catch(()=>undefined);throw invalid()}
-     chunks.push(value);
-    }
-   }finally{reader.releaseLock()}
-   let parsed:unknown;
-   try{parsed=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(chunks,size)))}catch{throw invalid()}
+   const parsed=await readRunnerResponseJson(response,MAX_OUTPUT);
    if(!response.ok){
     const body=parsed&&typeof parsed==="object"&&!Array.isArray(parsed)?parsed as Record<string,unknown>:{};
-    if(typeof body.error!=="string"||!repositoryErrors.has(body.error))throw invalid();
+    if(typeof body.error!=="string"||!repositoryErrors.has(body.error))throw invalid("repository_manager_response_invalid",response.status);
     throw new SafeError(body.error,response.status,{...readSafeRunnerErrorDetails(body),origin:"repository_manager"});
    }
    return parsed;
   }catch(error){
    if(error instanceof SafeError)throw error;
+   if(error instanceof RunnerResponseError&&!signal.aborted)throw invalid(error.causeCode,error.httpStatus);
    throw new SafeError("repository_manager_unavailable",503,{origin:"repository_manager",
     failureCause:signal.aborted?"repository_manager_timeout":"repository_manager_transport_failed"});
   }

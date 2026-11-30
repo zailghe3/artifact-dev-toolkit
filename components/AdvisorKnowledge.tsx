@@ -2,6 +2,9 @@
 import Link from "next/link";
 import {useCallback,useEffect,useState} from "react";
 import {buttonStyles} from "@/components/Ui";
+import { apiErrorMessage, apiRequest } from "@/lib/api-request";
+import { failureCauseLabel } from "@/lib/failure-cause-label";
+import { knowledgeFailureSchema, type KnowledgeFailure } from "../adt-runtime/src/knowledge-search-contract.ts";
 import {knowledgeDocumentSchema,type KnowledgeDocument,type KnowledgeEntry,type KnowledgeLifecycle} from "@/lib/advisor-knowledge";
 import {KnowledgeIndexStatusPanel} from "@/components/KnowledgeIndexStatus";
 import type {KnowledgeOverlap} from "@/lib/advisor-knowledge-services";
@@ -10,12 +13,12 @@ import type {KnowledgeProposal} from "@/lib/advisor-knowledge-proposals";
 type DisplayEntry=KnowledgeEntry & {lifecycle?:KnowledgeLifecycle;applicability?:string};
 type Summary=Omit<DisplayEntry,"body">&{excerpt:string};
 const initialDocument=():KnowledgeDocument=>({metadata:{id:`knowledge-${crypto.randomUUID()}`,title:"",type:"finding",status:"active",tags:[],workflowIds:[],agentIds:[],runIds:[],related:[],supersedes:[],evidence:[]},body:""});
-async function request<T>(url:string,body?:unknown):Promise<T>{
- const response=await fetch(url,body===undefined?{cache:"no-store"}:{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
- const value=await response.json() as T&{error?:string};if(!response.ok)throw Error(value.error??"Knowledge is unavailable.");return value;
+type Retrieval = { mode: string; semantic: string; failure?: KnowledgeFailure };
+function request<T>(url:string,body?:unknown):Promise<T>{
+ return apiRequest<T>(url,body===undefined?undefined:{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
 }
 export function AdvisorKnowledge({initialProposalId="",initialEntryId=""}:{initialProposalId?:string;initialEntryId?:string}){
- const [retrieval,setRetrieval]=useState<{mode:string;semantic:string}>();
+ const [retrieval,setRetrieval]=useState<Retrieval>();
  const [overlap,setOverlap]=useState<KnowledgeOverlap[]|null>();
  const [evidenceText,setEvidenceText]=useState("[]"),[entryId,setEntryId]=useState("");
  const [query,setQuery]=useState(""),[type,setType]=useState(""),[status,setStatus]=useState(""),[tags,setTags]=useState(""),[workflow,setWorkflow]=useState(""),[agent,setAgent]=useState("");
@@ -28,8 +31,11 @@ export function AdvisorKnowledge({initialProposalId="",initialEntryId=""}:{initi
  async function search(offset=0){
   setPending(true);setError("");try{
    const p=new URLSearchParams({query,offset:String(offset),limit:"10"});for(const [key,value] of [["type",type],["status",status],["tags",tags],["workflowId",workflow],["agentId",agent],["workflowRevision",workflowRevision],["agentRevision",agentRevision]])if(value)p.set(key,value);
-   const value=await request<{results:Summary[];nextOffset:number|null;invalidCount:number;retrieval?:{mode:string;semantic:string}}>(`/api/advisor/knowledge?${p}`);setResults(value.results);setRetrieval(value.retrieval);setNextOffset(value.nextOffset);setInvalidCount(value.invalidCount);setMessage(value.results.length?"":"No approved knowledge matched.");
-  }catch(e){setError(e instanceof Error?e.message:"Search failed.")}finally{setPending(false)}
+   const value=await request<{results:Summary[];nextOffset:number|null;invalidCount:number;retrieval?:Retrieval}>(`/api/advisor/knowledge?${p}`);setResults(value.results);setRetrieval(value.retrieval?{
+    mode:value.retrieval.mode,semantic:value.retrieval.semantic,
+    failure:knowledgeFailureSchema.safeParse(value.retrieval.failure).data,
+   }:undefined);setNextOffset(value.nextOffset);setInvalidCount(value.invalidCount);setMessage(value.results.length?"":"No approved knowledge matched.");
+  }catch(e){setError(apiErrorMessage(e,"Search failed."))}finally{setPending(false)}
  }
  const openEntry=useCallback(async(id:string)=>{setPending(true);setError("");try{const params=new URLSearchParams({id});for(const [key,value] of [["workflowId",workflow],["workflowRevision",workflowRevision],["agentId",agent],["agentRevision",agentRevision]])if(value)params.set(key,value);const entry=await request<DisplayEntry&{available:boolean}>(`/api/advisor/knowledge?${params}`);if(!entry.available)throw Error("Knowledge entry not found.");setEntry(entry);setEditing(false);setProposal(undefined);setReviewToken("");setReviewed(undefined);setMessage("")}catch(e){setError(e instanceof Error?e.message:"Entry could not be loaded.")}finally{setPending(false)}},[workflow,workflowRevision,agent,agentRevision]);
  useEffect(()=>{
@@ -37,7 +43,7 @@ export function AdvisorKnowledge({initialProposalId="",initialEntryId=""}:{initi
   let active=true;
   void request<DisplayEntry&{available:boolean}>(`/api/advisor/knowledge?id=${encodeURIComponent(initialEntryId)}`)
    .then(value=>{if(active){if(value.available)setEntry(value);else setError("Knowledge entry not found.");}},
-    failure=>{if(active)setError(failure instanceof Error?failure.message:"Entry could not be loaded.");});
+    failure=>{if(active)setError(apiErrorMessage(failure,"Entry could not be loaded."));});
   return()=>{active=false};
  },[initialEntryId,initialProposalId]);
  function edit(value:KnowledgeDocument){setDocument(value);setReviewToken("");setReviewed(undefined);setConfirmed(false);setMessage("")}
@@ -48,7 +54,7 @@ export function AdvisorKnowledge({initialProposalId="",initialEntryId=""}:{initi
    await request<KnowledgeProposal>(`/api/advisor/knowledge/proposals/${proposal.id}`,{action:"discard",revision:proposal.revision});
    setEditing(false);setReviewToken("");setReviewed(undefined);setMessage("Proposal discarded.");
    await refreshProposals();
-  } catch (failure) {setError(failure instanceof Error?failure.message:"Discard failed.");}
+  } catch (failure) {setError(apiErrorMessage(failure,"Discard failed."));}
   finally {setPending(false);}
  }
  function startNew(){setDocument(initialDocument());setEvidenceText("[]");setProposal(undefined);setEntry(undefined);setExpectedSha(null);setEditing(true);setReviewToken("");setReviewed(undefined);setMessage("");setError("")}
@@ -63,8 +69,9 @@ export function AdvisorKnowledge({initialProposalId="",initialEntryId=""}:{initi
  }
  async function publish(){
   if(pending||!confirmed||!reviewed||!reviewToken)return;setPending(true);setError("");
-  try{const p=await request<KnowledgeProposal>(`/api/advisor/knowledge/proposals/${reviewed.id}`,{action:"publish",revision:reviewed.revision,reviewToken,confirmation:"publish"});setProposal(p);setMessage("Knowledge published to Git. Future authorised executions can retrieve it.");await refreshProposals()}
-  catch(e){setError(e instanceof Error?e.message:"Publication outcome is uncertain. Inspect Git before continuing.");try{const values=await refreshProposals();const p=values.find(p=>p.id===reviewed.id);if(p)setProposal(p)}catch{setProposal({...reviewed,state:"uncertain"})}}
+  try{const p=await request<KnowledgeProposal>(`/api/advisor/knowledge/proposals/${reviewed.id}`,{action:"publish",revision:reviewed.revision,reviewToken,confirmation:"publish"});setProposal(p);setMessage("Knowledge published to Git. Future authorised executions can retrieve it.");
+   await refreshProposals().catch(failure=>setError(apiErrorMessage(failure,"The proposal list could not be refreshed.")))}
+  catch(e){setError(apiErrorMessage(e,"Publication outcome is uncertain.","Inspect Git before continuing."));try{const values=await refreshProposals();const p=values.find(p=>p.id===reviewed.id);if(p)setProposal(p)}catch{setProposal({...reviewed,state:"uncertain"})}}
   finally{setReviewToken("");setReviewed(undefined);setConfirmed(false);setPending(false)}
  }
  const locked=pending||Boolean(proposal&&["publishing","published","uncertain","discarded"].includes(proposal.state));
@@ -84,6 +91,7 @@ export function AdvisorKnowledge({initialProposalId="",initialEntryId=""}:{initi
   {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}{pending&&<p role="status">Working…</p>}
   {retrieval&&<p role="status" className="text-sm text-muted-foreground">
    {retrieval.mode==="hybrid"?"Lexical and semantic search":"Lexical search"}
+   {retrieval.failure&&<>. Semantic search could not run. {failureCauseLabel(retrieval.failure.cause)}.</>}
   </p>}
   {invalidCount>0&&<p role="status">{invalidCount} invalid Git entries were omitted. Validate the knowledge namespace before using them.</p>}
   <ul className="grid gap-3">{results.map(item=><li key={item.metadata.id} className="min-w-0 rounded border p-3"><button className="font-bold underline" disabled={pending} onClick={()=>void openEntry(item.metadata.id)}>{item.metadata.title}</button><p>{item.metadata.id} · {item.metadata.type}</p><KnowledgeFreshness entry={item} onKnowledge={openEntry}/><p className="break-words">{item.excerpt}</p><p className="break-all text-sm">Git revision {item.revision}</p></li>)}</ul>

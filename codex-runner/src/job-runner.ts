@@ -55,12 +55,15 @@ export class PersistentCodexJobRunner{
   return parseRunnerJobDiagnostic({cause:failureCause&&failureCause!=="unexpected_runner_failure"?failureCause:fallback,
    origin,executionOutcome,incidentId,upstreamHttpStatus,jsonRpcCode,exitCode,secondaryCause})??{cause:fallback,origin:"runner",executionOutcome};
  }
- private recordExecutionFailure(record:JobRecord,result:Extract<WorkflowTurnResult,{ok:false}>){
+ private executionFailure(result:Extract<WorkflowTurnResult,{ok:false}>):RunnerJobDiagnostic{
   const executionOutcome=result.reason==="turn_start_ambiguous"||result.reason==="runner_restarted"?"unconfirmed":
    ["thread_start_failed","turn_start_failed","conversation_unavailable"].includes(result.reason)?"not_started":"failed";
-  const diagnostic=parseRunnerJobDiagnostic(result.diagnostic);
-  this.note(record,{cause:"job_execution_failed",origin:"app_server",executionOutcome,...diagnostic,
-   secondaryCause:record.diagnostic?.secondaryCause??diagnostic?.secondaryCause,primaryReason:result.reason,persistence:undefined});
+  return {cause:"job_execution_failed",origin:"app_server",executionOutcome,...parseRunnerJobDiagnostic(result.diagnostic),
+   primaryReason:result.reason,persistence:undefined};
+ }
+ private recordExecutionFailure(record:JobRecord,result:Extract<WorkflowTurnResult,{ok:false}>){
+  const diagnostic=this.executionFailure(result);
+  this.note(record,{...diagnostic,secondaryCause:record.diagnostic?.secondaryCause??diagnostic.secondaryCause});
  }
  private async resumePersisted(record:JobRecord){
   const control=this.controls.get(record.jobId)!;
@@ -165,8 +168,18 @@ export class PersistentCodexJobRunner{
    const timeout=new Promise<"timeout">(resolve=>{timer=setTimeout(()=>resolve("timeout"),this.durationMs);timer.unref()}),first=await Promise.race([execution,timeout]);
    if(first==="timeout"){record.state="failed";record.reason="timeout";this.note(record,{cause:"job_execution_timeout",origin:"runner",executionOutcome:"unconfirmed",primaryReason:"timeout"});
     await this.persistTerminal(record);await this.requestInterrupt(record,control).catch(()=>{});let cleanupTimer:NodeJS.Timeout|undefined;const cleanup=new Promise<false>(resolve=>{cleanupTimer=setTimeout(()=>resolve(false),this.cleanupMs);cleanupTimer.unref()}),quiesced=await Promise.race([execution.then(()=>true,()=>true),cleanup]);if(cleanupTimer)clearTimeout(cleanupTimer);if(!quiesced){if(this.boundedExecutionPlane){control.forcedTerminal=true;await this.hardStop?.().catch(()=>{});await execution.catch(()=>undefined)}else{this.storageHealthy=false;await execution.catch(()=>undefined)}}return}
-   const result=first as WorkflowTurnResult;await control.startedWrite;if(control.persistenceError){this.note(record,{cause:"job_state_write_failed",origin:"runner",persistence:"unavailable",
-    executionOutcome:result.ok?"completed":result.reason==="turn_start_ambiguous"?"unconfirmed":"failed",...(!result.ok?{primaryReason:result.reason}:{})});record.state="failed";record.reason="internal_error";return}if(control.forcedTerminal)return;if(this.cancellationRequested(record)){record.state="cancelled"}else if(result.ok){record.state="completed";record.outputText=result.outputText;record.conversationThreadId=result.threadId}else{record.state="failed";record.reason=result.reason;this.recordExecutionFailure(record,result)}await this.persistTerminal(record)
+   const result=first as WorkflowTurnResult;
+   await control.startedWrite;
+   if(control.persistenceError){
+    const failure=result.ok?undefined:this.executionFailure(result);
+    this.note(record,{cause:"job_state_write_failed",origin:"runner",persistence:"unavailable",
+     executionOutcome:failure?.executionOutcome??"completed",
+     ...(failure?{primaryReason:failure.primaryReason,primaryCause:failure.cause,
+      upstreamHttpStatus:failure.upstreamHttpStatus,jsonRpcCode:failure.jsonRpcCode,exitCode:failure.exitCode}:{}),
+    });
+    record.state="failed";record.reason="internal_error";return;
+   }
+   if(control.forcedTerminal)return;if(this.cancellationRequested(record)){record.state="cancelled"}else if(result.ok){record.state="completed";record.outputText=result.outputText;record.conversationThreadId=result.threadId}else{record.state="failed";record.reason=result.reason;this.recordExecutionFailure(record,result)}await this.persistTerminal(record)
   }catch(error){this.note(record,control.persistenceError?
    {cause:"job_state_write_failed",origin:"runner",persistence:"unavailable",executionOutcome:"unconfirmed"}:
    this.failureEvidence(error,"job_execution_failed","unconfirmed"));record.state="failed";record.reason="internal_error";await this.requestInterrupt(record,control).catch(()=>{});await this.persistTerminal(record)}finally{if(timer)clearTimeout(timer);if(control.escalationTimer)clearTimeout(control.escalationTimer);if(this.activeJob===record.jobId)this.activeJob=undefined}}

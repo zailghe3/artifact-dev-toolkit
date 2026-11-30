@@ -378,7 +378,8 @@ async function main() {
   });
  } catch (value) {
   const knownStages = ["ollama_allowlist_invalid", "private_key_invalid", "wrapping_key_derivation_failed", "wrapping_key_import_failed"];
-  startup("runtime_startup_failed", value instanceof Error && knownStages.includes(value.message) ? value.message : "runtime_configuration_invalid");
+  startup("runtime_startup_failed", value instanceof RuntimeKeyError ? value.code :
+   value instanceof Error && knownStages.includes(value.message) ? value.message : "runtime_configuration_invalid");
   await pool.end();
   process.exitCode = 1;
   return;

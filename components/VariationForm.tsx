@@ -58,9 +58,10 @@ export function VariationForm({ artifactId, defaultBody, defaultTitle }: { artif
     } catch (error) {
       const unconfirmed = !(error instanceof ApiRequestError) || error.outcome === "unconfirmed";
       if (unconfirmed) setReconciliationRequired(true);
-      const specific = error instanceof ApiRequestError && error.code !== "mutation_uncertain"
-        ? variationErrorMessage(error.code) : undefined;
-      setMessage(apiErrorMessage(error, unknownVariationErrorMessage, "Check the Artifact Library and GitHub before submitting again.",
+      const specific = error instanceof ApiRequestError && error.code === "mutation_uncertain" ? "The commit receipt is unavailable."
+        : error instanceof ApiRequestError ? variationErrorMessage(error.code) : undefined;
+      const check = "GitHub may have saved this change. Check the Artifact Library before submitting again.";
+      setMessage(apiErrorMessage(error, unconfirmed ? check : unknownVariationErrorMessage, check,
         specific === unknownVariationErrorMessage ? undefined : specific));
     } finally {
       savingRequest.current = false;

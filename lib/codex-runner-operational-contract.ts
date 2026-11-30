@@ -91,3 +91,81 @@ export const runnerSqliteActionSchema = z.discriminatedUnion("action", [
 ]);
 export type RunnerSqliteBackup = z.infer<typeof backup>;
 export type RunnerSqliteStorage = z.infer<typeof runnerSqliteStorageSchema>;
+
+
+const codexTestFailureReason = z.enum([
+  "codex_not_connected", "app_server_unavailable", "thread_start_failed", "turn_start_failed", "turn_failed",
+  "timeout", "unexpected_output", "unexpected_tool_activity", "test_in_progress",
+]);
+export const codexTestResultSchema = z.discriminatedUnion("ok", [
+  z.strictObject({ ok: z.literal(true), durationMs: z.int().min(0).max(60_000) }),
+  z.strictObject({ ok: z.literal(false), reason: codexTestFailureReason }),
+]);
+export type CodexTestFailureReason = z.infer<typeof codexTestFailureReason>;
+export type CodexTestResult = z.infer<typeof codexTestResultSchema>;
+
+const connectivity = z.enum(["ok", "timeout", "failed", "unavailable"]);
+const probeFailure = z.enum([
+  "network_unreachable", "address_unavailable", "connection_refused", "connection_reset",
+  "certificate", "tls_protocol", "timeout", "other",
+]);
+
+export const runnerAuthEnvironmentReceipt = z.strictObject({
+  runnerReachable: z.literal(true),
+  codexAppServerReady: z.boolean(),
+  codexVersion: z.string().regex(/^\d+\.\d+\.\d+$/).optional(),
+  codexVersionMatchesExpected: z.boolean(),
+  codexNativeLibc: z.enum(["glibc", "musl", "unknown"]),
+  codexAddressPolicyApplies: z.boolean().nullable(),
+  customCaSource: z.enum(["none", "codex_ca_certificate", "ssl_cert_file"]),
+  customCaFileReadable: z.boolean().optional(),
+  systemCaBundlePresent: z.boolean(),
+  systemCaBundleReadable: z.boolean(),
+  systemCaBundleNonEmpty: z.boolean(),
+  httpProxyConfigured: z.boolean(),
+  httpsProxyConfigured: z.boolean(),
+  allProxyConfigured: z.boolean(),
+  noProxyConfigured: z.boolean(),
+  dnsResolution: z.enum(["ok", "failed"]),
+  ipv4Available: z.boolean(),
+  ipv6Available: z.boolean(),
+  systemResolverFirstFamily: z.enum(["ipv4", "ipv6", "none"]),
+  runnerAddressPolicy: z.enum(["system_default", "ipv4_preferred"]),
+  runnerAddressPolicyEffective: z.boolean().nullable(),
+  kernelIpv6Disabled: z.boolean(),
+  ipv4TcpConnectivity: connectivity,
+  ipv6TcpConnectivity: connectivity,
+  ipv4TlsConnectivity: connectivity,
+  ipv6TlsConnectivity: connectivity,
+  ipv4TcpFailureReason: probeFailure.optional(),
+  ipv6TcpFailureReason: probeFailure.optional(),
+  ipv4TlsFailureReason: probeFailure.optional(),
+  ipv6TlsFailureReason: probeFailure.optional(),
+  deviceAuthRoute: z.strictObject({ responseReceived: z.boolean(), status: z.int().min(100).max(599).optional() }),
+  codexHomeReadable: z.boolean(),
+  codexHomeWritable: z.boolean(),
+  appServerStartup: z.strictObject({
+    category: z.enum(["ready", "spawn_failed", "process_exited", "initialize_timeout", "initialize_rpc_error",
+      "stdin_failure", "stdout_closed", "unknown"]),
+    elapsedMs: z.int().min(0).max(3_600_000),
+    exitCode: z.int().min(0).max(255).optional(),
+    signal: z.string().regex(/^SIG[A-Z0-9]{1,12}$/).optional(),
+    stderrTail: z.array(z.string().max(512).refine(value => !/[\r\n]/.test(value))).max(12),
+  }).optional(),
+  storage: z.strictObject({
+    codexHomeFilesystemClass: filesystem,
+    sqliteHomeConfigured: z.boolean(),
+    sqliteHomeFilesystemClass: filesystem,
+    sqliteHomeReadable: z.boolean(),
+    sqliteHomeWritable: z.boolean(),
+    tmpWritable: z.boolean(),
+    runMounted: z.boolean(),
+    backupDirectoryReadable: z.boolean(),
+    backupDirectoryWritable: z.boolean(),
+    backupDirectoryState: z.enum(["ready", "not_initialized", "unavailable"]).optional(),
+    reason: z.literal("network_filesystem_unsupported_for_sqlite").optional(),
+  }).optional(),
+  summary: z.array(z.string()),
+}).refine(value => value.customCaSource === "none" ? value.customCaFileReadable === undefined : value.customCaFileReadable !== undefined);
+
+export type RunnerAuthEnvironmentDiagnostics = z.infer<typeof runnerAuthEnvironmentReceipt>;

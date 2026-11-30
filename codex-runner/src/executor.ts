@@ -1,4 +1,5 @@
-import {parseRunnerJobDiagnostic} from "./runner-failure-contract.js";
+import {parseRunnerJobDiagnostic,type RunnerFailureCause,type RunnerFailureEvidence} from "./runner-failure-contract.js";
+import {readRunnerResponseJson,RunnerResponseError} from "./response-json.js";
 import {createServer,type IncomingMessage,type ServerResponse} from "node:http";
 import {createHash,createPrivateKey,createPublicKey,randomBytes,randomUUID,sign,verify,type KeyObject} from "node:crypto";
 import {lstat,readdir,realpath} from "node:fs/promises";
@@ -61,9 +62,17 @@ export function createExecutorServer(configuration:RunnerConfiguration,app:AppSe
  json(res,safe.status,{error:safe.code,...(safe.status!==401&&req.headers["x-adt-runner-diagnostics"]==="1"?details:{})})}}).on("close",()=>{storage.stopScheduler();void app.close().catch(()=>undefined)});
 }
 
-export class ExecutorTransportError extends SafeError{constructor(timeout=false){super("executor_transport",503,{failureCause:timeout?"executor_request_timeout":"executor_transport_failed",origin:"executor"})}}
+export class ExecutorTransportError extends SafeError {
+ constructor(timeout=false,details:RunnerFailureEvidence={}){
+  super("executor_transport",503,{origin:"executor",failureCause:timeout?"executor_request_timeout":"executor_transport_failed",...details});
+ }
+}
 export class ExecutorGenerationError extends Error{constructor(){super("executor_generation")}}
-export class ExecutorProtocolError extends SafeError{constructor(){super("executor_protocol",502,{failureCause:"executor_response_invalid",origin:"executor"})}}
+export class ExecutorProtocolError extends SafeError {
+ constructor(failureCause:RunnerFailureCause="executor_response_invalid",upstreamHttpStatus?:number){
+  super("executor_protocol",502,{origin:"executor",failureCause,...(upstreamHttpStatus!==undefined?{upstreamHttpStatus}:{})});
+ }
+}
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,MAX_RESPONSE=300_000;
 // This outer controller request budget leaves transport time after the executor's
 // default 8s Codex App Server readiness deadline has completed.
@@ -84,12 +93,51 @@ function storageStatus(value:unknown):SqliteStorageStatus{const v=exact(value,["
 function startupDiagnostic(value:unknown){const v=exact(value,["category","elapsedMs","stderrTail"],["exitCode","signal"]);if(!["ready","spawn_failed","process_exited","initialize_timeout","initialize_rpc_error","stdin_failure","stdout_closed","unknown"].includes(String(v.category))||!Number.isInteger(v.elapsedMs)||Number(v.elapsedMs)<0||Number(v.elapsedMs)>3_600_000||(v.exitCode!==undefined&&(!Number.isInteger(v.exitCode)||Number(v.exitCode)<0||Number(v.exitCode)>255))||(v.signal!==undefined&&(typeof v.signal!=="string"||!/^SIG[A-Z0-9]{1,12}$/.test(v.signal)))||!Array.isArray(v.stderrTail)||v.stderrTail.length>12||v.stderrTail.some(x=>typeof x!=="string"||x.length>512||/[\r\n]/.test(x)))throw new ExecutorProtocolError();return v}
 function storageDiagnostic(value:unknown){const v=exact(value,["codexHomeFilesystemClass","sqliteHomeConfigured","sqliteHomeFilesystemClass","sqliteHomeReadable","sqliteHomeWritable","tmpWritable","runMounted","backupDirectoryReadable","backupDirectoryWritable"],["reason","backupDirectoryState"]);if(v.backupDirectoryState!==undefined&&!["ready","not_initialized","unavailable"].includes(String(v.backupDirectoryState))||![v.codexHomeFilesystemClass,v.sqliteHomeFilesystemClass].every(x=>["local","network","unknown"].includes(String(x)))||["sqliteHomeConfigured","sqliteHomeReadable","sqliteHomeWritable","tmpWritable","runMounted","backupDirectoryReadable","backupDirectoryWritable"].some(k=>typeof v[k]!=="boolean")||(v.reason!==undefined&&v.reason!=="network_filesystem_unsupported_for_sqlite"))throw new ExecutorProtocolError();return v}
 function authEnvironment(value:unknown){const v=value as Record<string,unknown>,required=["runnerReachable","codexAppServerReady","codexVersionMatchesExpected","codexNativeLibc","codexAddressPolicyApplies","customCaSource","systemCaBundlePresent","systemCaBundleReadable","systemCaBundleNonEmpty","httpProxyConfigured","httpsProxyConfigured","allProxyConfigured","noProxyConfigured","dnsResolution","ipv4Available","ipv6Available","systemResolverFirstFamily","runnerAddressPolicy","runnerAddressPolicyEffective","kernelIpv6Disabled","ipv4TcpConnectivity","ipv6TcpConnectivity","ipv4TlsConnectivity","ipv6TlsConnectivity","deviceAuthRoute","codexHomeReadable","codexHomeWritable","summary"],optional=["storage","appServerStartup","codexVersion","customCaFileReadable","ipv4TcpFailureReason","ipv6TcpFailureReason","ipv4TlsFailureReason","ipv6TlsFailureReason"];exact(value,required,optional);const booleans=["codexAppServerReady","codexVersionMatchesExpected","systemCaBundlePresent","systemCaBundleReadable","systemCaBundleNonEmpty","httpProxyConfigured","httpsProxyConfigured","allProxyConfigured","noProxyConfigured","ipv4Available","ipv6Available","kernelIpv6Disabled","codexHomeReadable","codexHomeWritable"],connectivity=new Set(["ok","timeout","failed","unavailable"]),reasons=new Set(["network_unreachable","address_unavailable","connection_refused","connection_reset","certificate","tls_protocol","timeout","other"]),route=exact(v.deviceAuthRoute,["responseReceived"],["status"]);if(v.storage!==undefined)storageDiagnostic(v.storage);if(v.appServerStartup!==undefined)startupDiagnostic(v.appServerStartup);if(v.runnerReachable!==true||booleans.some(k=>typeof v[k]!=="boolean")||(v.codexVersion!==undefined&&(typeof v.codexVersion!=="string"||!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(v.codexVersion)))||!["glibc","musl","unknown"].includes(String(v.codexNativeLibc))||(v.codexAddressPolicyApplies!==null&&typeof v.codexAddressPolicyApplies!=="boolean")||!["none","codex_ca_certificate","ssl_cert_file"].includes(String(v.customCaSource))||!["ok","failed"].includes(String(v.dnsResolution))||!["ipv4","ipv6","none"].includes(String(v.systemResolverFirstFamily))||!["system_default","ipv4_preferred"].includes(String(v.runnerAddressPolicy))||(v.runnerAddressPolicyEffective!==null&&typeof v.runnerAddressPolicyEffective!=="boolean")||![v.ipv4TcpConnectivity,v.ipv6TcpConnectivity,v.ipv4TlsConnectivity,v.ipv6TlsConnectivity].every(x=>connectivity.has(String(x)))||![v.ipv4TcpFailureReason,v.ipv6TcpFailureReason,v.ipv4TlsFailureReason,v.ipv6TlsFailureReason].every(x=>x===undefined||reasons.has(String(x)))||typeof route.responseReceived!=="boolean"||(route.status!==undefined&&(!Number.isInteger(route.status)||Number(route.status)<100||Number(route.status)>599))||!Array.isArray(v.summary)||v.summary.length>20||v.summary.some(x=>typeof x!=="string"||x.length>240))throw new ExecutorProtocolError();return v as unknown as AuthEnvironmentDiagnostics}
+const executorErrors=new Set(["runner_busy","backup_not_found","invalid_backup","sqlite_backup_failed","sqlite_backup_insufficient_space","app_server_shutdown_unconfirmed","restore_failed_rolled_back","restore_rollback_failed","sqlite_restore_cleanup_failed","sqlite_home_not_configured","backup_inventory_unavailable","codex_auth_unavailable","codex_logout_failed","app_server_unavailable","workspace_unavailable","workspace_outside_root","workspace_not_ready",
+ "environment_not_ready","read_only_not_supported","invalid_request","runner_internal_error"]);
+
 export class RemoteExecutorClient implements AppServerClient{
  private uncertain?:()=>Promise<void>;private readonly reconcileAfterMs=10_000;private readonly base:string;private readonly signingPrivateKey:string;private generation?:string;private readonly timeouts:{requestMs:number;storageMs:number};
  constructor(base:string,signingPrivateKey:string,generation?:string,timeouts={requestMs:EXECUTOR_REQUEST_TIMEOUT_MS,storageMs:EXECUTOR_STORAGE_OPERATION_TIMEOUT_MS}){this.base=base;this.signingPrivateKey=signingPrivateKey;this.generation=generation;this.timeouts=timeouts}
  setUncertainExecutionHandler(handler:()=>Promise<void>){this.uncertain=handler}
- private async request(path:string,method="GET",payload?:unknown,timeoutMs=this.timeouts.requestMs){const signal=AbortSignal.timeout(timeoutMs),bodyText=payload===undefined?undefined:JSON.stringify(payload),raw=Buffer.from(bodyText??"","utf8"),auth=executorRequestHeaders(this.signingPrivateKey,method,path,raw);let response:Response;try{response=await fetch(new URL(path,this.base),{method,headers:{accept:"application/json","x-adt-runner-diagnostics":"1","x-adt-runner-job-evidence":"1",...auth,...(payload===undefined?{}:{"content-type":"application/json"})},body:bodyText,redirect:"manual",signal})}catch{throw new ExecutorTransportError(signal.aborted)}if(response.status>=300&&response.status<400)throw new ExecutorProtocolError();if(Number(response.headers.get("content-length")??0)>MAX_RESPONSE||!response.headers.get("content-type")?.toLowerCase().startsWith("application/json"))throw new ExecutorProtocolError();let text:string;try{text=await response.text()}catch{throw new ExecutorTransportError(signal.aborted)}if(Buffer.byteLength(text)>MAX_RESPONSE)throw new ExecutorProtocolError();let value:unknown;try{value=JSON.parse(text)}catch{throw new ExecutorProtocolError()}if(!response.ok){const error=exact(value,["error"],["failureCause","incidentId","exitCode","upstreamHttpStatus","jsonRpcCode","deviceAuthReason","origin","secondaryCause"]);if(response.status===401)throw new SafeError("unauthorized",401,{origin:"executor",failureCause:"executor_authentication_rejected",upstreamHttpStatus:401});if(response.status===404&&error.error==="not_found")throw new ExecutorGenerationError();if(typeof error.error==="string"&&new Set(["runner_busy","backup_not_found","invalid_backup","sqlite_backup_failed","sqlite_backup_insufficient_space","app_server_shutdown_unconfirmed","restore_failed_rolled_back","restore_rollback_failed","sqlite_restore_cleanup_failed","sqlite_home_not_configured","backup_inventory_unavailable","codex_auth_unavailable","codex_logout_failed","app_server_unavailable","workspace_unavailable","workspace_outside_root","workspace_not_ready",
- "environment_not_ready","read_only_not_supported","invalid_request","runner_internal_error"]).has(error.error)&&[400,403,404,409,500,503].includes(response.status))throw new SafeError(error.error,response.status,readSafeRunnerErrorDetails(error));throw new ExecutorTransportError()}return value}
+ private async request(path:string,method="GET",payload?:unknown,timeoutMs=this.timeouts.requestMs){
+  const signal=AbortSignal.timeout(timeoutMs),bodyText=payload===undefined?undefined:JSON.stringify(payload);
+  const raw=Buffer.from(bodyText??"","utf8"),auth=executorRequestHeaders(this.signingPrivateKey,method,path,raw);
+  let response:Response;
+  try{
+   response=await fetch(new URL(path,this.base),{method,headers:{
+    accept:"application/json","x-adt-runner-diagnostics":"1","x-adt-runner-job-evidence":"1",...auth,
+    ...(payload===undefined?{}:{"content-type":"application/json"}),
+   },body:bodyText,redirect:"manual",signal});
+  }catch{
+   throw new ExecutorTransportError(signal.aborted);
+  }
+  const upstreamHttpStatus=response.status;
+  if(upstreamHttpStatus===401){
+   void response.body?.cancel().catch(()=>undefined);
+   throw new SafeError("unauthorized",401,{origin:"executor",failureCause:"executor_authentication_rejected",upstreamHttpStatus});
+  }
+  let value:unknown;
+  try{
+   value=await readRunnerResponseJson(response,MAX_RESPONSE);
+  }catch(error){
+   if(signal.aborted)throw new ExecutorTransportError(true,{upstreamHttpStatus});
+   if(!(error instanceof RunnerResponseError))throw new ExecutorProtocolError("executor_response_invalid",upstreamHttpStatus);
+   if(error.causeCode==="runner_response_body_unreadable"){
+    throw new ExecutorTransportError(false,{failureCause:error.causeCode,upstreamHttpStatus});
+   }
+   throw new ExecutorProtocolError(error.causeCode,upstreamHttpStatus);
+  }
+  if(response.ok)return value;
+  const error=exact(value,["error"],[
+   "failureCause","incidentId","exitCode","upstreamHttpStatus","jsonRpcCode","deviceAuthReason","origin","secondaryCause",
+  ]);
+  if(upstreamHttpStatus===404&&error.error==="not_found")throw new ExecutorGenerationError();
+  if(typeof error.error==="string"&&executorErrors.has(error.error)&&[400,403,404,409,500,503].includes(upstreamHttpStatus)){
+   throw new SafeError(error.error,upstreamHttpStatus,readSafeRunnerErrorDetails(error));
+  }
+  throw new ExecutorTransportError(false,{failureCause:"executor_http_rejected",upstreamHttpStatus});
+ }
  private observe(value:string){if(this.generation&&this.generation!==value)throw new ExecutorGenerationError();this.generation=value}
  async readiness(){try{const s=status(await this.request("/internal/v1/status"));this.observe(s.generation);return s.healthy}catch{return false}}
  async status(){const v=exact(await this.request("/internal/v1/account"),["account"]);if(v.account!==null){const account=exact(v.account,[],["type","authMode","planType"]);for(const value of Object.values(account))safeString(value,80)}return v}
@@ -101,13 +149,44 @@ export class RemoteExecutorClient implements AppServerClient{
  async executionBoundaryDiagnostics(environmentKey:string,sandbox:"read-only"|"workspace-write"){const current=await this.executorStatus(),wrapper=exact(await this.request("/internal/v1/diagnostics/execution-boundary","POST",{environmentKey,sandbox}),["generation","diagnostics"]);if(id(wrapper.generation)!==current.generation)throw new ExecutorGenerationError();return boundary(wrapper.diagnostics)}
  async authEnvironmentDiagnostics(){const current=await this.executorStatus(),wrapper=exact(await this.request("/internal/v1/diagnostics/auth-environment"),["generation","diagnostics"]);if(id(wrapper.generation)!==current.generation)throw new ExecutorGenerationError();return authEnvironment(wrapper.diagnostics)}
  async sqliteStorage(){const wrapper=exact(await this.request("/internal/v1/sqlite-storage"),["generation","status","backups"]);this.observe(id(wrapper.generation));if(!Array.isArray(wrapper.backups)||wrapper.backups.length>365)throw new ExecutorProtocolError();return{status:storageStatus(wrapper.status),backups:wrapper.backups.map(backupMetadata)}}
- async createSqliteBackup(){try{const wrapper=exact(await this.request("/internal/v1/sqlite-storage/backups","POST",undefined,this.timeouts.storageMs),["generation","backup"]);this.observe(id(wrapper.generation));return backupMetadata(wrapper.backup)}catch(error){if(error instanceof ExecutorTransportError){await this.sqliteStorage().catch(()=>undefined);throw new SafeError("storage_operation_result_unknown",503)}throw error}}
- async restoreSqliteBackup(backupId:string){try{const wrapper=exact(await this.request("/internal/v1/sqlite-storage/restore","POST",{backupId},this.timeouts.storageMs),["generation","backupId","rollbackOccurred"]);this.observe(id(wrapper.generation));if(typeof wrapper.backupId!=="string"||!/^b-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$/.test(wrapper.backupId)||typeof wrapper.rollbackOccurred!=="boolean")throw new ExecutorProtocolError();return{backupId:wrapper.backupId,rollbackOccurred:wrapper.rollbackOccurred}}catch(error){if(error instanceof ExecutorTransportError){await this.sqliteStorage().catch(()=>undefined);throw new SafeError("storage_operation_result_unknown",503)}throw error}}
+ async createSqliteBackup(){try{const wrapper=exact(await this.request("/internal/v1/sqlite-storage/backups","POST",undefined,this.timeouts.storageMs),["generation","backup"]);this.observe(id(wrapper.generation));return backupMetadata(wrapper.backup)}catch(error){if(error instanceof ExecutorTransportError){await this.sqliteStorage().catch(()=>undefined);throw new SafeError("storage_operation_result_unknown",503,error.details)}throw error}}
+ async restoreSqliteBackup(backupId:string){try{const wrapper=exact(await this.request("/internal/v1/sqlite-storage/restore","POST",{backupId},this.timeouts.storageMs),["generation","backupId","rollbackOccurred"]);this.observe(id(wrapper.generation));if(typeof wrapper.backupId!=="string"||!/^b-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$/.test(wrapper.backupId)||(backupId!=="latest"&&wrapper.backupId!==backupId)||wrapper.rollbackOccurred!==false)throw new ExecutorProtocolError();return{backupId:wrapper.backupId,rollbackOccurred:false}}catch(error){if(error instanceof ExecutorTransportError){await this.sqliteStorage().catch(()=>undefined);throw new SafeError("storage_operation_result_unknown",503,error.details)}throw error}}
  async executorStatus(){const value=status(await this.request("/internal/v1/status"));this.generation=value.generation;return value}
  async observeWorkflowTurn(generation:string,executionId:string):Promise<WorkflowTurnResult>{let lostAt:number|undefined,escalated=false;for(;;){await new Promise(r=>setTimeout(r,250));let value:unknown;try{value=await this.request(`/internal/v1/executions/${executionId}`);lostAt=undefined}catch(error){if(error instanceof ExecutorGenerationError)return{ok:false,reason:"runner_restarted"};if(error instanceof ExecutorTransportError||error instanceof ExecutorProtocolError){lostAt??=Date.now();try{const current=status(await this.request("/internal/v1/status"));if(current.generation!==generation)return{ok:false,reason:"runner_restarted"}}catch(statusError){if(!(statusError instanceof ExecutorTransportError)&&!(statusError instanceof ExecutorProtocolError))throw statusError}if(!escalated&&Date.now()-lostAt>=this.reconcileAfterMs){escalated=true;await this.uncertain?.().catch(()=>{})}continue}throw error}const v=exact(value,["executionId","generation","state","startedAt","updatedAt","activityCount"],["result","threadId","turnId"]);if(id(v.executionId)!==executionId||id(v.generation)!==generation)return{ok:false,reason:"runner_restarted"};if(!["running","cancelling","completed","failed","cancelled"].includes(String(v.state))||!Number.isInteger(v.activityCount)||Number(v.activityCount)<0||Number(v.activityCount)>1_000_000||typeof v.startedAt!=="string"||typeof v.updatedAt!=="string"||!Number.isFinite(Date.parse(v.startedAt))||!Number.isFinite(Date.parse(v.updatedAt)))throw new ExecutorProtocolError();if(v.state==="running"||v.state==="cancelling")continue;if(!v.result||typeof v.result!=="object")return{ok:false,reason:"turn_failed"};const raw=v.result as Record<string,unknown>,success=raw.ok===true,result=exact(raw,success?["ok","outputText","threadId","turnId"]:["ok","reason"],success?[]:["threadId","turnId","diagnostic"]) as unknown as WorkflowTurnResult;if(!result.ok&&result.diagnostic!==undefined&&!parseRunnerJobDiagnostic(result.diagnostic))throw new ExecutorProtocolError();if(result.ok){if(typeof result.outputText!=="string"||Buffer.byteLength(result.outputText)>262_144||!safeString(result.threadId,256)||!safeString(result.turnId,256))throw new ExecutorProtocolError()}else if(!["thread_start_failed","turn_start_failed","turn_start_ambiguous","turn_failed","interaction_required","output_too_large","runner_restarted","conversation_unavailable"].includes(result.reason)||(result.threadId!==undefined&&!safeString(result.threadId,256))||(result.turnId!==undefined&&!safeString(result.turnId,256)))throw new ExecutorProtocolError();return result}}
- private async reconcileAmbiguousStart(generation:string):Promise<WorkflowTurnResult>{const lostAt=Date.now();let escalated=false;for(;;){await new Promise(resolve=>setTimeout(resolve,250));try{const current=status(await this.request("/internal/v1/status"));if(current.generation!==generation)return{ok:false,reason:"runner_restarted"};if(current.activeExecutionId===null)return{ok:false,reason:"turn_start_failed"}}catch(error){if(error instanceof ExecutorGenerationError)return{ok:false,reason:"runner_restarted"};if(!(error instanceof ExecutorTransportError)&&!(error instanceof ExecutorProtocolError))throw error}if(!escalated&&Date.now()-lostAt>=this.reconcileAfterMs){escalated=true;await this.uncertain?.().catch(()=>{})}}}
+ private async reconcileAmbiguousStart(
+  generation:string,
+  primary:ExecutorTransportError|ExecutorProtocolError,
+ ):Promise<WorkflowTurnResult>{
+  const lostAt=Date.now();
+  let escalated=false;
+  let secondaryCause:RunnerFailureCause|undefined;
+  const unconfirmed=(reason:"runner_restarted"|"turn_start_ambiguous"):WorkflowTurnResult=>{
+   const {failureCause,upstreamHttpStatus}=primary.details;
+   return {ok:false,reason,diagnostic:{
+    origin:"executor",cause:failureCause??"job_reconciliation_failed",executionOutcome:"unconfirmed",
+    ...(upstreamHttpStatus!==undefined?{upstreamHttpStatus}:{}),...(secondaryCause?{secondaryCause}:{}),
+   }};
+  };
+  for(;;){
+   await new Promise(resolve=>setTimeout(resolve,250));
+   try{
+    const current=status(await this.request("/internal/v1/status"));
+    if(current.generation!==generation)return unconfirmed("runner_restarted");
+    // Observing an idle executor after a lost receipt cannot identify the submitted execution.
+    if(current.activeExecutionId===null)return unconfirmed("turn_start_ambiguous");
+   }catch(error){
+    if(error instanceof ExecutorGenerationError)return unconfirmed("runner_restarted");
+    if(!(error instanceof ExecutorTransportError)&&!(error instanceof ExecutorProtocolError))throw error;
+    secondaryCause=error.details.failureCause;
+   }
+   if(!escalated&&Date.now()-lostAt>=this.reconcileAfterMs){
+    escalated=true;
+    await this.uncertain?.().catch(()=>{secondaryCause??="job_reconciliation_failed"});
+   }
+  }
+ }
  async reconcileUnknownExecution():Promise<WorkflowTurnResult>{let observedGeneration:string|undefined,escalated=false;const started=Date.now();for(;;){try{const current=status(await this.request("/internal/v1/status"));observedGeneration??=current.generation;if(current.generation!==observedGeneration||current.activeExecutionId===null)return{ok:false,reason:"runner_restarted"}}catch(error){if(!(error instanceof ExecutorTransportError)&&!(error instanceof ExecutorProtocolError)&&!(error instanceof ExecutorGenerationError))throw error}if(!escalated&&Date.now()-started>=this.reconcileAfterMs){escalated=true;await this.uncertain?.().catch(()=>{})}await new Promise(resolve=>setTimeout(resolve,250))}}
- async runWorkflowTurn(input:Parameters<NonNullable<AppServerClient["runWorkflowTurn"]>>[0]){const current=await this.executorStatus();try{const start=exact(await this.request("/internal/v1/executions","POST",input),["executionId","generation"]),executionId=id(start.executionId),generation=id(start.generation);if(generation!==current.generation)return{ok:false,reason:"runner_restarted"} as WorkflowTurnResult;this.observe(generation);input.onStarted?.(generation,executionId);return await this.observeWorkflowTurn(generation,executionId)}catch(error){if(error instanceof ExecutorGenerationError)return{ok:false,reason:"runner_restarted"} as WorkflowTurnResult;if(error instanceof ExecutorTransportError||error instanceof ExecutorProtocolError)return this.reconcileAmbiguousStart(current.generation);throw error}}
+ async runWorkflowTurn(input:Parameters<NonNullable<AppServerClient["runWorkflowTurn"]>>[0]){const current=await this.executorStatus();try{const start=exact(await this.request("/internal/v1/executions","POST",input),["executionId","generation"]),executionId=id(start.executionId),generation=id(start.generation);if(generation!==current.generation)return{ok:false,reason:"runner_restarted"} as WorkflowTurnResult;this.observe(generation);input.onStarted?.(generation,executionId);return await this.observeWorkflowTurn(generation,executionId)}catch(error){if(error instanceof ExecutorGenerationError)return{ok:false,reason:"runner_restarted"} as WorkflowTurnResult;if(error instanceof ExecutorTransportError||error instanceof ExecutorProtocolError)return this.reconcileAmbiguousStart(current.generation,error);throw error}}
 
  async interruptWorkflowTurn(generation:string,executionId:string){try{const v=exact(await this.request(`/internal/v1/executions/${executionId}/cancel`,"POST"),["executionId","generation","state"]);if(id(v.executionId)!==executionId||id(v.generation)!==generation||!["running","cancelling","completed","failed","cancelled"].includes(String(v.state)))throw new ExecutorProtocolError()}catch(error){if(error instanceof ExecutorGenerationError)throw new SafeError("execution_unavailable",503,{origin:"executor",failureCause:"job_reconciliation_failed"});throw error}}
  async close(){}

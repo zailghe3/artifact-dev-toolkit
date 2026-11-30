@@ -5,6 +5,7 @@ export const runnerFailureCauses = [
  "app_server_rpc_timeout", "app_server_rpc_rejected", "app_server_rpc_response_invalid", "app_server_authentication_required",
  "executor_transport_failed", "executor_request_timeout", "executor_response_invalid", "executor_authentication_rejected",
  "runner_response_json_invalid", "runner_response_too_large", "runner_response_body_unreadable", "runner_response_schema_invalid",
+ "runner_response_redirected", "runner_response_media_type_invalid", "executor_http_rejected",
  "repository_manager_transport_failed", "repository_manager_timeout", "repository_manager_response_invalid",
  "repository_manager_authentication_rejected", "repository_preparation_failed", "repository_revision_changed",
  "repository_inspection_failed", "repository_publication_failed", "repository_cleanup_failed", "repository_readiness_unavailable",

@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useRef, useState } from "react";
 import { runtimeManagementDiagnosticSchema, type RuntimeManagementDiagnostic } from "@/adt-runtime/src/runtime-control-contract";
+import { apiErrorMessage, apiRequest } from "@/lib/api-request";
 import type { ADTRuntimeDiagnostic } from "@/lib/adt-runtime-client";
 import type { Observation as PassiveObservation } from "@/lib/diagnostic-observations";
 import type { SafeDiagnosticReportInput } from "@/lib/diagnostic-reports";
@@ -75,14 +76,12 @@ export function ADTRuntimeExecutionPathDiagnostic({ domain, report, scope }: {
     setError("");
     context.setObservation(undefined);
     try {
-      const response = await fetch("/api/workflow-connections/adt-runtime/execution-path", {
+      const diagnostic = await apiRequest("/api/workflow-connections/adt-runtime/execution-path", {
         method: "POST", signal: AbortSignal.timeout(40_000), headers: { "content-type": "application/json" }, body: "{}",
-      });
-      if (!response.ok) throw new Error();
-      const diagnostic = runtimeManagementDiagnosticSchema.parse(await response.json());
+      }, undefined, { readOnly: true, schema: runtimeManagementDiagnosticSchema, maxBytes: 32_768 });
       context.setObservation({ diagnostic, observedAt: new Date().toISOString(), scope });
-    } catch {
-      setError("The execution path diagnostic could not be completed.");
+    } catch (failure) {
+      setError(apiErrorMessage(failure, "The execution path diagnostic could not be completed."));
     } finally {
       inFlight.current = false;
       setBusy(false);

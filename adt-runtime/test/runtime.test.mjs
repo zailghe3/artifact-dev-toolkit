@@ -188,3 +188,27 @@ test('Runtime management preserves known operation codes and keeps internal fail
   }
   assert.doesNotMatch(JSON.stringify(logs), /private-credential-reference|private workflow input|SELECT|internal_provider_marker/);
 });
+
+test('Runtime key reads distinguish unavailable storage from invalid protected key data', async () => {
+  const { mkdtemp, rm, symlink, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { loadRuntimeRootKey, loadRuntimeWrappingPrivateKey } = await import('../dist/runtime-key.js');
+  const directory = await mkdtemp(join(tmpdir(), 'adt-runtime-key-observation-'));
+  const key = join(directory, 'root.key');
+  try {
+    await assert.rejects(loadRuntimeRootKey(key, false), { code: 'root_key_missing' });
+    await assert.rejects(loadRuntimeRootKey(join(directory, 'x'.repeat(300)), false), { code: 'root_key_storage_unavailable' });
+    await writeFile(join(directory, 'invalid'), 'synthetic-private-key-data', { mode: 0o600 });
+    await symlink(join(directory, 'invalid'), key);
+    await assert.rejects(loadRuntimeRootKey(key, false), { code: 'root_key_invalid' });
+    await writeFile(join(directory, 'wrapping.pem'), 'synthetic-private-key-data', { mode: 0o600 });
+    await assert.rejects(loadRuntimeWrappingPrivateKey(key), error => {
+      assert.equal(error.message, 'private_key_invalid');
+      assert.doesNotMatch(String(error.stack), /synthetic-private-key-data/);
+      return true;
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
