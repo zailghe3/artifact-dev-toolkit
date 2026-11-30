@@ -7,6 +7,7 @@ import {approvedOllamaConfiguration,ollamaChatRejection,ollamaToolCapability} fr
 import {anthropicMessagesRejection} from "./anthropic-messages.js";
 import {parseOllamaConfiguration} from "./ollama-configuration.js";
 import {RuntimeFailure} from "./provider-execution.js";
+import {classifyTransportException} from "./transport-diagnostics.js";
 import {openAIModelCompatibilityIssue,openAIRequestRejection,openAIReasoningEfforts,openAIVerbosities} from "./openai-model-policy.js";
 import {z} from "zod";
 const invalid=()=>new RuntimeFailure("malformed_response","The provider returned an unsupported or uncorrelatable response.",{cause:"response_schema_invalid"});
@@ -79,9 +80,14 @@ export async function progressAgentModel(input:ModelProgress,credential:string,a
    if(error instanceof SyntaxError||error instanceof UserError)throw invalid();
    if(error instanceof OpenAI.APIError&&error.status!==undefined&&[400,401,403,404,422,429].includes(error.status)){
     const issue=openAIRequestRejection(error.status,error.error,"chat-completions");
-    throw issue?new RuntimeFailure(issue.category,issue.safeMessage):providerHttpFailure(error.status);
+    throw issue?new RuntimeFailure(issue.category,issue.safeMessage,{cause:"http_rejected",upstreamStatus:error.status}):providerHttpFailure(error.status);
    }
-   throw new RuntimeFailure("provider_start_ambiguous","The model request outcome is uncertain; ADT will not repeat it automatically.")}finally{await provider.close().catch(()=>undefined)}
+   const {reason}=classifyTransportException(error);
+   const upstreamStatus=error instanceof OpenAI.APIError?error.status:undefined;
+   throw new RuntimeFailure("provider_start_ambiguous","The model request outcome is uncertain.",{
+    cause:upstreamStatus===undefined?reason:"http_rejected",upstreamStatus,outcome:"unconfirmed",
+   });
+  }finally{await provider.close().catch(()=>undefined)}
  }else if(request.provider==="anthropic-messages"){
   const messages:Array<{role:string;content:unknown[]}>=[];
   for(const turn of request.conversation){if(turn.role==="tool"){const content={type:"tool_result",tool_use_id:turn.callId,content:turn.text,...(turn.denied?{is_error:true}:{})};if(messages.at(-1)?.role==="user")messages.at(-1)!.content.push(content);else messages.push({role:"user",content:[content]})}else if(turn.role==="user")messages.push({role:"user",content:[{type:"text",text:turn.text}]});else messages.push({role:"assistant",content:[...(turn.text?[{type:"text",text:turn.text}]:[]),...turn.calls.map(call=>({type:"tool_use",id:call.id,name:call.name,input:call.arguments}))]})}

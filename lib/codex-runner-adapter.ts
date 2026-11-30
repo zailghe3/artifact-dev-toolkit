@@ -28,7 +28,7 @@ export class CodexRunnerAdapter implements AgentProviderAdapter{
  async validateConnection(value:ConnectionDescriptor){return value.adapter===this.kind&&value.enabled?{ok:true as const}:{ok:false as const,safeMessage:"The Codex Runner connection is unavailable."}}
  private gateway(invocation:AdapterInvocation){if(!invocation.connection.enabled||invocation.connection.adapter!==this.kind)throw failure("connection_unavailable");return gatewayFromConnection(invocation.connection)}
  private result(job:RunnerJob):Awaited<ReturnType<AgentProviderAdapter["check"]>>{
-  if(job.state==="queued"||job.state==="running")return {state:"pending",pollAfterMs:3000};
+  if(job.state==="queued"||job.state==="running")return {state:"pending",pollAfterMs:3000,providerState:job.state};
   if(job.state==="completed")return {state:"completed",outputText:job.outputText};
   const diagnostic:WorkflowOperationDiagnostic|undefined=job.diagnostic?
    {component:"codex_runner",operation:"provider_poll",runner:job.diagnostic}:undefined;
@@ -37,23 +37,40 @@ export class CodexRunnerAdapter implements AgentProviderAdapter{
   return {state:"failed",category:mapped.category,retryable:false,safeMessage:mapped.message,diagnostic};
  }
  async start(invocation:AdapterInvocation){const parsed=codexRunnerOptionsSchema.parse(invocation.providerOptions),managedGit=parsed.managedGit,options={...parsed};delete options.managedGit;delete options.continueFrom;const prompt=`${invocation.masterPrompt}\n\nTask:\n\n${invocation.inputText}`;try{let managedTask:{taskId:string;credential:string;sourceBranch?:string;expectedSourceRevision?:string;expectedBaseRevision?:string;expectedRepository:{owner:string;repo:string;baseBranch:string}}|undefined;const context=invocation.managedCodeRepositoryContext;if(managedGit){if(!context||context.environmentKey!==parsed.environmentKey)throw failure("permission_denied","The workflow has no authorised managed code repository context.");const config=getGitHubAppIdentityConfig();const appJwt=await createGitHubAppJwt(config.appId,config.privateKey),credential=await mintInstallationToken(context.installationId,context.repositoryId,appJwt,"read"),pins=invocation.connection.privateOptions as {sourceBranch?:string;expectedSourceRevision?:string;expectedBaseRevision?:string}|undefined,bytes=new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(`${invocation.runId}:${invocation.stepId}:${invocation.iteration}`))),taskId=[...bytes].slice(0,16).map(v=>v.toString(16).padStart(2,"0")).join("");managedTask={taskId,credential:credential.token,...(pins?.sourceBranch?{sourceBranch:pins.sourceBranch}:{}),...(pins?.expectedSourceRevision?{expectedSourceRevision:pins.expectedSourceRevision}:{}),...(pins?.expectedBaseRevision?{expectedBaseRevision:pins.expectedBaseRevision}:{}),expectedRepository:{owner:context.owner,repo:context.repository,baseBranch:context.baseBranch}}}const job=await this.gateway(invocation).start({idempotencyKey:invocation.idempotencyKey,prompt,...options,...(invocation.conversationRef?{conversationRef:invocation.conversationRef}:{}),...(managedTask?{managedTask}:{})});if(job.state==="queued"||job.state==="running")return{state:"pending" as const,taskId:job.jobId,pollAfterMs:3000};if(job.state==="completed")return{state:"completed" as const,outputText:job.outputText};const result=this.result(job);if(result.state==="failed")throw failure(result.category,result.safeMessage,undefined,false,result.diagnostic)}catch(error){throw this.map(error)}throw failure("internal_error")}
- async check(taskId:string,invocation:AdapterInvocation){try{return this.result(await this.gateway(invocation).get(taskId))}catch(error){if(error instanceof RunnerGatewayError&&["runner_unavailable","invalid_response"].includes(error.code))return{state:"pending" as const,pollAfterMs:5000,providerState:"runner_status_temporarily_unavailable"};throw this.map(error)}}
+ async check(taskId:string,invocation:AdapterInvocation):ReturnType<AgentProviderAdapter["check"]>{
+  try{
+   return this.result(await this.gateway(invocation).get(taskId));
+  }catch(error){
+   if(error instanceof RunnerGatewayError&&["runner_unavailable","invalid_response"].includes(error.code)){
+    return {state:"pending",pollAfterMs:5000,providerState:"runner_status_temporarily_unavailable",
+     diagnostic:{...this.requestDiagnostic(error,"provider_poll"),outcome:"unconfirmed"}};
+   }
+   throw this.map(error,"provider_poll");
+  }
+ }
  async cancel(taskId:string,invocation:AdapterInvocation):ReturnType<NonNullable<AgentProviderAdapter["cancel"]>>{
   let value;
-  try{value=await this.gateway(invocation).cancel(taskId)}catch(error){throw this.map(error)}
+  try{value=await this.gateway(invocation).cancel(taskId)}catch(error){throw this.map(error,"provider_cancel")}
   const state=value.state==="cancellation_pending"||value.state==="cancelled"?value.state:
    value.state==="completed"||value.state==="failed"?"already_terminal":undefined;
   if(!state)throw failure("malformed_response");
   return value.diagnostic?{state,diagnostic:{component:"codex_runner",operation:"provider_cancel",runner:value.diagnostic}}:state;
  }
- private map(error:unknown):ClassifiedFailure {
+ private requestDiagnostic(error:RunnerGatewayError,operation:WorkflowOperationDiagnostic["operation"]):WorkflowOperationDiagnostic{
+  const transport=error.transportDiagnostics;
+  return {component:"codex_runner",operation,transport,
+   stage:transport?.outcome==="response_received"||error.code==="invalid_response"?"response":transport?"dispatch":undefined,
+   runnerRequest:Object.keys(error.evidence).length?error.evidence:undefined,
+   outcome:error.ambiguous?"unconfirmed":undefined};
+ }
+ private map(error:unknown,operation:WorkflowOperationDiagnostic["operation"]="provider_start"):ClassifiedFailure {
   if(error&&typeof error==="object"&&"category" in error)return error as ClassifiedFailure;
   if(!(error instanceof RunnerGatewayError))return failure("internal_error");
-  const diagnostic:WorkflowOperationDiagnostic={component:"codex_runner",operation:"provider_start",
-   transport:error.transportDiagnostics,runnerRequest:error.evidence,outcome:error.ambiguous?"unconfirmed":undefined};
+  const diagnostic=this.requestDiagnostic(error,operation);
   const classified=(category:FailureCategory,safeMessage?:string,retryable?:boolean)=>
    failure(category,safeMessage,error.transportDiagnostics,retryable,diagnostic);
   if(error.code==="conversation_unavailable")return classified("conversation_unavailable","The selected Codex conversation is no longer available to continue.",false);
+  if(error.code==="connection_unavailable")return classified("connection_unavailable",undefined,false);
   if(error.code==="authentication_failed")return classified("authentication_failed");
   if(error.code==="provider_start_ambiguous")return classified("provider_start_ambiguous",undefined,false);
   if(["runner_busy","runner_unavailable"].includes(error.code)){

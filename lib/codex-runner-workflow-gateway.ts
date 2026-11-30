@@ -62,13 +62,36 @@ export class CodexRunnerWorkflowGateway{
    const code=wireCode==="unauthorized"?"authentication_failed":wireCode??"runner_unavailable";
    throw new RunnerGatewayError(code,mutation&&!requestRejected,diagnostics,readRunnerFailureEvidence(raw));
   }
-  return value;
+  return {value,diagnostics};
  }
- async managedRepository(environmentKey:string):Promise<ManagedRepositoryDescriptor>{const value=await this.request(`/v1/environments/${encodeURIComponent(environmentKey)}/managed-repository`);if(!value||typeof value!=="object"||Array.isArray(value))throw new RunnerGatewayError("invalid_response");const v=value as Record<string,unknown>,keys=["environmentKey","managed","owner","repository","baseBranch"];if(Object.keys(v).length!==keys.length||Object.keys(v).some(k=>!keys.includes(k))||v.environmentKey!==environmentKey||v.managed!==true||![v.owner,v.repository,v.baseBranch].every(item=>typeof item==="string"&&item.length>0&&item.length<=100))throw new RunnerGatewayError("invalid_response");return v as ManagedRepositoryDescriptor}
- async start(input:{idempotencyKey:string;environmentKey:string;prompt:string;model?:string;reasoningEffort?:string;conversationRef?:string;managedTask?:{taskId:string;credential:string;sourceBranch?:string;expectedSourceRevision?:string;expectedBaseRevision?:string;expectedRepository:{owner:string;repo:string;baseBranch:string}}}){try{if(input.conversationRef){const capability=await this.request("/v1/capabilities") as Record<string,unknown>;if(capability.conversationContinuation!==true)throw new RunnerGatewayError("conversation_unavailable")}const value=await this.request("/v1/jobs",{method:"POST",body:JSON.stringify(input)},true);
- try{return this.job(value)}catch{throw new RunnerGatewayError("invalid_response",true,undefined,{origin:"runner",failureCause:"runner_response_schema_invalid"})}}catch(error){if(!(error instanceof RunnerGatewayError)||!error.ambiguous)throw error;const found=await this.lookup(input.idempotencyKey).catch(()=>undefined);if(found)return found;throw new RunnerGatewayError("provider_start_ambiguous",true,error.transportDiagnostics,error.evidence)}}
+ async managedRepository(environmentKey:string):Promise<ManagedRepositoryDescriptor>{const {value,diagnostics}=await this.request(`/v1/environments/${encodeURIComponent(environmentKey)}/managed-repository`),invalid=()=>new RunnerGatewayError("invalid_response",false,diagnostics,{origin:"runner",failureCause:"runner_response_schema_invalid"});if(!value||typeof value!=="object"||Array.isArray(value))throw invalid();const v=value as Record<string,unknown>,keys=["environmentKey","managed","owner","repository","baseBranch"];if(Object.keys(v).length!==keys.length||Object.keys(v).some(k=>!keys.includes(k))||v.environmentKey!==environmentKey||v.managed!==true||![v.owner,v.repository,v.baseBranch].every(item=>typeof item==="string"&&item.length>0&&item.length<=100))throw invalid();return v as ManagedRepositoryDescriptor}
+ async start(input:{idempotencyKey:string;environmentKey:string;prompt:string;model?:string;reasoningEffort?:string;conversationRef?:string;managedTask?:{taskId:string;credential:string;sourceBranch?:string;expectedSourceRevision?:string;expectedBaseRevision?:string;expectedRepository:{owner:string;repo:string;baseBranch:string}}}){
+  try{
+   if(input.conversationRef){
+    const {value,diagnostics}=await this.request("/v1/capabilities");
+    if(!value||typeof value!=="object"||Array.isArray(value)||"conversationContinuation" in value&&typeof value.conversationContinuation!=="boolean")
+     throw new RunnerGatewayError("invalid_response",false,diagnostics,{origin:"runner",failureCause:"runner_response_schema_invalid"});
+    if(!("conversationContinuation" in value)||value.conversationContinuation!==true)throw new RunnerGatewayError("conversation_unavailable",false,diagnostics);
+   }
+   const {value,diagnostics}=await this.request("/v1/jobs",{method:"POST",body:JSON.stringify(input)},true);
+   try{return this.job(value,undefined,false,diagnostics)}catch{
+    throw new RunnerGatewayError("invalid_response",true,diagnostics,{origin:"runner",failureCause:"runner_response_schema_invalid"});
+   }
+  }catch(error){
+   if(!(error instanceof RunnerGatewayError)||!error.ambiguous)throw error;
+   let evidence=error.evidence;
+   try{
+    const found=await this.lookup(input.idempotencyKey);
+    if(found)return found;
+   }catch(reconciliation){
+    const reconciliationCause=reconciliation instanceof RunnerGatewayError?reconciliation.evidence.failureCause:undefined;
+    evidence={...evidence,secondaryCause:evidence.secondaryCause??reconciliationCause??"job_reconciliation_failed"};
+   }
+   throw new RunnerGatewayError("provider_start_ambiguous",true,error.transportDiagnostics,evidence);
+  }
+ }
  async publish(input:{environmentKey:string;taskId:string;credential:string;message:string;expectedRepository:{owner:string;repo:string;baseBranch:string}}){
-  try{return await this.request("/v1/repositories/publish",{method:"POST",body:JSON.stringify(input)},true)}
+  try{return (await this.request("/v1/repositories/publish",{method:"POST",body:JSON.stringify(input)},true)).value}
   catch(error){
    if(error instanceof RunnerGatewayError){
     const status=error.transportDiagnostics?.httpStatus;
@@ -77,23 +100,23 @@ export class CodexRunnerWorkflowGateway{
    throw error;
   }
  }
- async lookup(key:string){try{return this.job(await this.request(`/v1/jobs/by-idempotency/${await digest(key)}`))}catch(error){if(error instanceof RunnerGatewayError&&error.code==="not_found")return undefined;throw error}}
+ async lookup(key:string){try{const {value,diagnostics}=await this.request(`/v1/jobs/by-idempotency/${await digest(key)}`);return this.job(value,undefined,false,diagnostics)}catch(error){if(error instanceof RunnerGatewayError&&error.code==="not_found")return undefined;throw error}}
  async get(id:string){
-  if(!JOB_ID.test(id))throw new RunnerGatewayError("invalid_response");
-  return this.job(await this.request(`/v1/jobs/${id}`),id) as RunnerJob;
+  if(!JOB_ID.test(id))throw new RunnerGatewayError("invalid_response",false,undefined,{origin:"runner",failureCause:"runner_response_schema_invalid"});
+  const {value,diagnostics}=await this.request(`/v1/jobs/${id}`);
+  return this.job(value,id,false,diagnostics);
  }
  async cancel(id:string):Promise<RunnerCancellation> {
   if(!JOB_ID.test(id))throw new RunnerGatewayError("invalid_response");
-  const value=await this.request(`/v1/jobs/${id}/cancel`,{method:"POST"},true);
-  try{return this.job(value,id,true)}catch{
-   throw new RunnerGatewayError("invalid_response",true,undefined,{origin:"runner",failureCause:"runner_response_schema_invalid"});
+  const {value,diagnostics}=await this.request(`/v1/jobs/${id}/cancel`,{method:"POST"},true);
+  try{return this.job(value,id,true,diagnostics)}catch{
+   throw new RunnerGatewayError("invalid_response",true,diagnostics,{origin:"runner",failureCause:"runner_response_schema_invalid"});
   }
  }
- private job(value:unknown):RunnerJob;
- private job(value:unknown,id:string,allowCancellation?:false):RunnerJob;
- private job(value:unknown,id:string,allowCancellation:true):RunnerCancellation;
- private job(value:unknown,id?:string,allowCancellation=false):RunnerCancellation {
-  const invalid=()=>new RunnerGatewayError("invalid_response",false,undefined,{origin:"runner",failureCause:"runner_response_schema_invalid"});
+ private job(value:unknown,id:string|undefined,allowCancellation:false,diagnostics:ProviderTransportDiagnostics):RunnerJob;
+ private job(value:unknown,id:string,allowCancellation:true,diagnostics:ProviderTransportDiagnostics):RunnerCancellation;
+ private job(value:unknown,id:string|undefined,allowCancellation:boolean,diagnostics:ProviderTransportDiagnostics):RunnerCancellation {
+  const invalid=()=>new RunnerGatewayError("invalid_response",false,diagnostics,{origin:"runner",failureCause:"runner_response_schema_invalid"});
   if(!value||typeof value!=="object"||Array.isArray(value))throw invalid();
   const v=value as Record<string,unknown>;
   if(typeof v.jobId!=="string"||!JOB_ID.test(v.jobId)||id!==undefined&&v.jobId!==id)throw invalid();

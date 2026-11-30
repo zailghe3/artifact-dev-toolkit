@@ -24,7 +24,7 @@ export interface AgentProviderAdapter {
   readonly kind: string;
   validateConnection(descriptor: ConnectionDescriptor): Promise<{ ok: true } | { ok: false; safeMessage: string }>;
   start(invocation: AdapterInvocation): Promise<AdapterResult>;
-  check(taskId: string, invocation: AdapterInvocation): Promise<{ state: "pending"; pollAfterMs?: number; providerState?:string; outputText?:string; taskUrl?:string } | { state: "completed"; outputText: string; externalUrl?: string; taskUrl?:string } | { state: "failed"; category: FailureCategory; retryable: boolean; safeMessage: string; diagnostic?: WorkflowOperationDiagnostic }>;
+  check(taskId: string, invocation: AdapterInvocation): Promise<{ state: "pending"; pollAfterMs?: number; providerState?:string; outputText?:string; taskUrl?:string; diagnostic?: WorkflowOperationDiagnostic } | { state: "completed"; outputText: string; externalUrl?: string; taskUrl?:string } | { state: "failed"; category: FailureCategory; retryable: boolean; safeMessage: string; diagnostic?: WorkflowOperationDiagnostic }>;
   cancel?(taskId: string, invocation: AdapterInvocation): Promise<AdapterCancellation>;
   testConnection?(connection:ResolvedConnection):Promise<ConnectionTestResult>;
 }

@@ -562,6 +562,25 @@ test('Runtime initializes PostgreSQL and retains its scoped vault and Workflow j
   const run = await store.getRun(fixture.value.id);
   assert.equal(run.attempts[0].graphActivationId, 'activation');
 
+  const pollingRun = workflowRun();
+  await store.createRun(pollingRun);
+  await store.ensureGraphActivation(pollingRun.id, 'analyse', 'poll-activation');
+  const { attempt: poll } = await store.claimGraphNode(pollingRun.id, 'analyse', 'existing input', 'poll-activation');
+  const identity = [poll.runId, poll.stepId, poll.iteration, poll.attempt];
+  const observation = { component: 'codex_runner', operation: 'provider_poll', stage: 'response', outcome: 'unconfirmed',
+    runnerRequest: { origin: 'executor', failureCause: 'executor_request_timeout', incidentId: '12345678-1234-1234-1234-123456789abc' } };
+  await store.persistProviderTask(...identity, 'existing-task', 3000);
+  await store.persistProviderProgress(...identity, 'runner_status_temporarily_unavailable', 5000, undefined, undefined, observation);
+  const waiting = (await new D1WorkflowRunStorage(db).getRun(pollingRun.id)).attempts[0];
+  assert.equal(waiting.status, 'waiting_provider');
+  assert.equal(waiting.providerTaskId, 'existing-task');
+  assert.deepEqual(waiting.failureDiagnostic, observation);
+  await store.persistProviderProgress(...identity, 'running', 3000);
+  assert.equal((await store.getRun(pollingRun.id)).attempts[0].failureDiagnostic, undefined);
+  await store.persistProviderProgress(...identity, 'runner_status_temporarily_unavailable', 5000, undefined, undefined, observation);
+  await store.completeStep(...identity, 'verified result');
+  assert.equal((await store.getRun(pollingRun.id)).attempts[0].failureDiagnostic, undefined);
+
   const approvals = new D1WorkflowApprovalStore(db);
   const approval = await approvals.require({
     runId: run.run.id, workflowGeneration: 1, nodeId: 'approve', activationId: 'a2',

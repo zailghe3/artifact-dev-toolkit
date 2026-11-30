@@ -1,8 +1,55 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {createWorkflowAdapterRegistry} from '../lib/agent-runtime.ts';import {CodexRunnerWorkflowGateway,RunnerGatewayError} from '../lib/codex-runner-workflow-gateway.ts';import {validateTerminalCodexSteps} from '../lib/workflow-definitions.ts';
 const id='a'.repeat(48),config={baseUrl:'https://runner.example/',accessClientId:'id',accessClientSecret:'access-secret',sharedSecret:'runner-secret'};
+test('Runner observation failures preserve bounded causes and use the existing job identity',async()=>{
+ const {CodexRunnerAdapter}=await import('../lib/codex-runner-adapter.ts');
+ const original=globalThis.fetch,calls=[];
+ const connection={adapter:'codex-runner',enabled:true,serverConfiguration:config};
+ const invocation={connection};
+ const observations=[
+  [()=>{throw new TypeError('private connection failure',{cause:{code:'ENOTFOUND'}})},'dispatch',undefined,undefined,'dns_failure'],
+  [()=>Response.json({error:'runner_unavailable',origin:'executor',failureCause:'executor_request_timeout',secret:'private Runner body'},{status:503}),
+   'response',503,'executor_request_timeout',undefined],
+  [()=>Response.json({jobId:'b'.repeat(48),state:'running',secret:'private mismatched receipt'}),
+   'response',200,'runner_response_schema_invalid',undefined],
+ ];
+ try{
+  for(const [respond,stage,httpStatus,cause,reason] of observations){
+   globalThis.fetch=async(url,init)=>{calls.push([new URL(url).pathname,init.method??'GET']);return respond()};
+   const result=await new CodexRunnerAdapter().check(id,invocation);
+   assert.equal(result.state,'pending');
+   assert.equal(result.providerState,'runner_status_temporarily_unavailable');
+   const {diagnostic}=result;
+   assert.equal(diagnostic.operation,'provider_poll');
+   assert.equal(diagnostic.outcome,'unconfirmed');
+   assert.equal(diagnostic.stage,stage);
+   assert.equal(diagnostic.transport.httpStatus,httpStatus);
+   assert.equal(diagnostic.transport.reason,reason);
+   assert.equal(diagnostic.runnerRequest?.failureCause,cause);
+   assert.match(diagnostic.transport.clientRequestId,/^adt-[a-f0-9-]+$/);
+   assert.doesNotMatch(JSON.stringify(diagnostic),/private|secret/);
+  }
+  assert.deepEqual(calls,observations.map(()=>[`/v1/jobs/${id}`,'GET']));
+ }finally{globalThis.fetch=original}
+});
 test('codex-runner adapter is registered and is not codex-cloud terminal-only',()=>{assert.equal(createWorkflowAdapterRegistry().get('codex-runner')?.kind,'codex-runner');const workflow={steps:[{agentId:'codex'},{agentId:'next'}]},agents=[{id:'codex',connectionKey:'codex-primary'},{id:'next',connectionKey:'other'}];assert.doesNotThrow(()=>validateTerminalCodexSteps(workflow,agents,key=>key==='codex-primary'?'codex-runner':'deterministic-test'))});
 test('ambiguous start reconciles by digest without issuing a second POST',async()=>{const calls=[];const fetcher=async(url,init)=>{calls.push({url:String(url),method:init?.method??'GET',headers:init?.headers});if(calls.length===1)throw new TypeError('network lost');return new Response(JSON.stringify({jobId:id,state:'running'}),{status:200})},gateway=new CodexRunnerWorkflowGateway(config,fetcher),job=await gateway.start({idempotencyKey:'run:step:1:1',environmentKey:'env',prompt:'p',model:'m',reasoningEffort:'low'});assert.deepEqual(job,{jobId:id,state:'running'});assert.equal(calls.filter(call=>call.method==='POST').length,1);assert.match(calls[1].url,/\/v1\/jobs\/by-idempotency\/[a-f0-9]{64}$/);assert.equal(calls[0].headers['X-Codex-Runner-Secret'],'runner-secret')});
 test('inconclusive reconciliation is bounded and never repeats start',async()=>{let count=0;const gateway=new CodexRunnerWorkflowGateway(config,async()=>{count++;throw new TypeError('network lost')});await assert.rejects(gateway.start({idempotencyKey:'i',environmentKey:'env',prompt:'p'}),error=>error instanceof RunnerGatewayError&&error.code==='provider_start_ambiguous');assert.equal(count,2)});
+test('Runner start ambiguity preserves the dispatch and reconciliation failures independently',async()=>{
+ const methods=[];
+ const gateway=new CodexRunnerWorkflowGateway(config,async(_url,init)=>{
+  methods.push(init.method??'GET');
+  if(init.method==='POST')return Response.json({error:'runner_internal_error',origin:'executor',failureCause:'executor_request_timeout'},{status:503});
+  return new Response('private corrupt reconciliation body');
+ });
+ await assert.rejects(gateway.start({idempotencyKey:'i',environmentKey:'env',prompt:'request'}),error=>{
+  assert.equal(error.code,'provider_start_ambiguous');
+  assert.equal(error.ambiguous,true);
+  assert.equal(error.transportDiagnostics.httpStatus,503);
+  assert.deepEqual(error.evidence,{origin:'executor',failureCause:'executor_request_timeout',secondaryCause:'runner_response_json_invalid'});
+  return true;
+ });
+ assert.deepEqual(methods,['POST','GET']);
+});
 test('job parser rejects suffix ids, unknown failures, oversized output, and state pollution',async()=>{for(const body of [{jobId:`x${id}`,state:'running'},{jobId:id,state:'failed',reason:'raw_error'},{jobId:id,state:'completed',outputText:'x'.repeat(262145)},{jobId:id,state:'running',reason:'polluted'}]){const gateway=new CodexRunnerWorkflowGateway(config,async()=>new Response(JSON.stringify(body)));await assert.rejects(gateway.get(id),error=>error instanceof RunnerGatewayError&&error.code==='invalid_response')}});
 test('inconclusive Codex start timeout retains safe diagnostics and performs one reconciliation without a duplicate POST',async()=>{const calls=[],gateway=new CodexRunnerWorkflowGateway(config,async(url,init)=>{calls.push({url:String(url),method:init?.method??'GET'});if(init?.method==='POST')return new Promise((_resolve,reject)=>init.signal.addEventListener('abort',()=>reject(new Error('raw timeout secret stack'))));throw new TypeError('lookup failed raw secret')},5);await assert.rejects(gateway.start({idempotencyKey:'run:step:1:1',environmentKey:'env',prompt:'private prompt'}),error=>{assert.equal(error.code,'provider_start_ambiguous');assert.equal(error.transportDiagnostics.outcome,'timeout');assert.ok(error.transportDiagnostics.elapsedMs>=0&&error.transportDiagnostics.elapsedMs<1000);assert.equal(JSON.stringify(error).includes('raw timeout secret'),false);return true});assert.equal(calls.filter(call=>call.method==='POST').length,1);assert.equal(calls.filter(call=>call.method==='GET').length,1)});
 test('network and 5xx ambiguity diagnostics are safe and always reconcile once',async()=>{for(const [first,outcome,status] of [[async()=>{throw new Error('socket secret stack')},'network_error',undefined],[async()=>new Response(JSON.stringify({error:'internal_error',body:'private'}),{status:503}),'response_received',503],[async()=>new Response('malformed private body',{status:502}),'response_received',502]]){const calls=[],gateway=new CodexRunnerWorkflowGateway(config,async(url,init)=>{calls.push(init?.method??'GET');return calls.length===1?first():new Response(JSON.stringify({error:'not_found'}),{status:404})});await assert.rejects(gateway.start({idempotencyKey:'i',environmentKey:'env',prompt:'private'}),error=>{assert.equal(error.code,'provider_start_ambiguous');assert.equal(error.transportDiagnostics.outcome,outcome);assert.equal(error.transportDiagnostics.httpStatus,status);assert.doesNotMatch(JSON.stringify(error),/socket secret|private body|stack/);return true});assert.deepEqual(calls,['POST','GET'])}});

@@ -154,6 +154,7 @@
 - Codex identity is intentionally inside the Executor trust boundary; that identity does not grant ADT, GitHub, or infrastructure authority.
 - Runner jobs are durably identifiable and protected against duplicate execution.
 - Temporary observation failure or Runner replacement does not silently recreate accepted side-effecting work.
+- Polling failures retain bounded transport, response, and Runner evidence on the admitted attempt until a verified status resolves the observation failure. Polling keeps using the original task identity.
 - Emergency stop and cancellation preserve uncertainty rather than claiming work has stopped without evidence.
 - Runner diagnostics preserve the cause of unavailable execution controls and evidence of the SQLite restore and rollback outcomes.
 - Detailed deployment, storage, network, and recovery behaviour belongs in [Codex Runner](../codex-runner/README.md).
