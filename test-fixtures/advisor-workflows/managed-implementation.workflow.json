@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 2,
+  "id": "managed-implementation",
+  "name": "Managed implementation",
+  "description": "Run the approved brief in a configured Codex Runner environment",
+  "status": "draft",
+  "executionPolicy": "standard",
+  "nodes": [
+    {"id": "implement", "blockType": "agent", "blockVersion": 1, "config": {"agentId": "implementation-agent"}},
+    {"id": "publish", "blockType": "publish-github-pr", "blockVersion": 1, "config": {
+      "sourceNodeId": "implement", "title": "Implement reviewed ADT improvement",
+      "body": "See the linked implementation Run and its approved brief.", "draft": true
+    }}
+  ],
+  "edges": [{"id": "implement-to-publish", "source": "implement", "target": "publish"}],
+  "limits": {"maxStepExecutions": 2}
+}

@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { proposalLists } from "./advisor-proposal-contract.ts";
+import { recommendationsVisualSchema } from "./evidence-contract.ts";
 
 const heading = z.string().max(160);
 const description = z.string().max(2000);
@@ -10,6 +12,7 @@ const graphId = z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/);
 const visualBase = { version: z.literal(1), title: heading.optional() };
 
 export const visualSchema = z.discriminatedUnion("kind", [
+  recommendationsVisualSchema.extend(proposalLists).strict(),
   z.object({ ...visualBase, kind: z.literal("table"), columns: items(heading, 12).min(1),
     rows: items(items(z.union([heading, quantity, z.boolean(), z.null()]), 12), 100) }).strict()
     .refine(data => data.rows.every(row => row.length === data.columns.length)),
@@ -34,7 +37,7 @@ export const visualSchema = z.discriminatedUnion("kind", [
     }),
 ]);
 
-export const visualKinds = ["table", "comparison", "metrics", "bar", "line", "pie", "timeline", "flowchart"] as const;
+export const visualKinds = ["table", "comparison", "metrics", "bar", "line", "pie", "timeline", "flowchart", "recommendations"] as const;
 export type Visual = z.infer<typeof visualSchema>;
 const presentationSchema = z.discriminatedUnion("mode", [
   z.object({ mode: z.literal("markdown") }).strict(),

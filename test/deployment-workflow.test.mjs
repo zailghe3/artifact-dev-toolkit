@@ -160,7 +160,7 @@ test('Runner policy-only and stack-only changes do not build an unchanged Runner
   assert.equal(proxy.publish_runner, false);
   const stack = classifyChanges([{ filename: 'codex-runner/docker-stack.split.example.yml' }]);
   assert.equal(stack.verify_runner, true);
-  assert.equal(stack.smoke_runner_proxy_policy, false);
+  assert.equal(stack.smoke_runner_proxy_policy, true);
   assert.equal(stack.smoke_runner_image, false);
 });
 

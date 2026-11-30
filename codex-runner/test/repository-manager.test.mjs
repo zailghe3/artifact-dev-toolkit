@@ -16,6 +16,27 @@ test("authenticated Git execution uses the immutable askpass without exposing it
 async function gitDaemon(root){const probe=createNetServer(),port=await new Promise((resolve,reject)=>{probe.once("error",reject);probe.listen(0,"127.0.0.1",()=>resolve(probe.address().port))});await new Promise((resolve,reject)=>probe.close(error=>error?reject(error):resolve()));const child=spawn("git",["daemon","--reuseaddr","--export-all","--enable=receive-pack",`--base-path=${root}`,"--listen=127.0.0.1",`--port=${port}`,root],{stdio:["ignore","ignore","pipe"]});let exited=false,exitCode=null,stderr="",stopping;child.stderr.setEncoding("utf8");child.stderr.on("data",chunk=>{stderr=(stderr+chunk).slice(-1024)});child.once("exit",code=>{exited=true;exitCode=code});const stop=()=>stopping??=new Promise(resolve=>{if(exited)return resolve();const timer=setTimeout(()=>{child.kill("SIGKILL");resolve()},1000);child.once("exit",()=>{clearTimeout(timer);resolve()});child.kill("SIGTERM")});const deadline=Date.now()+5000;let delay=20;while(Date.now()<deadline){if(exited){await stop();throw new Error(`git_daemon_exited_${exitCode??"signal"}${stderr.trim()?`:${stderr.trim().replaceAll(/[^\x20-\x7e]/g,"").slice(0,200)}`:""}`)}const ready=await new Promise(resolve=>{const socket=createConnection({host:"127.0.0.1",port});const timer=setTimeout(()=>{socket.destroy();resolve(false)},250);socket.once("connect",()=>{clearTimeout(timer);socket.destroy();resolve(true)});socket.once("error",()=>{clearTimeout(timer);resolve(false)})});if(ready)return{url:`git://127.0.0.1:${port}/remote.git`,stop};await new Promise(resolve=>setTimeout(resolve,delay));delay=Math.min(delay*2,250)}await stop();throw new Error("git_daemon_start_timeout")}
 async function fixture(t,options={}){const root=await mkdtemp(join(tmpdir(),"adt-rm-")),remote=join(root,"remote.git"),seed=join(root,"seed"),workspaceRoot=join(root,"workspaces"),workspace=join(workspaceRoot,"project");mkdir(seed,{recursive:true});await mkdir(workspace,{recursive:true});git(root,"init","--bare",remote);git(seed,"init","-b","main");await writeFile(join(seed,"README.md"),"one\n");git(seed,"add","README.md");git(seed,"commit","-m","initial");git(seed,"remote","add","origin",remote);git(seed,"push","origin","main");const environment={key:"project",name:"Project",cwd:await realpath(workspace),enabled:true,sandbox:"workspace-write",ready:true,repository:{managed:true,owner:"example",repo:"project",baseBranch:"main"}},stateRoot=join(root,"private"),daemon=await gitDaemon(root),remoteUrl=daemon.url,service=new ManagedRepositoryService([environment],workspaceRoot,{stateRoot,remote:()=>remoteUrl,...options});t.after(daemon.stop);return{root,remote,remoteUrl,seed,workspaceRoot,workspace,stateRoot,environment,service}}
 
+test("guided continuation prepares the reviewed source and rejects a changed base or reviewed head", async t => {
+ const { service, seed } = await fixture(t);
+ const target = { environmentKey: "project", credential: "temporary", expectedRepository: { owner: "example", repo: "project", baseBranch: "main" } };
+ const base = git(seed, "rev-parse", "HEAD");
+ const initial = await service.prepare({ ...target, taskId: "initial", expectedSourceRevision: base });
+ await writeFile(join(initial.cwd, "change.txt"), "first implementation\n");
+ const published = await service.publish({ ...target, taskId: "initial", message: "First implementation" });
+ const sourceBranch = published.branch;
+ const correction = { ...target, taskId: "correction", sourceBranch, expectedBaseRevision: base, expectedSourceRevision: published.commitSha };
+ await assert.rejects(service.prepare({ ...correction, expectedSourceRevision: base }), /repository_revision_changed/);
+ await assert.rejects(service.prepare({ ...correction, expectedBaseRevision: published.commitSha }), /repository_revision_changed/);
+ const reviewed = await service.prepare(correction);
+ assert.equal(reviewed.baseSha, published.commitSha);
+ assert.equal(reviewed.branch, sourceBranch);
+ assert.equal(await readFile(join(reviewed.cwd, "change.txt"), "utf8"), "first implementation\n");
+ await writeFile(join(reviewed.cwd, "change.txt"), "corrected implementation\n");
+ const updated = await service.publish({ ...target, taskId: "correction", message: "Reviewed correction" });
+ assert.equal(updated.branch, sourceBranch);
+ assert.notEqual(updated.commitSha, published.commitSha);
+});
+
 test("managed push failures use bounded classifications with deterministic authorization precedence",()=>{
  const cases=[
   ["fatal: requested URL returned error: 401 authentication failed",{failureClass:"authorization",authorizationReason:"http_401",upstreamHttpStatus:401}],

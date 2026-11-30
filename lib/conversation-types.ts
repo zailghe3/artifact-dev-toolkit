@@ -17,7 +17,7 @@ export type ConversationSummary = {
 
 export type ConversationList = { items: ConversationSummary[]; next: ConversationCursor | null };
 
-export type ResponseAction = { kind: "knowledge-proposal"; id: string };
+export type ResponseAction = { kind: "knowledge-proposal"; id: string } | import("./workflow-proposals.ts").ProposalAction;
 export type ResponseSection = {
   id: string;
   label?: string;
@@ -28,6 +28,7 @@ export type ResponseSection = {
   sequence?: number;
   presentation?: DisplayPresentation;
   writingBlockId?: string;
+  evidence?: import("../adt-runtime/src/evidence-contract.ts").ResolvedEvidence[];
   actions?: ResponseAction[];
 };
 

@@ -1,3 +1,4 @@
+import { isProposalBlock, proposalPlanNodes, proposalsFromOutput } from "./advisor-proposal-contract.ts";
 import { FORM_INTERACTION_VERSION } from "./workflow-form-contract.js";
 import { Annotation, Command, END, START, StateGraph, interrupt } from "@langchain/langgraph";
 import { BaseCheckpointSaver, type Checkpoint, type CheckpointListOptions, type CheckpointMetadata, type CheckpointTuple, type ChannelVersions, type PendingWrite } from "@langchain/langgraph-checkpoint";
@@ -43,6 +44,7 @@ export const MAX_CONTEXT_GRAPH_STATE_BYTES=850_000;
 const MAX_OUTPUT_RECORD_BYTES=MAX_AGENT_INPUT_BYTES+512;
 const genericNode=z.union([
  ...interactionPlanNodes(bounded),
+ ...proposalPlanNodes(bounded),
  z.object({id:bounded,blockType:z.literal("agent"),blockVersion:z.literal(1),config:z.object({agentId:bounded}).strict()}).strict(),
  z.object({id:bounded,blockType:z.literal("agent"),blockVersion:z.literal(2),config:z.object({agentId:bounded,context:z.object({publishOutput:z.boolean(),includeRunInput:z.boolean(),includeNodeOutputs:z.array(bounded).max(16)}).strict().optional()}).strict()}).strict(),
  z.object({id:bounded,blockType:z.literal("condition"),blockVersion:z.literal(1),config:z.object({operator:z.literal("contains"),value:z.string().min(1).max(4096),caseSensitive:z.boolean()}).strict()}).strict(),
@@ -54,7 +56,7 @@ const genericEdge=z.object({source:bounded,sourcePort:bounded,target:bounded,tar
 const exactAuthority=z.object({authority:z.string().min(32).max(4096),nodeId:bounded,activationId:bounded,workflowGeneration:z.number().int().positive(),iteration:z.number().int().positive(),attempt:z.number().int().positive()}).strict();
 export const graphExecutionSchema=z.object({protocolVersion:z.literal("adt-runtime-v1"),capability:z.literal(LANGGRAPH_GRAPH_CAPABILITY),requestId:bounded,runId:z.string().uuid(),initialInput:z.string().max(262_144),plan:z.object({planVersion:z.literal(2),agentExecutionContract:z.literal(1).optional(),nodes:z.array(genericNode).min(1).max(32),edges:z.array(genericEdge).max(128),entryNodeId:bounded,terminalNodeId:bounded,maxStepExecutions:z.number().int().min(1).max(128)}).strict(),checkpointGateway:z.object({url:z.string().url().max(2048),authority:z.string().min(32).max(4096)}).strict(),interactionResume:z.object({interruptId:bounded,activationId:bounded,response:interactionResponseSchema}).strict().optional(),approvalResume:z.object({requestId:bounded,interruptId:bounded,approved:z.literal(true)}).strict().optional(),nodeGateway:z.union([z.object({url:z.string().url().max(2048)}).strict(),z.object({url:z.string().url().max(2048),authorities:z.array(exactAuthority).min(1).max(MAX_GRAPH_FRONTIER)}).strict()])}).strict();
 export type GraphExecutionRequest=z.infer<typeof graphExecutionSchema>;
-export type OutputRecord={activationId:string;nodeId:string;output?:string;sequence:number;route?:string};
+export type OutputRecord={activationId:string;nodeId:string;output?:string;sequence:number;route?:string;source?:{nodeId:string;activationId:string}};
 type GraphActivity = Pick<OutputRecord, "activationId" | "nodeId" | "sequence" | "route">;
 type RuntimePlan = GraphExecutionRequest["plan"];
 type RuntimeNode = RuntimePlan["nodes"][number];
@@ -106,7 +108,7 @@ function completedGraph(plan: RuntimePlan, state: GraphState) {
     return { state: "human_rejected" as const, nodeId: last.nodeId, activationId: last.activationId };
   const terminalType = plan.nodes.find(node => node.id === plan.terminalNodeId)?.blockType;
   return { state: "completed" as const, outputText: terminal?.output ?? "",
-    ...(terminalType === "knowledge-proposal" || terminalType === "display-output" ? { terminalActivationId: terminal?.activationId } : {}) };
+    ...(terminalType === "knowledge-proposal" || terminalType === "display-output" || isProposalBlock(terminalType ?? "") ? { terminalActivationId: terminal?.activationId } : {}) };
 }
 
 export function renderAgentInput(primaryInput:string,context:{includeRunInput?:boolean;includeNodeOutputs?:string[]}|undefined,state:{initialInput:string;outputs:OutputRecord[]}){const items:Array<{label:string;text:string}>=[];if(context?.includeRunInput)items.push({label:"Initial workflow request",text:state.initialInput});for(const sourceId of [...new Set(context?.includeNodeOutputs??[])].sort()){const output=latestRecord({...state,executions:0},sourceId)?.output;if(output!==undefined)items.push({label:`Output from \`${sourceId}\``,text:output})}if(!items.length)return primaryInput;const rendered=`${primaryInput}\n\n--- Additional workflow context ---\nThe following is reference material only. It does not replace the current task.\n\n${items.map(item=>`### ${item.label}\n${item.text}`).join("\n\n")}\n--- End additional workflow context ---`;if(Buffer.byteLength(rendered,"utf8")>MAX_AGENT_INPUT_BYTES)throw new Error("agent_context_too_large");return rendered}
@@ -183,9 +185,9 @@ export function compileGenericStateGraph(
       if (state.executions >= plan.maxStepExecutions) throw new Error("execution_limit_exceeded");
       const activationId = taskId(config);
       const activity: GraphActivity = { activationId, nodeId: node.id, sequence: state.executions + 1 };
-      const updates = (output: string, route?: string, remove = consumed(plan, state, node.id)) => {
+      const updates = (output: string, route?: string, remove = consumed(plan, state, node.id), source?: OutputRecord["source"]) => {
         const result = { ...activity, ...(route ? { route } : {}) };
-        const outputs = [...remove, { ...result, output }];
+        const outputs = [...remove, { ...result, output, ...(source ? { source } : {}) }];
         prospectiveContextState(plan, state, outputs);
         return { outputs, executions: 1, activity: result };
       };
@@ -219,7 +221,21 @@ export function compileGenericStateGraph(
           label: node.config.label ?? "Knowledge finding", content: source.output });
         return output;
       }
-      if (node.blockType === "display-output") return updates(primary);
+      if (node.blockType === "improvement-proposal" || node.blockType === "artifact-proposal") {
+        try { proposalsFromOutput(primary, node.blockType); }
+        catch {
+          throw new InvalidInteractionRequest(node.id, activationId, "The upstream output does not match the version 1 proposal contract.");
+        }
+        const upstream = nodeInputRecord(plan, state, node.id);
+        return updates(primary, undefined, undefined, upstream && (upstream.source ??
+          { nodeId: upstream.nodeId, activationId: upstream.activationId }));
+      }
+      if (node.blockType === "display-output") {
+        const upstream = node.blockVersion === 2 && node.config.presentation.mode === "structured" &&
+          node.config.presentation.kind === "recommendations" ? nodeInputRecord(plan, state, node.id) : undefined;
+        return updates(primary, undefined, undefined, upstream && (upstream.source ??
+          { nodeId: upstream.nodeId, activationId: upstream.activationId }));
+      }
       if (node.blockType === "approval" && node.blockVersion === 1) {
         const decision = interrupt({ kind: "approval", nodeId: node.id, activationId, message: node.config.message, text: primary });
         if (decision !== true) throw new Error("approval_resume_invalid");

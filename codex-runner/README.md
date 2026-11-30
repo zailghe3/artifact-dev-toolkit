@@ -49,6 +49,7 @@ The split stack separates Executor egress from Repository Manager egress.
 - Executor and Repository Manager do not join each other's egress overlays.
 - Neither role joins the external uplink directly, so removing proxy variables does not create a direct Internet route.
 - Proxy access logging is disabled to avoid intentionally recording URLs, queries, or credentials.
+- Both Squid services require `cap_drop: [ALL]` and `cap_add: [SETUID, SETGID]` in the Swarm stack. Squid uses the two capabilities to switch to its proxy account and initialise supplementary groups during startup. [Reference stack](docker-stack.split.example.yml)
 
 Repository Manager is the only Runner role that combines trusted Git authority with a path to GitHub. Executor has neither GitHub credentials nor a GitHub-capable publication path.
 
@@ -193,6 +194,7 @@ Successful Codex authentication does not prove workspace, execution-boundary, re
 CI is impact-selected rather than one fixed Runner pipeline.
 
 - Pull-request verification may independently select Runner tests, Runner image build/smoke, and proxy-policy smoke according to the central change-impact classifier.
+- Changes to the split stack, including Squid image pins, run the proxy-policy smoke. It starts both pinned containers with their deployed capabilities and checks readiness and egress isolation. Run `codex-runner/scripts/smoke-proxy-policy.sh` from the repository root to verify a pin locally with Docker Compose and `jq`. [Proxy smoke test](scripts/smoke-proxy-policy.sh)
 - PR-built images are verification artifacts only and are never promoted to production.
 - Trusted `main` publication retests the exact merged Runner source, rebuilds the image from that immutable commit, smoke-tests that exact image, then publishes the immutable source-SHA tag and `latest`.
 - Publication refuses to overwrite an existing immutable SHA tag.

@@ -25,14 +25,29 @@ test('knowledge has a separate flat, bounded metadata contract and never becomes
 });
 test('Git search and retrieval are deterministic, filtered, bounded, revisioned and exclude malformed entries',async()=>{
  const f=knowledgeFixture();f.add(document('a'));f.add(document('b',{type:'finding',status:'superseded',tags:['old'],workflowIds:['other'],agentIds:['other']}));f.contents.set('advisor/knowledge/malformed.md','bad');f.contents.set('advisor/knowledge/nested/a.md',serializeKnowledge(document('a')));
- const first=await f.repository.search({limit:1});assert.equal(first.results[0].metadata.id,'a');assert.equal(first.nextOffset,1);assert.equal(first.invalidCount,2);assert.equal(first.untrusted,true);
- const second=await f.repository.search({offset:1,limit:1});assert.equal(second.results[0].metadata.id,'b');assert.equal(second.nextOffset,null);
+ const first=await f.repository.search({limit:1});assert.equal(first.results[0].metadata.id,'a');assert.equal(first.nextOffset,null);assert.equal(first.invalidCount,2);assert.equal(first.untrusted,true);
+ const second=await f.repository.search({offset:1,limit:1,includeHistorical:true});assert.equal(second.results[0].metadata.id,'b');assert.equal(second.nextOffset,null);
  for(const query of [{type:'decision'},{status:'active'},{tags:['recovery']},{workflowId:'review'},{agentId:'analyst',query:'Retry POLICY'}])assert.deepEqual((await f.repository.search(query)).results.map(v=>v.metadata.id),['a']);
  const read=await f.repository.search({id:'a'});assert.equal(read.available,true);assert.match(read.revision,/^[a-f0-9]{40}$/);assert.match(read.sourceUrl,/github.com\/acme\/private\/blob\//);assert.equal(read.body,document().body);
  assert.deepEqual(await f.repository.search({id:'missing'}),{available:false,reason:'not_found'});
  await assert.rejects(f.repository.read('../other'));assert.equal(f.writes.length,0);assert.ok(f.capabilities.every(v=>v==='read'));assert.ok(f.requests.every(v=>!v.url.includes('prompts')));
  await assert.rejects(knowledgeFixture({readPermission:false}).repository.search({}),/permission_denied/);
  await assert.rejects(knowledgeFixture({listOverride:Array.from({length:1000},(_,i)=>({type:'blob',mode:'100644',path:`a${i}.md`,sha:'a'.repeat(40)}))}).repository.search({}),/knowledge_library_limit/);
+});
+
+test('cycles and competing published successors require review while contradiction remains visible without supersession',async()=>{
+ const f=knowledgeFixture();
+ for(const doc of [
+  document('cycle-one',{supersedes:['cycle-two']}),document('cycle-two',{supersedes:['cycle-one']}),document('old'),
+  document('successor-one',{supersedes:['old']}),document('successor-two',{supersedes:['old']}),
+  document('independent',{relationships:[{kind:'contradicts',id:'other'},{kind:'supports',id:'unknown'}]}),document('other'),
+ ])f.add(doc);
+ assert.deepEqual((await f.repository.search({})).results.map(item=>item.metadata.id),['independent','other']);
+ assert.deepEqual((await f.repository.search({status:'review_required'})).results.map(item=>item.metadata.id),['cycle-one','cycle-two','successor-one','successor-two']);
+ const historical=await f.repository.search({id:'old'});
+ assert.equal(historical.lifecycle.effectiveStatus,'superseded');
+ assert.deepEqual(historical.lifecycle.supersededBy.map(item=>item.id),['successor-one','successor-two']);
+ assert.match((await f.repository.search({id:'independent'})).lifecycle.warnings[0],/Missing related entry unknown/);
 });
 test('trusted Git publication uses exact path, attribution, short-lived capability and observed SHA; rejects stale/duplicate/invalid writes',async()=>{
  const f=knowledgeFixture(),doc=document(),result=await f.repository.publish(doc,null,'reviewer');assert.equal(f.writes.length,1);assert.equal(result.path,knowledgePath(doc.metadata.id));assert.match(f.writes[0].payload.message,/approved by @reviewer/);assert.equal('sha' in f.writes[0].payload,false);

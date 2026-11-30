@@ -30,11 +30,13 @@ test('Agent creation resolves OpenAI connection adapters before persistence and 
 });
 
 test('Agent POST and PUT preserve granular fail-closed Codex validation for disabled descriptors',async()=>{
- const routes=await Promise.all([readFile(new URL('../app/api/workflow-agents/route.ts',import.meta.url),'utf8'),readFile(new URL('../app/api/workflow-agents/[id]/route.ts',import.meta.url),'utf8')]);
+ const routes=await Promise.all([readFile(new URL('../app/api/workflow-agents/route.ts',import.meta.url),'utf8'),readFile(new URL('../lib/workflow-definition-updates.ts',import.meta.url),'utf8')]);
  for(const route of routes){
-  assert.match(route,/!connection\|\|\(!connection\.enabled&&connection\.adapter!=="codex-runner"\)/);
-  assert.match(route,/connection\.adapter==="codex-runner"\)await validateCodexRunnerAgentOptions/);
-  assert.ok(route.indexOf('validateAgentForConnection')<route.indexOf('validateCodexRunnerAgentOptions(definition.adapterOptions,auth.access.repositoryId)'));
+  const compact=route.replace(/\s/g,"");
+  assert.match(compact,/!connection\|\|\(!connection\.enabled&&connection\.adapter!=="codex-runner"\)/);
+  assert.match(compact,/connection\.adapter==="codex-runner"\)awaitvalidateCodexRunnerAgentOptions/);
+  const adapterValidation=compact.search(/validateAgentForConnection\((base|hydrated),connection\)/);
+  assert.ok(adapterValidation >= 0 && adapterValidation < compact.search(/validateCodexRunnerAgentOptions\(definition\.adapterOptions,(auth\.)?access\.repositoryId\)/));
  }
 });
 

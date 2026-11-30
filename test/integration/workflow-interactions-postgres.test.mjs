@@ -48,6 +48,12 @@ test('Interactive Workflows persist real checkpoints, recover responses and publ
   };
   const originalDraft = '# Working draft\r\n\r\nFirst pass.  \r\n';
   const confirmed = '# Edited draft\r\n\r\n`exact` text.  \r\n';
+  const artifact = {
+    version: 1, kind: 'artifact-proposal', title: 'Review prompt', expectedRevision: null, rationale: 'Reuse the reviewed prompt.',
+    metadata: { id: 'review-prompt', title: 'Review prompt', description: '', type: 'prompt', tags: ['review'], aliases: [] },
+    body: '# Review\n\nRecord the observed evidence.  \n',
+  };
+  const artifactOutput = JSON.stringify({ version: 1, artifactProposals: [artifact] });
   const provider = async (_url, init) => {
     const body = JSON.parse(init.body);
     const instructions = body.messages.find(message => ['system','developer'].includes(message.role)).content;
@@ -64,6 +70,7 @@ test('Interactive Workflows persist real checkpoints, recover responses and publ
         break;
       case 'deliver': content = '# Final narrative\n\nReady for review.'; break;
       case 'drafter': content = originalDraft; break;
+      case 'artifact-drafter': content = artifactOutput; break;
       case 'left': content = 'Left branch output'; break;
       case 'right': content = 'Right branch output'; break;
       default:
@@ -88,7 +95,7 @@ test('Interactive Workflows persist real checkpoints, recover responses and publ
     const config = { baseUrl: env.ADT_RUNTIME_BASE_URL, authSecret };
     const command = (operation, fields = {}, repositoryId = context.repositoryId) => runtimeControl(config, { operation, repositoryId, ...fields });
     const secret = await command('vault', { method: 'create', arguments: ['disposable-fixture-key'] });
-    const agents = ['framer', 'router', 'architect', 'challenger', 'deliver', 'drafter', 'left', 'right'].map(id => ({
+    const agents = ['framer', 'router', 'architect', 'challenger', 'deliver', 'drafter', 'artifact-drafter', 'left', 'right'].map(id => ({
       ...agent, id, name: id, tools: [], toolApproval: 'risk_based', masterPrompt: id, prompt: { source: 'custom', text: id },
     }));
     const prepare = (workflow, initialInput, conversation) => newLangGraphWorkflowRun({
@@ -98,7 +105,7 @@ test('Interactive Workflows persist real checkpoints, recover responses and publ
     });
     const launch = async (workflow, input, conversation) => {
       const snapshot = prepare(workflow, input, conversation);
-      const launched = await command('runs.launch', { snapshot, conversation, interactionVersion: 1 });
+      const launched = await command('runs.launch', { snapshot, conversation, interactionVersion: 1, ...(workflow.id === "reusable-artifact" ? { advisorVersion: 1 } : {}) });
       return launched.runId ?? launched.run.id;
     };
     const makeTurn = (workflow, message, previous) => ({
@@ -132,6 +139,25 @@ test('Interactive Workflows persist real checkpoints, recover responses and publ
       (await wait(runId, run => run.content?.active?.request.kind === kind && run.content.active.id !== differentFrom)).content.active;
 
     application.start();
+    const artifactWorkflow = JSON.parse(await readFile(new URL(
+      '../../test-fixtures/advisor-workflows/reusable-artifact.workflow.json', import.meta.url), 'utf8'));
+    const artifactTurn = makeTurn(artifactWorkflow, 'Draft a reusable Artifact.');
+    const artifactRun = await launch(artifactWorkflow, artifactTurn.message, artifactTurn);
+    const artifactDone = await wait(artifactRun, detail => detail.run.status === 'succeeded');
+    assert.equal(artifactDone.run.finalOutput, artifactOutput);
+    const [offer] = artifactDone.proposalActions;
+    assert.equal(offer.kind, 'artifact-proposal');
+    assert.equal((await thread(artifactTurn.conversationId)).turns[0].sections.at(-1).actions[0].id, offer.id);
+    const artifactReview = (action, fields = {}) => command('proposals', {
+      scope: context, actorId: actor.githubId, request: { action, id: offer.id, ...fields },
+    });
+    const generated = await artifactReview('get');
+    assert.equal(generated.originalOutput, artifactOutput);
+    assert.equal(generated.document.body, artifact.body);
+    assert.equal(generated.state, 'generated');
+    await artifactReview('review', { revision: 1 });
+    assert.equal((await artifactReview('accept', { revision: 1 })).acceptedRevision, 1);
+
     const slide = { ...await loadWorkflow('slide-narrative'), id: 'advisor', executionPolicy: 'read-only' };
     const firstTurn = makeTurn(slide, 'Outline slides for a funding decision.');
     const slideId = await launch(slide, firstTurn.message, firstTurn);

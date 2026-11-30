@@ -1,0 +1,30 @@
+import { z } from "zod";
+
+const id = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80);
+const revision = z.string().min(1).max(128);
+
+export const knowledgeQuerySchema = z.object({
+  id: id.optional(),
+  query: z.string().max(120).optional(),
+  type: z.enum(["decision", "principle", "finding", "design"]).optional(),
+  status: z.enum(["active", "resolved", "superseded", "review_required"]).optional(),
+  includeHistorical: z.boolean().optional(),
+  tags: z.array(z.string().min(1).max(40)).max(8).optional(),
+  workflowId: id.optional(), agentId: id.optional(),
+  workflowRevision: revision.optional(), agentRevision: revision.optional(),
+  offset: z.number().int().min(0).max(10_000).optional(),
+  limit: z.number().int().min(1).max(20).optional(),
+}).strict();
+
+export const knowledgeIndexStatusSchema = z.object({
+  revision: z.string().nullable(), indexedRevision: z.string().nullable(), lexical: z.literal("available"),
+  semantic: z.enum(["pgvector_binaries_missing", "pgvector_disabled", "pgvector_inaccessible",
+    "embedding_not_configured", "embedding_unavailable", "index_incomplete", "ready"]),
+  documents: z.number(), chunks: z.number(), embedded: z.number(), failed: z.number(), indexing: z.number(),
+  retryAt: z.iso.datetime().nullable(), canMaintain: z.boolean().optional(),
+  configuration: z.object({ connectionId: z.string(), model: z.string(), provider: z.string().optional(),
+    dimensions: z.number(), batchSize: z.number(), protocol: z.string() }).nullable(),
+});
+export type KnowledgeIndexStatus = z.infer<typeof knowledgeIndexStatusSchema>;
+
+export const KNOWLEDGE_CHUNK_VERSION = 1;

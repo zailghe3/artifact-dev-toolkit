@@ -1,4 +1,6 @@
+import { implementationRequestSchema, proposalOperationSchema, verificationAdmissionSchema } from "./advisor-proposal-contract.ts";
 import { z } from "zod";
+import { knowledgeQuerySchema } from "./knowledge-search-contract.ts";
 import { conversationCursorSchema, conversationFiltersSchema, conversationForkSchema, conversationIdSchema,
   conversationPreferencesSchema, conversationSubmissionSchema, conversationTargetSchema,
   conversationTitleSchema, workflowActionIdSchema } from "./conversation-contract.ts";
@@ -154,7 +156,8 @@ export const runtimeControlErrorCodeSchema = z.enum([
   "vault_persistence_failed", "mcp_policy_unverified", "mcp_policy_conflict", "mcp_policy_tool_unavailable",
   "knowledge_conflict", "knowledge_invalid", "knowledge_library_limit", "knowledge_proposal_not_found",
   "knowledge_publish_uncertain", "knowledge_review_required", "knowledge_secret_rejected", "knowledge_too_large",
-  "knowledge_unavailable",
+  "knowledge_unavailable", "proposal_not_found", "proposal_conflict", "proposal_invalid", "advisor_runtime_unavailable",
+  "proposal_continuation_unavailable", "proposal_verifier_incompatible", "proposal_verification_invalid",
   ...Object.keys(runtimeControlOperationErrors) as RuntimeControlOperationError[],
 ]);
 const repositoryId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -217,7 +220,7 @@ const publicationInput = z.object({
 });
 export const policyOperations = ["head","attestation","verify","verifyFrozen","begin","publish","settle","inspect"] as const;
 export const workIqOperations = ["begin","lookup","discard","complete","checkConfiguration","updateClientSecret","disconnect"] as const;
-export const knowledgeOperations = ["get","list","save","review","claim","finish"] as const;
+export const knowledgeOperations = ["get","list","save","review","claim","finish","discard"] as const;
 
 export const runnerOperations = ["capabilities","managedRepository","environments","workspaceDiagnostics","sandboxDiagnostics",
  "models","authStatus","authEnvironmentDiagnostics","sqliteStorage","createSqliteBackup","restoreSqliteBackup","testCodex",
@@ -235,7 +238,7 @@ export const providerConnectionSnapshotSchema = z.object({
   management: z.literal("git"), credentialSource: z.literal("adt-vault").optional(),
   credentialSecretRef: providerSecretRef.optional(), repositoryRevision: providerKey,
   capabilities: z.object({ asynchronous: z.boolean(), cancellation: z.boolean(),
-    agentTools: z.boolean().optional(), runtimeSecurity: z.boolean().optional() }).strict(),
+    agentTools: z.boolean().optional(), runtimeSecurity: z.boolean().optional(), embeddings: z.boolean().optional() }).strict(),
 }).strict();
 
 const modelInput = z.object({
@@ -264,7 +267,8 @@ export const runtimeControlSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("runs.list"), repositoryId, limit: z.number().int().min(1).max(100) }).strict(),
   z.object({ operation: z.literal("runs.detail"), repositoryId, runId }).strict(),
   z.object({ operation: z.literal("runs.find"), repositoryId, key: z.string().min(1).max(128) }).strict(),
-  z.object({ operation: z.literal("runs.launch"), repositoryId, snapshot: z.record(z.string(), z.unknown()),
+  z.object({ operation: z.literal("runs.launch"), repositoryId, snapshot: z.record(z.string(), z.unknown()), implementation: implementationRequestSchema.optional(), advisorVersion: z.literal(1).optional(),
+    verification: verificationAdmissionSchema.optional(),
     conversation: conversationSubmissionSchema.optional(),
     gitReferences: resolvedGitReferencesSchema.optional(),
     historicalGitReferences: historicalGitReferencesSchema.optional(),
@@ -334,6 +338,12 @@ export const runtimeControlSchema = z.discriminatedUnion("operation", [
     arguments: z.array(z.unknown()).max(4) }).strict(),
   z.object({ operation: z.literal("work-iq"), repositoryId, method: z.enum(workIqOperations),
     arguments: z.array(z.unknown()).max(2) }).strict(),
+  z.object({ operation: z.literal("proposals"), repositoryId, scope: repositoryContextSchema,
+    actorId: repositoryId, request: proposalOperationSchema }).strict(),
+  z.object({ operation: z.literal("knowledge.search"), repositoryId, scope: repositoryContextSchema,
+    query: knowledgeQuerySchema }).strict(),
+  z.object({ operation: z.literal("knowledge.index"), repositoryId, scope: repositoryContextSchema,
+    action: z.enum(["status","refresh","rebuild"]), actor }).strict(),
   z.object({ operation: z.literal("knowledge"), repositoryId, scope: repositoryContextSchema,
     actor: z.object({ githubId: repositoryId, login: actor, sessionId: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
     method: z.enum(knowledgeOperations), arguments: z.array(z.unknown()).max(4) }).strict(),

@@ -8,6 +8,7 @@ export function knowledgeError(error:unknown){
   knowledge_too_large:[413,"Knowledge must fit within 32 KiB, including metadata."],body_too_large:[413,"The proposal is too large."],invalid_json:[400,"The request is invalid."],
   permission_denied:[403,"Current repository authority is required."],
   knowledge_review_required:[409,"Review the saved proposal again before explicitly approving publication."],
+  knowledge_verification_unconfirmed:[409,"Current verification evidence could not be confirmed. Recheck the implementation and review its findings before publishing as verified knowledge."],
   knowledge_conflict:[409,"Knowledge or proposal changed. Open the current Git entry and prepare a new review."],
   knowledge_proposal_not_found:[404,"Proposal not found in this repository for your account."],
   knowledge_publish_uncertain:[503,"Publication outcome is uncertain. Inspect the Git entry before preparing another proposal. ADT will not retry this publication."],

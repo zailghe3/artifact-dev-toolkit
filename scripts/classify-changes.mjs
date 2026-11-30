@@ -75,6 +75,7 @@ function isRunnerImageSmokePath(path) {
 function isRunnerProxyPolicySmokePath(path) {
   const p = normalize(path);
   return /^codex-runner\/squid(?:-executor)?\.conf$/.test(p)
+    || p === 'codex-runner/docker-stack.split.example.yml'
     || p === 'codex-runner/scripts/smoke-proxy-policy.sh';
 }
 

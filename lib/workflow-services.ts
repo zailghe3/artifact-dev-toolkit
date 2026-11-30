@@ -1,3 +1,4 @@
+import { ADVISOR_WORKFLOW_VERSION, usesAdvisorBlocks, type ImplementationRequest, type VerificationAdmission } from "../adt-runtime/src/advisor-proposal-contract.ts";
 import type { GitReference, GitReferences } from "../adt-runtime/src/conversation-reference-contract.ts";
 import type {ConversationSubmission} from "../adt-runtime/src/conversation-contract.ts";
 import { usesInteractiveBlocks, WORKFLOW_INTERACTION_VERSION } from "../adt-runtime/src/workflow-interaction-contract.ts";
@@ -43,8 +44,10 @@ export async function getWorkflowRunStorage(repositoryId:number){
  const env=await getWorkflowEnvironment(),config=adtRuntimeConfiguration(env as unknown as Record<string,unknown>);
  const launch=async<T>(run:WorkflowRun,conversation?:ConversationSubmission,initiatorId?:number,
   writing?:{id:string;proposal:import("../adt-runtime/src/writing-contract.ts").WritingProposal},gitReferences?:GitReferences,
-  historicalGitReferences?:GitReference[])=>runtimeControl<T>(config,{operation:"runs.launch",repositoryId,
-  snapshot:run as unknown as Record<string,unknown>,conversation,initiatorId,writing,gitReferences,historicalGitReferences,publicationAuthorities:await signManagedRepositoryAuthorities(run,env.SESSION_SECRET),
+  historicalGitReferences?:GitReference[],implementation?:ImplementationRequest,verification?:VerificationAdmission)=>runtimeControl<T>(config,{operation:"runs.launch",repositoryId,
+  snapshot:run as unknown as Record<string,unknown>,conversation,initiatorId,writing,implementation,verification,gitReferences,historicalGitReferences,publicationAuthorities:await signManagedRepositoryAuthorities(run,env.SESSION_SECRET),
+  ...(run.executionPlan && "planVersion" in run.executionPlan && (usesAdvisorBlocks(run.executionPlan) || run.semanticWorkflowSnapshot?.knowledgeQuery)
+    ? { advisorVersion: ADVISOR_WORKFLOW_VERSION } : {}),
   ...(run.executionPlan && "planVersion" in run.executionPlan && usesInteractiveBlocks(run.executionPlan)
     ? { interactionVersion: WORKFLOW_INTERACTION_VERSION } : {})});
  return {
@@ -54,6 +57,10 @@ export async function getWorkflowRunStorage(repositoryId:number){
   createRun:(run:WorkflowRun,initiatorId?:number)=>launch<RunDetail>(run,undefined,initiatorId),
   createConversationRun:(run:WorkflowRun,submission:ConversationSubmission,initiatorId?:number,gitReferences?:GitReferences,
     historicalGitReferences?:GitReference[])=>launch<ConversationLaunch>(run,submission,initiatorId,undefined,gitReferences,historicalGitReferences),
+  createImplementationRun:(run:WorkflowRun,initiatorId:number,implementation:ImplementationRequest)=>
+    launch<RunDetail>(run,undefined,initiatorId,undefined,undefined,undefined,implementation),
+  createVerificationRun:(run:WorkflowRun,initiatorId:number,verification:VerificationAdmission)=>
+    launch<RunDetail>(run,undefined,initiatorId,undefined,undefined,undefined,undefined,verification),
   createWritingRun:(run:WorkflowRun,writing:{id:string;proposal:import("../adt-runtime/src/writing-contract.ts").WritingProposal},initiatorId:number)=>
     launch<{runId:string}>(run,undefined,initiatorId,writing),
  };

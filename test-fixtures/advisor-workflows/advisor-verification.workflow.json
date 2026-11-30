@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "id": "advisor-verification",
+  "name": "Advisor verification",
+  "description": "Assess approved criteria with observed implementation evidence",
+  "status": "draft",
+  "executionPolicy": "read-only",
+  "nodes": [{"id": "verify", "blockType": "agent", "blockVersion": 1, "config": {"agentId": "verification-agent"}}],
+  "edges": [],
+  "limits": {"maxStepExecutions": 1}
+}

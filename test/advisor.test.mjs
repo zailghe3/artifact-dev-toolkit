@@ -94,7 +94,7 @@ test('failed and cancelled Advisor runs retain frozen authority and reject gener
 });
 test('default definition setup is deterministic, ordinary, least-privilege and never overwrites files',async()=>{
  const directory=await mkdtemp(join(tmpdir(),'advisor-setup-')),paths=await createAdvisorDefinitions(directory,'agents');
- const generatedAgent=JSON.parse(await readFile(paths.agentPath,'utf8')),generatedWorkflow=JSON.parse(await readFile(paths.workflowPath,'utf8'));assert.equal(generatedAgent.connectionKey,'agents');assert.equal(generatedWorkflow.nodes[0].config.agentId,generatedAgent.id);assert.equal(generatedWorkflow.nodes[1].blockType,'knowledge-proposal');assert.equal(generatedWorkflow.executionPolicy,'read-only');assert.deepEqual(generatedAgent.tools,[...ADT_DATA_TOOLS,"adt_advisor_knowledge_search"]);assert.equal('masterPrompt' in generatedAgent,false);
+ const generatedAgent=JSON.parse(await readFile(paths.agentPath,'utf8')),generatedWorkflow=JSON.parse(await readFile(paths.workflowPath,'utf8'));assert.equal(generatedAgent.connectionKey,'agents');assert.equal(generatedWorkflow.nodes[0].config.agentId,generatedAgent.id);assert.deepEqual(generatedWorkflow.nodes.map(node=>node.blockType),['agent','improvement-proposal','artifact-proposal','display-output']);assert.equal(generatedWorkflow.executionPolicy,'read-only');assert.deepEqual(generatedAgent.tools,[...ADT_DATA_TOOLS,"adt_advisor_knowledge_search"]);assert.equal('masterPrompt' in generatedAgent,false);
  await assert.rejects(createAdvisorDefinitions(directory,'agents'),/Refusing to overwrite/);await writeFile(paths.agentPath,'preserve');await assert.rejects(createAdvisorDefinitions(directory,'agents'));assert.equal(await readFile(paths.agentPath,'utf8'),'preserve');
 });
 

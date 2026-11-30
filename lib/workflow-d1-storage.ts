@@ -1,3 +1,4 @@
+import { isProposalBlock } from "../adt-runtime/src/advisor-proposal-contract.ts";
 import {executionOverridesSchema} from "../adt-runtime/src/conversation-execution-contract.ts";
 import {executionPolicySchema} from "../adt-runtime/src/conversation-contract.ts";
 import {parseJournaledAgentFailure} from "./workflow-agent-diagnostics.ts";
@@ -66,10 +67,11 @@ export class D1WorkflowRunStorage implements WorkflowRunStorage {
   const plan=old?.run.executionPlan;
   if(responseActionId&&(this.db.dialect!=="postgres"||!plan||!("planVersion" in plan)||plan.terminalNodeId!==step||
     !plan.nodes.some(node=>node.id===step&&node.blockType==="knowledge-proposal")))throw new Error("invalid_completion");
+  const proposalTerminal=plan&&"planVersion" in plan&&plan.nodes.some(node=>node.id===step&&isProposalBlock(node.blockType));
   if(displayActivationId&&(this.db.dialect!=="postgres"||!plan||!("planVersion" in plan)||plan.terminalNodeId!==step||
-    !plan.nodes.some(node=>node.id===step&&node.blockType==="display-output")))throw new Error("invalid_completion");
+    !proposalTerminal&&!plan.nodes.some(node=>node.id===step&&node.blockType==="display-output")))throw new Error("invalid_completion");
   const evidence=displayActivationId
-    ?"SELECT 1 FROM committed_workflow_displays(?) WHERE node_id=? AND activation_id=? AND content=?"
+    ?`SELECT 1 FROM ${proposalTerminal?"committed_workflow_proposals":"committed_workflow_displays"}(?) WHERE node_id=? AND activation_id=? AND content=?`
     :responseActionId
     ?"SELECT 1 FROM workflow_run_actions WHERE id=? AND run_id=? AND node_id=? AND kind='knowledge-proposal' AND content=?"
     :"SELECT 1 FROM workflow_step_attempts WHERE run_id=? AND step_id=? AND status='succeeded'";

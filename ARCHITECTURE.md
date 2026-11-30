@@ -114,9 +114,15 @@ Operational policy and recovery: [Agent tools and recovery](docs/agent-tools-and
 ### Advisor and knowledge
 
 - Advisor filters Conversations to the designated Workflow. Its execution authority comes from the same Git definitions and frozen Run policy as other entry points.
+- Read-only verification Runs use the existing one-Agent Workflow execution path and bounded native evidence tools. Admission freezes the approved proposal revision and observed implementation head, GitHub check and changed-file coverage, and evidence references. PostgreSQL binds the Run to the review and retains generated findings only after a human accepts them against fresh evidence.
+- Guided corrections associate each separate Run with a prior managed Run, Runner job, publication block and pull request. Runner prepares the same managed branch at the reviewed head and checks the approved base before executing. The existing publication block updates the trusted pull request. A replacement starts from a reviewed managed base with its own identity.
+- Readiness reads and index maintenance share the repository-scoped Runtime index. Only authorised operators initiate embedding batches. The current Git graph determines lifecycle eligibility and revision applicability before page selection for lexical, hybrid and Git fallback retrieval.
+- Definition reconciliation records expected and observed Git revisions and canonical content comparisons. PostgreSQL records observed matching content independently of a direct publication receipt.
 - Explicit native read grants and exact-call sensitive approval use the ordinary Agent/tool policy model.
 - Workflow-defined response actions persist with the successful execution that produced them. Runtime revalidates action and repository scope when a user opens a proposal.
-- Runtime stores drafts, review, and publication state. The Worker retains human Git publication authority and Git remains authoritative for reviewed knowledge.
+- Runtime stores drafts, review, implementation associations and verification state. The Worker retains human Git publication authority.
+- Git remains authoritative for reviewed knowledge. Runtime indexes are rebuildable projections. Semantic retrieval uses the authorised embedding Connection and the existing PostgreSQL service.
+- Evidence cites the producing activation's authorised reads. A separate implementation Run can use the configured managed repository and Codex Runner authority after a human accepts and authorises the request.
 
 Setup and operating guidance is in [Advisor setup](docs/advisor-setup.md).
 

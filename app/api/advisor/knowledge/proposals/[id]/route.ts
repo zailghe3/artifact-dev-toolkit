@@ -1,10 +1,12 @@
 import {z} from "zod";
 import {requireApiRepositoryAccess} from "@/lib/auth";
-import {createKnowledgeProposalStore,createKnowledgeRepository} from "@/lib/advisor-knowledge-services";
+import {createKnowledgeProposalStore,createKnowledgeRepository,knowledgeOverlap} from "@/lib/advisor-knowledge-services";
 import {knowledgeError} from "@/lib/advisor-knowledge-http";
 import {readBoundedJson} from "@/lib/bounded-json";
 import {noStoreHeaders} from "@/lib/auth-core";
+import {recheckRetainedVerification} from "@/lib/workflow-proposal-services";
 const input=z.discriminatedUnion("action",[
+ z.object({action:z.literal("discard"),revision:z.number().int().positive()}).strict(),
  z.object({action:z.literal("review"),revision:z.number().int().positive()}).strict(),
  z.object({action:z.literal("publish"),revision:z.number().int().positive(),reviewToken:z.string().min(40).max(64),confirmation:z.literal("publish")}).strict(),
 ]);
@@ -22,7 +24,18 @@ export async function POST(request:Request,{params}:{params:Promise<{id:string}>
  try{
   const id=z.string().uuid().parse((await params).id),body=input.parse(await readBoundedJson(request,2048));
   const store=await createKnowledgeProposalStore(auth.access,{githubId:auth.session.githubId,login:auth.session.login,sessionId:auth.session.id});
-  if(body.action==="review")return Response.json(await store.review(id,body.revision),{headers:noStoreHeaders});
+  if(body.action==="discard")return Response.json(await store.discard(id,body.revision),{headers:noStoreHeaders});
+  if(body.action==="review"){
+   const reviewed=await store.review(id,body.revision);
+   const overlap=await knowledgeOverlap(auth.access,reviewed.proposal.document).catch(()=>null);
+   return Response.json({...reviewed,overlap},{headers:noStoreHeaders});
+  }
+  const proposal=await store.get(id);
+  if(proposal.revision!==body.revision)throw Error("knowledge_review_required");
+  const retained=z.uuid().safeParse(proposal.document.metadata.id.replace(/^verification-/,""));
+  if(proposal.document.metadata.id.startsWith("verification-")&&retained.success&&proposal.document.metadata.stage==="verified"&&proposal.document.metadata.status!=="superseded"){
+   try{await recheckRetainedVerification(auth.access,retained.data)}catch{throw Error("knowledge_verification_unconfirmed")}
+  }
   const repository=createKnowledgeRepository(auth.access);
   return Response.json(await store.publish(id,body.revision,body.reviewToken,(document,sha,actor)=>repository.publish(document,sha,actor)),{headers:noStoreHeaders});
  }catch(error){return knowledgeError(error)}
