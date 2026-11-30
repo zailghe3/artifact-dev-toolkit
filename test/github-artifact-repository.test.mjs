@@ -293,7 +293,7 @@ test('malformed successful response JSON remains non-retryable content', async (
   const fetch = async (url, options) => {
     if (String(url).includes('/git/blobs/')) {
       attempts++;
-      return { ok: true, json: async () => { throw new SyntaxError('malformed JSON'); } };
+      return new Response('{ malformed JSON');
     }
     return baseFetch(url, options);
   };
@@ -308,7 +308,7 @@ test('a temporary tree response body failure retries without logging a path', as
   let attempts = 0;
   const fetch = async (url, options) => {
     if (String(url).includes('/git/trees/') && ++attempts === 1) {
-      return { ok: true, json: async () => { throw new TypeError('temporary tree body failure'); } };
+      return new Response(new ReadableStream({ start(controller) { controller.error(new TypeError('temporary tree body failure')); } }));
     }
     return baseFetch(url, options);
   };

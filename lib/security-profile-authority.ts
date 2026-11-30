@@ -1,3 +1,4 @@
+import {compensateCredentialFailure} from "./provider-credential-vault.ts";
 import {z} from "zod";
 import type {AgentDefinitionV1} from "./workflow-definitions.ts";
 import type {SecurityProfileDefinitionRepository} from "./security-profile-definition-repository.ts";
@@ -19,7 +20,9 @@ type ProfileMutationVault=Pick<D1ProviderCredentialVault,"currentSecurityProfile
 /** One revision-checked Git mutation followed by a compensated credential-authority transition. */
 export async function updateSecurityProfileAuthority(repositoryId:number,definition:SecurityProfileDefinition,fileSha:string,apiKey:string|undefined,repository:ProfileMutationRepository,vault:ProfileMutationVault):Promise<Versioned<SecurityProfileDefinition>>{
  const old=await repository.get(definition.id);if(!old)throw new DefinitionNotFoundError();if(old.fileSha!==fileSha)throw new DefinitionConflictError();
- let binding:{bindingId:string}|undefined;try{binding=await vault.currentSecurityProfileCredentialBinding(repositoryId,definition.id,old.definition.endpointUrl)}catch{}
+ let binding:{bindingId:string}|undefined;try{binding=await vault.currentSecurityProfileCredentialBinding(repositoryId,definition.id,old.definition.endpointUrl)}catch(error){
+  if(!(error instanceof Error&&error.message==="vault_secret_unavailable"))throw error;
+ }
  if(!binding&&(!apiKey||definition.endpointUrl!==old.definition.endpointUrl))throw new Error("security_profile_credential_required");
  if(binding&&old.definition.endpointUrl!==definition.endpointUrl&&!apiKey)throw new Error("security_profile_credential_required");
  const saved=await repository.update(definition,fileSha);
@@ -28,5 +31,5 @@ export async function updateSecurityProfileAuthority(repositoryId:number,definit
   else if(old.definition.endpointUrl!==saved.definition.endpointUrl)await vault.replaceSecurityProfileCredentialBinding(repositoryId,definition.id,binding.bindingId,old.definition.endpointUrl,saved.definition.endpointUrl,apiKey!);
   else if(apiKey)await vault.rotateSecurityProfileCredential(repositoryId,definition.id,binding.bindingId,saved.definition.endpointUrl,apiKey);
   return saved;
- }catch(error){await repository.update(old.definition,saved.fileSha).catch(()=>undefined);throw error}
+ }catch(error){return compensateCredentialFailure(error,()=>repository.update(old.definition,saved.fileSha))}
 }

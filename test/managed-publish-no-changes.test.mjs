@@ -64,8 +64,8 @@ test('managed publish propagates only the classified GitHub pull request error',
  }
 });
 
-test('managed publish preserves Runner service access failures without consulting the response body',async()=>{
- for(const [status,code] of [[401,'runner_unauthorized'],[403,'access_denied']]){
+test('managed publish keeps unverified Runner service access failures uncertain',async()=>{
+ for(const status of [401,403]){
   const h=harness({changed:true});
   delete h.input.runnerGateway;
   h.input.fetcher=async url=>{
@@ -73,7 +73,8 @@ test('managed publish preserves Runner service access failures without consultin
    return new Response('private Runner response',{status});
   };
   await assert.rejects(publishManagedPullRequest(h.input),error=>
-   error.code===code&&error.transportDiagnostics.httpStatus===status&&!error.ambiguous);
+   error.code==="provider_publish_ambiguous"&&error.diagnostic.transport.httpStatus===status&&
+   error.diagnostic.outcome==="unconfirmed"&&!JSON.stringify(error).includes("private Runner response"));
   assert.deepEqual(h.capabilities,['write']);
   assert.equal(h.prCalls.length,0);
   assert.equal(h.db.writes.length,0);

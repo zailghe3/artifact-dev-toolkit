@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { installTsxHook } from "./render-tsx.mjs";
 import { apiErrorMessage, apiRequest } from "../lib/api-request.ts";
+import { submitConversationTurn } from "../lib/conversation-client.ts";
 
 const require = installTsxHook();
 const { requestRepositoryCredential, runtimeControl } = require("../lib/runtime-service-client.ts");
@@ -11,6 +12,30 @@ const secret = "synthetic-private-credential-".repeat(2);
 const config = { baseUrl: "https://runtime.example", authSecret: secret };
 const command = { operation: "runs.list", repositoryId: 42, limit: 1 };
 const managed = { protocolVersion: "adt-runtime-v1", ok: true };
+
+test("a dispatched 409 preserves submission uncertainty, nested cause and safe reference", async () => {
+  const submission={conversationId:crypto.randomUUID(),turnId:crypto.randomUUID(),message:"fixture"};
+  const reference="r".repeat(32),requests=[];
+  const fetcher=async (_input,init)=>{
+    requests.push(JSON.parse(init.body));
+    if(requests.length>1)return Response.json({...requests[0],message:undefined,runId:crypto.randomUUID(),replay:true});
+    return Response.json({code:"conversation_head_changed",error:"The operation failed.",operation:"runs.launch",
+      diagnostic:{requestId:reference,stage:"dispatch",result:"operation_rejected",authenticated:true,
+        protocolCompatible:true,noncePersisted:true,accepted:true,dispatched:true,httpStatus:409,elapsedMs:14,
+        execution:{cause:"response_body_unreadable",upstreamStatus:200}},private:secret}, { status:409 });
+  };
+  await assert.rejects(submitConversationTurn(submission,fetcher),error=>{
+    assert.equal(error.outcome,"unconfirmed");assert.equal(error.dispatch,"dispatched");
+    assert.equal(error.diagnostic.operation,"runs.launch");assert.equal(error.diagnostic.elapsedMs,14);
+    assert.match(apiErrorMessage(error,"fallback"),/response body could not be read/);
+    assert.match(apiErrorMessage(error,"fallback"),new RegExp(reference));
+    assert.doesNotMatch(JSON.stringify(error),/synthetic-private/);return true;
+  });
+  const replay=await submitConversationTurn(submission,fetcher);
+  assert.equal(replay.replay,true);assert.deepEqual(requests,[submission,submission]);
+  await assert.rejects(submitConversationTurn(submission,async()=>Response.json({turnId:crypto.randomUUID()})),
+    {code:"response_schema_invalid",outcome:"unconfirmed"});
+});
 
 async function throughWorkflowApi(config, fetcher, input = command) {
   const previousFetch = globalThis.fetch;
@@ -94,7 +119,7 @@ test("Browser distinguishes rejected validation, unreadable reads and uncertain 
   await assert.rejects(apiRequest("/api/workflow-definitions", { method: "POST" }, async () => Response.json({
     code: "unsupported_workflow_topology", error: "Workflow graph topology is invalid or unsupported.",
     fieldErrors: { edges: ["Workflow must have exactly one successful terminal."] }, private: secret,
-  }, { status: 422 })), error => {
+  }, { status: 422, headers: { "X-ADT-Operation-Outcome": "rejected" } })), error => {
     assert.equal(error.outcome, "rejected");
     assert.match(apiErrorMessage(error, "fallback"), /exactly one successful terminal/);
     assert.ok(!JSON.stringify(error).includes(secret));
@@ -114,4 +139,122 @@ test("Credential broker distinguishes missing configuration, authority denial an
     await assert.rejects(requestRepositoryCredential({ base: config.baseUrl, authSecret: secret }, { purpose: "artifacts", context: scope }),
       error => error.code === code && error.causeCode === cause && error.httpStatus === status && !JSON.stringify(error).includes(secret));
   }
+});
+
+test("Agent evidence survives a terminal journal read, Workflow persistence and authenticated rendering", async t => {
+  const { nativeFixture } = await import("./support/native-adt-fixture.mjs");
+  const { AgentOperationFailure } = await import("../lib/adt-runtime-client.ts");
+  const reference=crypto.randomUUID();
+  const agent=await nativeFixture(t,{remote:{agentOperation:async()=>{
+    throw new AgentOperationFailure("authentication_failed","The provider rejected the credential.",{
+      operation:"model_progression",stage:"response",clientRequestId:reference,outcome:"response_received",elapsedMs:28,
+      httpStatus:502,providerExecutionEntered:true,execution:{cause:"http_rejected",upstreamStatus:401},
+    },false);
+  }}});
+  const result=await agent.step();
+  assert.equal(result.state,"failed");
+  const historical=await agent.step();
+  assert.equal(historical.agentFailure.diagnostics.clientRequestId,reference);
+  const detail=await agent.storage.getRun(agent.value.id);
+  assert.equal(detail.attempts[0].agentFailure.execution.upstreamStatus,401);
+  assert.equal(detail.attempts[0].retryable,false);
+  const output=await agent.data.execute("adt_execution_errors_read",{runId:agent.value.id},agent.value.repositoryContext);
+  assert.equal(output.results[0].agentFailure.execution.cause,"http_rejected");
+  assert.doesNotMatch(JSON.stringify(output),new RegExp(reference));
+  const { WorkflowProviderDiagnostics }=require("../components/WorkflowProviderDiagnostics.tsx");
+  const { createElement }=require("react");
+  const { renderToStaticMarkup }=require("react-dom/server");
+  const html=renderToStaticMarkup(createElement(WorkflowProviderDiagnostics,{attempt:detail.attempts[0]}));
+  assert.match(html,/upstream service rejected/i);
+  assert.match(html,new RegExp(reference));
+});
+
+test("cancellation keeps the Runner cause while the Workflow records a failed stop", async () => {
+  const { InMemoryWorkflowRunStorage }=await import("../lib/workflow-storage.ts");
+  const { cancelDurableWorkflow }=await import("../lib/workflow-durable-driver.ts");
+  const { run }=await import("./support/advisor-fixtures.mjs");
+  const storage=new InMemoryWorkflowRunStorage(),value=run();
+  await storage.createRun(value);
+  await storage.ensureGraphActivation(value.id,"analyse","scope");
+  const { attempt }=await storage.claimGraphNode(value.id,"analyse","request","scope");
+  await storage.persistProviderTask(value.id,"analyse",attempt.iteration,attempt.attempt,"provider-job",1_000);
+  await storage.requestCancellation(value.id);
+  assert.equal(await cancelDurableWorkflow({storage,detail:await storage.getRun(value.id),
+    resolveConnection:async (_key,snapshot)=>snapshot, runtimes:{resolve:()=>({cancel:async()=>{
+      throw Object.assign(new Error(secret),{diagnostic:{component:"codex_runner",operation:"provider_cancel",outcome:"unconfirmed",
+        runnerRequest:{origin:"executor",failureCause:"executor_request_timeout"}}});
+    }})}}),"safe_failure");
+  const detail=await storage.getRun(value.id);
+  assert.equal(detail.run.cancellationDiagnostics[0].diagnostic.runnerRequest.failureCause,"executor_request_timeout");
+  assert.equal(detail.run.cancellationDiagnostics[0].diagnostic.outcome,"unconfirmed");
+  assert.doesNotMatch(JSON.stringify(detail),/synthetic-private/);
+});
+
+test("credential compensation keeps revision conflict and the cleanup failure", async () => {
+  const {recoverConnectionCredential}=await import("../lib/provider-vault-connection-mutations.ts");
+  const revision="a".repeat(40),ref="sec_"+"a".repeat(43);
+  await assert.rejects(recoverConnectionCredential({fileSha:revision,
+    definition:{id:"connection",credential:{source:"adt-vault",secretRef:ref}}},revision,secret,{
+      hasCredential:async()=>false,create:async()=>ref,delete:async()=>{throw new Error(secret)},
+    },{updateConnection:async()=>{throw new Error("connection_revision_conflict")}}),asyncError=>{
+      assert.equal(asyncError.executionEvidence.cause,"connection_revision_conflict");
+      assert.equal(asyncError.executionEvidence.secondaryCause,"vault_compensation_failed");
+      assert.equal(asyncError.executionEvidence.outcome,"unconfirmed");
+      assert.doesNotMatch(JSON.stringify(asyncError),/synthetic-private/);
+      return true;
+    });
+});
+
+test("model and Advisor see the allowlisted MCP error without remote payloads", async t => {
+  const {fixture}=await import("./helpers/agent-tool-fixture.mjs");
+  const {AdtObservability}=await import("../lib/adt-observability.ts");
+  const {context}=await import("./support/advisor-fixtures.mjs");
+  let modelResult;
+  const f=await fixture(t,{policy:{classification:"read_only"},options:{
+    progress:async request=>{
+      if(request.conversation.at(-1)?.role==="tool"){
+        modelResult=JSON.parse(request.conversation.at(-1).text);
+        return {version:1,text:"Finished",calls:[]};
+      }
+      return {version:1,text:"",calls:[{id:"reported-call",name:"change",arguments:{repo:"safe"}}]};
+    },
+    execute:async()=>({isError:true,structuredContent:{code:"rate_limited",message:secret},content:[{type:"text",text:secret}]}),
+  }});
+  await f.db.prepare("UPDATE workflow_runs SET repository_context_json=? WHERE id=?").bind(JSON.stringify(context),f.options.runId).run();
+  for(let turn=0;turn<8&&!modelResult;turn++)await f.step();
+  assert.deepEqual(modelResult,{ok:false,code:"tool_rate_limited",origin:"mcp_tool"});
+  const reader=new AdtObservability(f.db,{getAgent:async()=>undefined});
+  const [invocation]=await f.journal.calls(f.options.id);
+  const output=await reader.execute("adt_tool_execution_read",{runId:f.options.runId,invocationId:invocation.id,includePayload:true},context);
+  assert.equal(output.results[0].diagnosticCode,"tool_rate_limited");
+  assert.equal(output.results[0].diagnosticOrigin,"mcp_tool");
+  assert.doesNotMatch(JSON.stringify(output),/synthetic-private/);
+  const outside=await reader.execute("adt_tool_execution_read",{runId:f.options.runId},{...context,repositoryId:77});
+  assert.equal(outside.available,false);
+});
+
+test("managed publication separates ambiguous dispatch and confirmed upstream failure", async () => {
+  const {CodexRunnerWorkflowGateway}=await import("../lib/codex-runner-workflow-gateway.ts");
+  const {managedPublicationFailure}=await import("../lib/managed-pull-request-publication.ts");
+  const {GitHubPullRequestError}=await import("../lib/github-pull-requests.ts");
+  let calls=0;
+  const gateway=new CodexRunnerWorkflowGateway({baseUrl:"https://runner.example",accessClientId:"test",accessClientSecret:secret,sharedSecret:secret},
+    async()=>{calls++;return Response.json({error:"repository_publish_result_unknown",origin:"repository_manager",
+      failureCause:"repository_git_network_failed",internal:secret},{status:503});});
+  await assert.rejects(gateway.publish({environmentKey:"fixture",taskId:"task",credential:secret,message:"change",
+    expectedRepository:{owner:"org",repo:"repo",baseBranch:"main"}}),error=>{
+      const failure=managedPublicationFailure(error,"dispatch");
+      assert.equal(failure.code,"provider_publish_ambiguous");
+      assert.equal(failure.diagnostic.outcome,"unconfirmed");
+      assert.equal(failure.diagnostic.component,"repository_manager");
+      assert.equal(failure.executionEvidence.cause,"repository_git_network_failed");
+      assert.doesNotMatch(JSON.stringify(failure),/synthetic-private/);
+      return true;
+    });
+  assert.equal(calls,1);
+  const denied=managedPublicationFailure(new GitHubPullRequestError("permission_denied",{
+    cause:"github_pull_request_permission_denied",upstreamStatus:403,outcome:"failed",
+  }),"dispatch");
+  assert.equal(denied.code,"github_pull_request_permission_denied");
+  assert.equal(denied.diagnostic.outcome,"failed");
 });

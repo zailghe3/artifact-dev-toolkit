@@ -132,10 +132,10 @@ export async function createRuntimeServer(options:Options){
    const settingsEvidence:{operation?:OperationalSettingsCommand["operation"]}={};
    const observe=(httpStatus:number,stage:string,classification:OperationalSettingsFailureCode|"ok")=>
     emit("runtime_operational_settings_request",{...settingsEvidence,requestId,stage,classification,httpStatus,elapsedMs:Date.now()-started});
-   const fail=(code:OperationalSettingsFailureCode)=>{
+   const fail=(code:OperationalSettingsFailureCode,cause?:ReturnType<typeof postgresFailureCause>)=>{
     const {status,stage}=operationalSettingsFailures[code];
     observe(status,stage,code);
-    return safe(res,status,{protocolVersion:PROTOCOL_VERSION,ok:false,code,requestId});
+    return safe(res,status,{protocolVersion:PROTOCOL_VERSION,ok:false,code,requestId,...(cause?{cause}:{})});
    };
    if(shuttingDown)return fail("runtime_settings_unavailable");
    let raw:Buffer;
@@ -153,12 +153,13 @@ export async function createRuntimeServer(options:Options){
    try {
     if(!await options.recordManagementNonce(String(nonce),Number(req.headers["x-adt-timestamp"])))
      return fail("runtime_settings_replay_rejected");
-   }catch{return fail("runtime_settings_nonce_unavailable")}
+   }catch(value){return fail("runtime_settings_nonce_unavailable",postgresFailureCause(value))}
    let result:unknown;
    try{result=await options.operateSettings(command)}
    catch(value){
+    const cause=postgresFailureCause(value);
     return fail(value instanceof OperationalSettingsConflict?value.code:
-     postgresFailureCause(value)?"runtime_settings_storage_unavailable":"runtime_settings_unavailable");
+     cause?"runtime_settings_storage_unavailable":"runtime_settings_unavailable",cause);
    }
    const parsed=operationalSettingsResults[command.operation].safeParse(result);
    if(!parsed.success)return fail("runtime_settings_data_invalid");
@@ -232,7 +233,7 @@ export async function createRuntimeServer(options:Options){
   if(req.method==="POST"&&path===REDEPLOY_PATH){
    let request:{target:"runtime"|"runner";requestId:string};try{const value=JSON.parse(raw.toString("utf8"));if(!value||typeof value!=="object"||Array.isArray(value)||!(["runtime","runner"] as unknown[]).includes(value.target)||!boundedId(value.requestId)||Object.keys(value).some(key=>!["target","requestId"].includes(key)))throw Error();request=value}catch{return error(res,400,"invalid_request","configuration_invalid","Redeploy request is invalid.")}
    if(!redeployAvailable(request.target,options.redeploy??{}))return error(res,503,"capability_unavailable","configuration_invalid","Runtime-mediated redeploy is not configured.");
-   const result=await requestRedeploy(request.target,options.redeploy??{},options.redeployFetcher,options.now,role=>emit("runtime_redeploy_role_dispatching",{operation,requestId:request.requestId,target:request.target,role,stage:"webhook_dispatch",providerExecutionEntered:false}));for(const outcome of result.outcomes)emit("runtime_redeploy_role_completed",{operation,requestId:request.requestId,target:request.target,role:outcome.role,result:outcome.outcome,httpStatus:outcome.httpStatus,elapsedMs:outcome.elapsedMs,providerExecutionEntered:false});
+   const result=await requestRedeploy(request.target,options.redeploy??{},options.redeployFetcher,options.now,role=>emit("runtime_redeploy_role_dispatching",{operation,requestId:request.requestId,target:request.target,role,stage:"webhook_dispatch",providerExecutionEntered:false}));for(const outcome of result.outcomes)emit("runtime_redeploy_role_completed",{operation,requestId:request.requestId,target:request.target,role:outcome.role,result:outcome.outcome,httpStatus:outcome.httpStatus,cause:outcome.cause,elapsedMs:outcome.elapsedMs,providerExecutionEntered:false});
    return safe(res,result.accepted?202:502,{protocolVersion:PROTOCOL_VERSION,ok:result.accepted,...(result.accepted?{result:{state:"accepted",target:request.target,outcomes:result.outcomes}}:{error:{code:"execution_failed",category:result.ambiguous?"provider_start_ambiguous":"provider_rejected",safeMessage:result.ambiguous?"Webhook request outcome is uncertain. Check freshness before trying again.":"Webhook request rejected.",retryable:false,providerExecutionEntered:false,ambiguous:result.ambiguous,outcomes:result.outcomes}})});
   }
   if(req.method==="POST"&&path===SECURITY_TEST_PATH){

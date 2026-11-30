@@ -1,3 +1,4 @@
+import {readResponseJson,ResponseJsonError} from "./bounded-json.ts";
 import type { AdapterInvocation, AdapterResult, AgentProviderAdapter, ConnectionTestResult, FailureCategory, ProviderTransportDiagnostics } from "./workflow-adapter.ts";
 import { openAIResponsesOptionsSchema } from "./workflow-adapter.ts";
 import type { ConnectionDescriptor,ResolvedConnection } from "./workflow-connections.ts";
@@ -62,7 +63,18 @@ export class OpenAIResponsesAdapter implements AgentProviderAdapter {
     if(operation==="start"&&status>=500)return failure("provider_start_ambiguous");if(status>=500)return failure("provider_unavailable");
     return failure("provider_rejected");
   }
-  private async json(response:Response):Promise<Record<string,unknown>>{try{const value:unknown=await response.json();if(!object(value))throw new Error();return value;}catch{throw failure("malformed_response");}}
+ private async json(response:Response):Promise<Record<string,unknown>>{
+  try{
+   const value=await readResponseJson(response,1_100_000);
+   if(!object(value))throw new Error("response_schema_invalid");
+   return value;
+  }catch(error){
+   const cause=error instanceof ResponseJsonError?error.causeCode:"response_schema_invalid";
+   throw Object.assign(failure(cause==="response_too_large"?"output_too_large":"malformed_response"),{
+    executionEvidence:{cause,upstreamStatus:response.status,component:"worker"},
+   });
+  }
+ }
   private result(value:Record<string,unknown>,requireId:boolean):AdapterResult|Awaited<ReturnType<AgentProviderAdapter["check"]>>{
     const id=typeof value.id==="string"&&/^resp_[A-Za-z0-9_-]+$/.test(value.id)?value.id:undefined;
     if(requireId&&!id)throw failure("malformed_response");
@@ -77,7 +89,7 @@ export class OpenAIResponsesAdapter implements AgentProviderAdapter {
     const body:Record<string,unknown>={model:invocation.connection.defaultModel,instructions:invocation.masterPrompt,input:invocation.inputText,background:true,store:false};
     if(options.reasoningEffort)body.reasoning={effort:options.reasoningEffort};if(options.verbosity)body.text={verbosity:options.verbosity};if(options.maxOutputTokens)body.max_output_tokens=options.maxOutputTokens;
     const clientId=await clientRequestId(invocation),{response,diagnostics}=await this.request(`${ENDPOINT}/responses`,{method:"POST",headers:{authorization:`Bearer ${invocation.connection.credential}`,"content-type":"application/json","X-Client-Request-Id":clientId},body:JSON.stringify(body)},"start",clientId);
-    if(!response.ok)throw Object.assign(this.httpFailure(response.status,"start"),{transportDiagnostics:diagnostics});return {...this.result(await this.json(response),true) as AdapterResult,transportDiagnostics:diagnostics};
+    if(!response.ok)throw Object.assign(this.httpFailure(response.status,"start"),{transportDiagnostics:diagnostics,executionEvidence:{cause:"http_rejected",upstreamStatus:response.status,component:"worker"}});return {...this.result(await this.json(response),true) as AdapterResult,transportDiagnostics:diagnostics};
   }
   async check(taskId:string,invocation:AdapterInvocation){
     this.validate(invocation);if(!/^resp_[A-Za-z0-9_-]+$/.test(taskId))throw failure("configuration_invalid");

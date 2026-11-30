@@ -2,7 +2,10 @@ import {
   decryptVaultCredential,
   encryptVaultCredential,
   type ProviderCredentialVaultKeyResolver,
+  ProviderCredentialVaultError,
 } from "./provider-credential-vault-crypto.ts";
+import {executionFailureCauseSchema,type ExecutionFailureEvidence} from "../adt-runtime/src/provider-execution.ts";
+import {DefinitionConflictError} from "./workflow-definition-repository.ts";
 
 const SECRET_ID_PATTERN = /^sec_[A-Za-z0-9_-]{43}$/;
 const MCP_BINDING_ID_PATTERN=/^mcpb_[A-Za-z0-9_-]{43}$/;
@@ -37,10 +40,33 @@ export type ProviderCredentialVaultServiceErrorCode =
 
 export class ProviderCredentialVaultServiceError extends Error {
   readonly code: ProviderCredentialVaultServiceErrorCode;
-  constructor(code: ProviderCredentialVaultServiceErrorCode) {
+  readonly executionEvidence?:ExecutionFailureEvidence;
+  constructor(code: ProviderCredentialVaultServiceErrorCode,executionEvidence?:ExecutionFailureEvidence) {
     super(code);
     this.code = code;
+    this.executionEvidence=executionEvidence;
   }
+}
+
+export function vaultFailureEvidence(error:unknown,fallback:"vault_read_failed"|"vault_write_failed"|"vault_compensation_failed"):ExecutionFailureEvidence {
+ const code=error instanceof DefinitionConflictError?"connection_revision_conflict":error instanceof Error?("code" in error?error.code:error.message):undefined;
+ const recognized=error instanceof ProviderCredentialVaultServiceError||error instanceof ProviderCredentialVaultError||
+  error instanceof DefinitionConflictError||error instanceof Error&&Symbol.for("adt.postgres-operation-failure") in error||
+  code==="connection_revision_conflict"||code==="definition_conflict"||code==="connection_repository_mutation_uncertain"||
+  code==="oauth_state_invalid"||code==="oauth_binding_changed";
+ return (error instanceof ProviderCredentialVaultServiceError?error.executionEvidence:undefined)??
+  {cause:recognized?executionFailureCauseSchema.safeParse(code==="definition_conflict"?"connection_revision_conflict":code).data??fallback:fallback};
+}
+
+/** Only run compensation after the caller has established which revision can be safely restored. */
+export async function compensateCredentialFailure(primary:unknown,compensate:()=>Promise<unknown>):Promise<never>{
+ try{await compensate()}catch(error){
+  const evidence=vaultFailureEvidence(primary,"vault_write_failed");
+  throw new ProviderCredentialVaultServiceError("vault_persistence_failed",{
+   ...evidence,secondaryCause:evidence.secondaryCause??vaultFailureEvidence(error,"vault_compensation_failed").cause,outcome:"unconfirmed",
+  });
+ }
+ throw primary;
 }
 
 export function isProviderCredentialVaultSecretId(value: string) {
@@ -95,7 +121,8 @@ export class D1ProviderCredentialVault {
   }
 
   private async row(secretId: string) {
-    return this.db.prepare("SELECT * FROM provider_credential_vault WHERE secret_id = ?" + this.repositoryFilter).bind(secretId, ...this.repositoryParameters()).first<VaultRow>();
+    try{return await this.db.prepare("SELECT * FROM provider_credential_vault WHERE secret_id = ?" + this.repositoryFilter).bind(secretId, ...this.repositoryParameters()).first<VaultRow>();}
+    catch(error){throw new ProviderCredentialVaultServiceError("vault_persistence_failed",vaultFailureEvidence(error,"vault_read_failed"));}
   }
 
   private async insert(secretId: string, credential: string) {
@@ -107,9 +134,9 @@ export class D1ProviderCredentialVault {
         : "INSERT INTO provider_credential_vault(secret_id,encrypted_credential,credential_iv,encryption_version,master_key_version,created_at,updated_at,repository_id) VALUES(?,?,?,?,?,?,?,?)";
       await this.db.prepare(sql)
         .bind(secretId, encrypted.ciphertext, encrypted.iv, encrypted.encryptionVersion, encrypted.masterKeyVersion, now, now, ...this.repositoryParameters()).run();
-    } catch {
+    } catch(error) {
       if (await this.row(secretId).catch(() => undefined)) throw new ProviderCredentialVaultServiceError("vault_secret_exists");
-      throw new ProviderCredentialVaultServiceError("vault_persistence_failed");
+      throw new ProviderCredentialVaultServiceError("vault_persistence_failed",vaultFailureEvidence(error,"vault_write_failed"));
     }
   }
 
@@ -164,10 +191,14 @@ export class D1ProviderCredentialVault {
   private assertSecurityIdentity(repositoryId:number,profileId:string,bindingId?:string){if(!Number.isSafeInteger(repositoryId)||repositoryId<1||(this.repositoryId!==undefined&&repositoryId!==this.repositoryId)||!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(profileId)||bindingId&&!SECURITY_BINDING_ID_PATTERN.test(bindingId))throw new ProviderCredentialVaultServiceError("vault_persistence_failed")}
   private securityTrustTarget(endpoint:string){try{const value=new URL(endpoint);if(value.protocol!=="wss:"||value.username||value.password||value.search)throw new Error();value.hash="";value.hostname=value.hostname.toLowerCase();if(value.port==="443")value.port="";return value.href}catch{throw new ProviderCredentialVaultServiceError("vault_persistence_failed")}}
   private async securityBinding(repositoryId:number,profileId:string){return this.db.prepare("SELECT binding_id,trust_target,secret_id FROM security_profile_credentials WHERE repository_id=? AND security_profile_id=?").bind(repositoryId,profileId).first<{binding_id:string;trust_target:string;secret_id:string}>()}
-  async createSecurityProfileCredentialBinding(repositoryId:number,profileId:string,endpoint:string,credential:string){this.assertSecurityIdentity(repositoryId,profileId);const secretId=await this.create(credential),bindingId=`spb_${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")}`,target=this.securityTrustTarget(endpoint);this.assertSecurityIdentity(repositoryId,profileId,bindingId);try{await this.db.prepare("INSERT INTO security_profile_credentials(repository_id,security_profile_id,binding_id,trust_target,secret_id,updated_at) VALUES(?,?,?,?,?,?)").bind(repositoryId,profileId,bindingId,target,secretId,new Date().toISOString()).run();return bindingId}catch(error){await this.delete(secretId).catch(()=>undefined);throw error}}
-  async recoverSecurityProfileCredentialBinding(repositoryId:number,profileId:string,endpoint:string,credential:string){this.assertSecurityIdentity(repositoryId,profileId);const target=this.securityTrustTarget(endpoint),observed=await this.securityBinding(repositoryId,profileId),secretId=await this.create(credential),bindingId=`spb_${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")}`;this.assertSecurityIdentity(repositoryId,profileId,bindingId);try{if(observed){const result=await this.db.prepare("UPDATE security_profile_credentials SET binding_id=?,trust_target=?,secret_id=?,updated_at=? WHERE repository_id=? AND security_profile_id=? AND binding_id=? AND trust_target=? AND secret_id=?").bind(bindingId,target,secretId,new Date().toISOString(),repositoryId,profileId,observed.binding_id,observed.trust_target,observed.secret_id).run();if(changes(result)!==1)throw new Error()}else await this.db.prepare("INSERT INTO security_profile_credentials(repository_id,security_profile_id,binding_id,trust_target,secret_id,updated_at) VALUES(?,?,?,?,?,?)").bind(repositoryId,profileId,bindingId,target,secretId,new Date().toISOString()).run()}catch{await this.delete(secretId).catch(()=>undefined);throw new ProviderCredentialVaultServiceError("vault_persistence_failed")}if(observed)await this.delete(observed.secret_id).catch(()=>undefined);return bindingId}
+  async createSecurityProfileCredentialBinding(repositoryId:number,profileId:string,endpoint:string,credential:string){this.assertSecurityIdentity(repositoryId,profileId);const target=this.securityTrustTarget(endpoint),secretId=await this.create(credential),bindingId=`spb_${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")}`;this.assertSecurityIdentity(repositoryId,profileId,bindingId);try{await this.db.prepare("INSERT INTO security_profile_credentials(repository_id,security_profile_id,binding_id,trust_target,secret_id,updated_at) VALUES(?,?,?,?,?,?)").bind(repositoryId,profileId,bindingId,target,secretId,new Date().toISOString()).run();return bindingId}catch(error){return compensateCredentialFailure(error,()=>this.delete(secretId))}}
+  async recoverSecurityProfileCredentialBinding(repositoryId:number,profileId:string,endpoint:string,credential:string){this.assertSecurityIdentity(repositoryId,profileId);const target=this.securityTrustTarget(endpoint),observed=await this.securityBinding(repositoryId,profileId),secretId=await this.create(credential),bindingId=`spb_${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")}`;this.assertSecurityIdentity(repositoryId,profileId,bindingId);try{if(observed){const result=await this.db.prepare("UPDATE security_profile_credentials SET binding_id=?,trust_target=?,secret_id=?,updated_at=? WHERE repository_id=? AND security_profile_id=? AND binding_id=? AND trust_target=? AND secret_id=?").bind(bindingId,target,secretId,new Date().toISOString(),repositoryId,profileId,observed.binding_id,observed.trust_target,observed.secret_id).run();if(changes(result)!==1)throw new ProviderCredentialVaultServiceError("vault_persistence_failed",{cause:"vault_binding_conflict"})}else await this.db.prepare("INSERT INTO security_profile_credentials(repository_id,security_profile_id,binding_id,trust_target,secret_id,updated_at) VALUES(?,?,?,?,?,?)").bind(repositoryId,profileId,bindingId,target,secretId,new Date().toISOString()).run()}catch(error){return compensateCredentialFailure(
+ new ProviderCredentialVaultServiceError("vault_persistence_failed",vaultFailureEvidence(error,"vault_write_failed")),()=>this.delete(secretId));
+ }if(observed)await this.delete(observed.secret_id).catch(()=>undefined);return bindingId}
   async rotateSecurityProfileCredential(repositoryId:number,profileId:string,bindingId:string,endpoint:string,credential:string){this.assertSecurityIdentity(repositoryId,profileId,bindingId);const row=await this.securityBinding(repositoryId,profileId);if(!row||row.binding_id!==bindingId||row.trust_target!==this.securityTrustTarget(endpoint))throw new ProviderCredentialVaultServiceError("vault_persistence_failed");await this.replace(row.secret_id,credential)}
-  async replaceSecurityProfileCredentialBinding(repositoryId:number,profileId:string,oldBindingId:string,oldEndpoint:string,newEndpoint:string,credential:string){this.assertSecurityIdentity(repositoryId,profileId,oldBindingId);const old=await this.securityBinding(repositoryId,profileId);if(!old||old.binding_id!==oldBindingId||old.trust_target!==this.securityTrustTarget(oldEndpoint))throw new ProviderCredentialVaultServiceError("vault_persistence_failed");const secretId=await this.create(credential),bindingId=`spb_${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")}`;try{const result=await this.db.prepare("UPDATE security_profile_credentials SET binding_id=?,trust_target=?,secret_id=?,updated_at=? WHERE repository_id=? AND security_profile_id=? AND binding_id=? AND trust_target=?").bind(bindingId,this.securityTrustTarget(newEndpoint),secretId,new Date().toISOString(),repositoryId,profileId,oldBindingId,old.trust_target).run();if(changes(result)!==1)throw new Error();await this.delete(old.secret_id).catch(()=>undefined);return bindingId}catch{await this.delete(secretId).catch(()=>undefined);throw new ProviderCredentialVaultServiceError("vault_persistence_failed")}}
+  async replaceSecurityProfileCredentialBinding(repositoryId:number,profileId:string,oldBindingId:string,oldEndpoint:string,newEndpoint:string,credential:string){this.assertSecurityIdentity(repositoryId,profileId,oldBindingId);const old=await this.securityBinding(repositoryId,profileId);if(!old||old.binding_id!==oldBindingId||old.trust_target!==this.securityTrustTarget(oldEndpoint))throw new ProviderCredentialVaultServiceError("vault_persistence_failed");const secretId=await this.create(credential),bindingId=`spb_${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")}`;try{const result=await this.db.prepare("UPDATE security_profile_credentials SET binding_id=?,trust_target=?,secret_id=?,updated_at=? WHERE repository_id=? AND security_profile_id=? AND binding_id=? AND trust_target=?").bind(bindingId,this.securityTrustTarget(newEndpoint),secretId,new Date().toISOString(),repositoryId,profileId,oldBindingId,old.trust_target).run();if(changes(result)!==1)throw new ProviderCredentialVaultServiceError("vault_persistence_failed",{cause:"vault_binding_conflict"});await this.delete(old.secret_id).catch(()=>undefined);return bindingId}catch(error){return compensateCredentialFailure(
+ new ProviderCredentialVaultServiceError("vault_persistence_failed",vaultFailureEvidence(error,"vault_write_failed")),()=>this.delete(secretId));
+ }}
   async currentSecurityProfileCredentialBinding(repositoryId:number,profileId:string,endpoint:string){this.assertSecurityIdentity(repositoryId,profileId);const row=await this.securityBinding(repositoryId,profileId);if(!row||row.trust_target!==this.securityTrustTarget(endpoint))throw new ProviderCredentialVaultServiceError("vault_secret_unavailable");return{bindingId:row.binding_id,credentialConfigured:true}}
   async resolveSecurityProfileCredential(repositoryId:number,bindingId:string,endpoint:string){this.assertSecurityIdentity(repositoryId,"binding",bindingId);const row=await this.db.prepare("SELECT trust_target,secret_id FROM security_profile_credentials WHERE repository_id=? AND binding_id=?").bind(repositoryId,bindingId).first<{trust_target:string;secret_id:string}>();if(!row||row.trust_target!==this.securityTrustTarget(endpoint))throw new ProviderCredentialVaultServiceError("vault_secret_unavailable");return this.resolve(row.secret_id)}
   async revokeSecurityProfileCredentialBinding(repositoryId:number,profileId:string,bindingId:string){this.assertSecurityIdentity(repositoryId,profileId,bindingId);const row=await this.securityBinding(repositoryId,profileId);if(!row||row.binding_id!==bindingId)throw new ProviderCredentialVaultServiceError("vault_persistence_failed");await this.delete(row.secret_id)}
@@ -200,7 +231,8 @@ export class D1ProviderCredentialVault {
 
   async delete(secretId: string) {
     assertSecretId(secretId);
-    await this.db.prepare("DELETE FROM provider_credential_vault WHERE secret_id = ?" + this.repositoryFilter).bind(secretId, ...this.repositoryParameters()).run();
+    try{await this.db.prepare("DELETE FROM provider_credential_vault WHERE secret_id = ?" + this.repositoryFilter).bind(secretId, ...this.repositoryParameters()).run();}
+    catch(error){throw new ProviderCredentialVaultServiceError("vault_persistence_failed",vaultFailureEvidence(error,"vault_write_failed"));}
   }
 
   async recover(secretId: string, credential: string) {

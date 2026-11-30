@@ -5,10 +5,12 @@ import {isAbsolute,join} from "node:path";
 import {randomBytes} from "node:crypto";
 import {execFile} from "node:child_process";
 
+import type {RunnerFailureEvidence} from "./runner-failure-contract.js";
+
 export type RunnerSandbox="read-only"|"workspace-write";
 export interface ManagedRepositoryConfiguration{managed:true;owner:string;repo:string;baseBranch:string}
-export interface RunnerEnvironment{key:string;name:string;cwd:string;enabled:boolean;sandbox:RunnerSandbox;ready:boolean;repository?:ManagedRepositoryConfiguration}
-export interface PublicRunnerEnvironment{key:string;name:string;enabled:boolean;ready:boolean;sandbox:RunnerSandbox;managedRepository?:boolean}
+export interface RunnerEnvironment{key:string;name:string;cwd:string;enabled:boolean;sandbox:RunnerSandbox;ready:boolean;readinessFailure?:RunnerFailureEvidence;repository?:ManagedRepositoryConfiguration}
+export interface PublicRunnerEnvironment{key:string;name:string;enabled:boolean;ready:boolean;sandbox:RunnerSandbox;managedRepository?:boolean;readinessFailure?:RunnerFailureEvidence}
 export interface WorkspaceDiagnostics{environmentKey:string;filesystemReady:boolean;gitAvailable:boolean;gitRepository:boolean;headCommit:string|null;dirty:boolean|null}
 const ID=/^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const exact=(value:Record<string,unknown>,keys:string[])=>Object.keys(value).every(key=>keys.includes(key))&&keys.every(key=>Object.hasOwn(value,key));
@@ -34,7 +36,7 @@ export async function loadRunnerEnvironments(file:string|undefined,probeFilesyst
  return result.sort((a,b)=>a.name.localeCompare(b.name)||a.key.localeCompare(b.key));
 }
 export async function workspaceReadiness(cwd:string,sandbox:RunnerSandbox){try{await access(cwd,constants.R_OK|constants.X_OK);if(sandbox==="workspace-write"){const probe=join(cwd,`.adt-runner-probe-${randomBytes(12).toString("hex")}`);try{const handle=await open(probe,"wx",0o600);await handle.close()}finally{await rm(probe,{force:true})}}return true}catch{return false}}
-export function publicEnvironment(value:RunnerEnvironment):PublicRunnerEnvironment{return{key:value.key,name:value.name,enabled:value.enabled,ready:value.ready,sandbox:value.sandbox,...(value.repository?{managedRepository:true}:{})}}
+export function publicEnvironment(value:RunnerEnvironment,includeEvidence=false):PublicRunnerEnvironment{return{key:value.key,name:value.name,enabled:value.enabled,ready:value.ready,sandbox:value.sandbox,...(value.repository?{managedRepository:true}:{}),...(includeEvidence&&value.readinessFailure?{readinessFailure:value.readinessFailure}:{})}}
 function git(cwd:string,args:string[]):Promise<{ok:boolean;stdout:string}>{return new Promise(resolve=>execFile("git",args,{cwd,timeout:2_000,maxBuffer:8_192,encoding:"utf8"},(error,stdout)=>resolve({ok:!error,stdout:stdout.slice(0,4096)})))}
 /** Read-only bounded diagnostics; paths, stderr, branches, remotes, and filenames never escape. */
 export async function diagnoseWorkspace(environment:RunnerEnvironment):Promise<WorkspaceDiagnostics>{const base={environmentKey:environment.key,filesystemReady:environment.ready,gitAvailable:false,gitRepository:false,headCommit:null,dirty:null};const version=await git(environment.cwd,["--version"]);if(!version.ok)return base;const repository=await git(environment.cwd,["rev-parse","--is-inside-work-tree"]);if(!repository.ok||repository.stdout.trim()!=="true")return{...base,gitAvailable:true};const head=await git(environment.cwd,["rev-parse","--verify","HEAD"]),status=await git(environment.cwd,["status","--porcelain=v1","--untracked-files=normal"]);return{...base,gitAvailable:true,gitRepository:true,headCommit:head.ok&&/^[a-f0-9]{40}$/.test(head.stdout.trim())?head.stdout.trim():null,dirty:status.ok?status.stdout.length>0:null}}

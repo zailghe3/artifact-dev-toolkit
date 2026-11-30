@@ -5,7 +5,7 @@ import {lookup as dnsLookup,type LookupAddress,type LookupAllOptions,type Lookup
 import {promisify} from "node:util";
 import {BlockList,isIP} from "node:net";
 import {Agent,fetch as undiciFetch,type Dispatcher} from "undici";
-import {Client,StreamableHTTPClientTransport} from "@modelcontextprotocol/client";
+import {Client,ProtocolError,StreamableHTTPClientTransport,UnsupportedProtocolVersionError} from "@modelcontextprotocol/client";
 import {isMcpLocalhost,parseMcpEndpoint} from "./mcp-endpoint.js";
 
 export const MCP_DISCOVERY_CAPABILITY="mcp:streamable-http:discover",MCP_CALL_CAPABILITY="mcp:streamable-http:call";
@@ -62,10 +62,12 @@ function safeFetch(config:McpServerConfig,credential:string|undefined,dependenci
    if(current.url.origin!==initialOrigin)throw new McpFailure("configuration_invalid","MCP server redirect was rejected.",false,{cause:"mcp_redirect_denied"});
    const headers=new Headers(init?.headers);if(credential)headers.set("authorization",`Bearer ${credential}`);
    const dispatcher=pinnedDispatcher(current.url.hostname,current.addresses);dispatchers.push(dispatcher);
-   let response:Response;
+   let response:Response,callsTool=false;
    try{
     const signal=AbortSignal.any([operationSignal,AbortSignal.timeout(MCP_LIMITS.durationMs),...(init?.signal?[init.signal]:[])]);signal.throwIfAborted();
-    const body=typeof init?.body==="string"?init.body:init?.body instanceof Uint8Array?Buffer.from(init.body).toString("utf8"):"";if(body.includes('"method":"tools/call"'))onCallDispatch();
+    const body=typeof init?.body==="string"?init.body:init?.body instanceof Uint8Array?Buffer.from(init.body).toString("utf8"):"";
+    callsTool=body.includes('"method":"tools/call"');
+    if(callsTool)onCallDispatch();
     response=await fetcher(current.url,{...init,headers,redirect:"manual",signal,dispatcher});
    }catch(error){
     const {reason}=classifyTransportException(error);
@@ -85,7 +87,8 @@ function safeFetch(config:McpServerConfig,credential:string|undefined,dependenci
     throw new McpFailure(category,message,false,{cause:"http_rejected",upstreamStatus:status});
    }
    if(response.status<300)return response;
-   const location=response.headers.get("location");void response.body?.cancel().catch(()=>undefined);if(!location||redirects++>=MCP_LIMITS.redirects)throw new McpFailure("connection_unavailable","MCP server redirect was rejected.",false,{cause:"mcp_redirect_denied"});
+   const location=response.headers.get("location");void response.body?.cancel().catch(()=>undefined);
+   if(callsTool||!location||redirects++>=MCP_LIMITS.redirects)throw new McpFailure("connection_unavailable","MCP server redirect was rejected.",false,{cause:"mcp_redirect_denied",upstreamStatus:response.status});
    const next=new URL(location,current.url);if(next.origin!==current.url.origin)throw new McpFailure("configuration_invalid","MCP server redirect was rejected.",false,{cause:"mcp_redirect_denied"});
    current=await bounded(()=>destination(next,Boolean(config.allowLocalhost),resolver),operationSignal);
   }
@@ -109,6 +112,12 @@ async function connected<T>(config:McpServerConfig,credential:string|undefined,o
  }catch(error){
   if(error instanceof McpFailure){if(call&&callDispatched)throw new McpFailure(error.category,"MCP tool outcome is unknown.",true,error.evidence);throw error}
   const ambiguous=call&&callDispatched;
+  if(error instanceof UnsupportedProtocolVersionError)throw new McpFailure("configuration_invalid","The MCP server did not negotiate a supported version.",ambiguous,{cause:"mcp_protocol_version_unsupported"});
+  if(error instanceof ProtocolError){
+   const cause=error.code===-32602?"mcp_rpc_invalid_arguments":error.code===-32601?"mcp_rpc_method_unavailable":"mcp_rpc_rejected";
+   throw new McpFailure(error.code===-32602?"configuration_invalid":initialized?"provider_rejected":"connection_unavailable",
+    ambiguous?"MCP tool outcome is unknown.":"The MCP peer rejected the protocol operation.",ambiguous,{cause});
+  }
   throw new McpFailure(initialized?operationFailure:"connection_unavailable",ambiguous?"MCP tool outcome is unknown.":signal.aborted?"MCP execution deadline was reached.":initialized?"MCP server returned an invalid response.":"The MCP session could not be initialized.",ambiguous,
    {cause:signal.aborted?"timeout":initialized?(call?"mcp_invocation_response_invalid":"mcp_catalogue_invalid"):"mcp_initialization_failed"});
  }finally{

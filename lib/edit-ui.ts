@@ -4,7 +4,7 @@ export function safeGitHubUrl(value: unknown, kind: "commit" | "pull" | "branch"
   if (typeof value !== "string") return undefined;
   try {
     const url = new URL(value);
-    if (url.protocol !== "https:" || url.hostname !== "github.com") return undefined;
+    if (url.protocol !== "https:" || url.hostname !== "github.com" || url.username || url.password || url.port) return undefined;
     const pattern = kind === "commit" ? /^\/[^/]+\/[^/]+\/commit\/[A-Za-z0-9]+$/ : kind === "pull" ? /^\/[^/]+\/[^/]+\/pull\/\d+$/ : /^\/[^/]+\/[^/]+\/tree\/artifact-(?:change|delete)\/[^/]+$/;
     return pattern.test(url.pathname) && !url.search && !url.hash ? url.href : undefined;
   } catch { return undefined; }

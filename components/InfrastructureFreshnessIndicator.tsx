@@ -1,5 +1,9 @@
 "use client";
 
+import { z } from "zod";
+import {readResponseJson} from "@/lib/bounded-json";
+import {failureCauseLabel} from "@/lib/failure-cause-label";
+import {executionFailureCauseSchema} from "@/adt-runtime/src/provider-execution";
 import { useEffect, useRef, useState } from "react";
 import {PendingButtonContent} from "@/components/PendingButtonContent";
 import {
@@ -154,7 +158,7 @@ export function InfrastructureFreshnessIndicator() {
       if(response.status===401||response.status===403){
         let message="Sign in again to request this update.";
         if(response.status===403){
-          const denial=await response.json().catch(()=>null) as {error?:unknown;code?:unknown;state?:unknown;message?:unknown}|null;
+          const denial=await readResponseJson(response,8192).catch(()=>null) as {error?:unknown;code?:unknown;state?:unknown;message?:unknown}|null;
           if(denial?.error==="Repository authorisation required"||denial?.code==="repository_authorization_denied"){
             message="Repository access is required to request this update. Check your GitHub access or contact an administrator.";
           }else if(denial?.state==="rejected"&&denial.message==="Request origin is invalid."){
@@ -167,7 +171,15 @@ export function InfrastructureFreshnessIndicator() {
         setActions(current=>({...current,[target]:"idle"}));
         return;
       }
-      const value=await response.json() as {state?:unknown;message?:unknown},message=typeof value.message==="string"?value.message:"Webhook request rejected.";
+      const raw=await readResponseJson(response,8192);
+      const result=z.object({state:z.enum(["accepted","unsupported","rejected","ambiguous"]),message:z.string().min(1).max(512),
+        diagnostic:z.object({stage:z.enum(["readiness","dispatch","response","webhook"]),requestId:z.string().regex(/^[A-Za-z0-9_-]{16,128}$/),
+          cause:executionFailureCauseSchema,role:z.enum(["runtime","executor","repository-manager","controller"]).optional(),
+          httpStatus:z.number().int().min(100).max(599).optional(),elapsedMs:z.number().int().min(0).max(60_000).optional()}).strict().optional()})
+        .safeParse(raw);
+      if(!result.success)throw new Error("redeploy_response_invalid");
+      const value=result.data,diagnostic=value.diagnostic;
+      const message=value.message+(diagnostic?` ${failureCauseLabel(diagnostic.cause)}. Reference ${diagnostic.requestId}.`:"");
       setFeedback(current=>({...current,[target]:message}));
       if(response.status===202&&value.state==="accepted"){setActions(current=>({...current,[target]:"rollout"}));void pollRedeploy(target);return}
       if(value.state==="ambiguous"){setActions(current=>({...current,[target]:"uncertain"}));void pollRedeploy(target);return}

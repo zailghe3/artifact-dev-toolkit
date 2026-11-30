@@ -87,10 +87,12 @@ type RuntimeSettingsErrorCode = OperationalSettingsFailureCode | "runtime_settin
 export class RuntimeOperationalSettingsError extends Error {
  readonly code: RuntimeSettingsErrorCode;
  readonly requestId: string;
- constructor(code: RuntimeSettingsErrorCode, requestId: string) {
+ readonly evidence?:ExecutionFailureEvidence;
+ constructor(code: RuntimeSettingsErrorCode, requestId: string,evidence?:ExecutionFailureEvidence) {
   super(code);
   this.code = code;
   this.requestId = requestId;
+  this.evidence=evidence;
  }
 }
 
@@ -118,9 +120,9 @@ export async function requestRuntimeOperationalSettings<Command extends Operatio
   console.info(JSON.stringify({ event: "worker_runtime_operational_settings_request", operation, requestId,
    stage, classification, ...received, elapsedMs: Date.now() - started }));
  };
- const fail = (stage: string, code: RuntimeSettingsErrorCode): never => {
+ const fail = (stage: string, code: RuntimeSettingsErrorCode,cause?:ExecutionFailureEvidence["cause"]): never => {
   observe(stage, code);
-  throw new RuntimeOperationalSettingsError(code, requestId);
+  throw new RuntimeOperationalSettingsError(code,requestId,cause?{cause,component:received.httpStatus?"adt_runtime":"worker",upstreamStatus:received.httpStatus}:undefined);
  };
 
  const target = runtimeServiceTarget(config.baseUrl, config.authSecret, OPERATIONAL_SETTINGS_PATH);
@@ -134,7 +136,8 @@ export async function requestRuntimeOperationalSettings<Command extends Operatio
  const signal = AbortSignal.timeout(10_000);
  let response: Response;
  try { response = await fetcher(target.href, { method: "POST", headers, body, redirect: "manual", cache: "no-store", signal }); }
- catch { return fail("transport", signal.aborted ? "runtime_settings_timeout" : "runtime_settings_transport_unavailable"); }
+ catch(error) { return fail("transport",signal.aborted?"runtime_settings_timeout":"runtime_settings_transport_unavailable",
+  signal.aborted?"timeout":classifyTransportException(error).reason); }
  const { status: httpStatus } = response;
  received.httpStatus = httpStatus;
  if (httpStatus === 404 || httpStatus === 405 || (httpStatus >= 300 && httpStatus < 400)) {
@@ -144,7 +147,8 @@ export async function requestRuntimeOperationalSettings<Command extends Operatio
 
  let wire: Record<string, unknown>;
  try { wire = record(await boundedJson(response)); }
- catch { return fail("response_validation", signal.aborted ? "runtime_settings_timeout" : "runtime_settings_response_invalid"); }
+ catch(error) { return fail("response_validation",signal.aborted?"runtime_settings_timeout":"runtime_settings_response_invalid",
+  error instanceof ResponseJsonError?error.causeCode:"response_body_unreadable"); }
  if (typeof wire.protocolVersion !== "string" || !/^adt-runtime-v\d{1,3}$/.test(wire.protocolVersion) ||
      (wire.requestId !== undefined && wire.requestId !== requestId)) {
   return fail("response_validation", "runtime_settings_response_invalid");
@@ -153,7 +157,10 @@ export async function requestRuntimeOperationalSettings<Command extends Operatio
  if (!response.ok && wire.ok === false) {
   const code = isOperationalSettingsFailureCode(wire.code) && operationalSettingsFailures[wire.code].status === httpStatus
    ? wire.code : legacySettingsCode(httpStatus, record(wire.error).code);
-  if (code) return fail(operationalSettingsFailures[code].stage, code);
+  if(code){
+   const cause=wire.requestId===requestId?executionFailureEvidenceSchema.shape.cause.safeParse(wire.cause).data:undefined;
+   return fail(operationalSettingsFailures[code].stage,code,cause?.startsWith("postgres_")?cause:undefined);
+  }
  }
  if (httpStatus !== 200 || wire.ok !== true || !operation) return fail("response_validation", "runtime_settings_response_invalid");
  const result = operationalSettingsResults[operation].safeParse(wire.result);
@@ -162,25 +169,40 @@ export async function requestRuntimeOperationalSettings<Command extends Operatio
  return result.data as SettingsResult<Command["operation"]>;
 }
 
-export type RuntimeRedeployResult={state:"accepted"|"unsupported"|"rejected"|"ambiguous";message:string};
+export type RuntimeRedeployResult={state:"accepted"|"unsupported"|"rejected"|"ambiguous";message:string;
+ diagnostic?:{stage:"readiness"|"dispatch"|"response"|"webhook";requestId:string;cause:ExecutionFailureEvidence["cause"];
+  role?:"runtime"|"executor"|"repository-manager"|"controller";httpStatus?:number;elapsedMs?:number}};
 export async function requestRuntimeRedeploy(config:ADTRuntimeConfiguration,target:"runtime"|"runner",fetcher:RuntimeFetcher=fetch):Promise<RuntimeRedeployResult>{
  let base:string;try{base=runtimeBase(config)}catch{return{state:"unsupported",message:"Runtime-mediated redeploy is unavailable; a manual Runtime update or configuration is required."}}
  const readinessNonce=nonce(),readinessHeaders=await signedHeaders(config.authSecret!,"GET",ADT_RUNTIME_READINESS_PATH,"",readinessNonce);let readiness:Response;
  const readinessUnavailable={state:"rejected",message:"Runtime readiness could not be confirmed. Try again when Runtime is ready."} as const;
- try{readiness=await fetcher(base+ADT_RUNTIME_READINESS_PATH,{method:"GET",headers:readinessHeaders,cache:"no-store",redirect:"manual",signal:AbortSignal.timeout(10_000)})}catch{return readinessUnavailable}
- if(readiness.status>=500||readiness.status===429)return readinessUnavailable;
+ try{readiness=await fetcher(base+ADT_RUNTIME_READINESS_PATH,{method:"GET",headers:readinessHeaders,cache:"no-store",redirect:"manual",signal:AbortSignal.timeout(10_000)})}catch(error){return{...readinessUnavailable,diagnostic:{stage:"readiness",requestId:readinessNonce,cause:classifyTransportException(error).reason}}}
+ if(readiness.status>=500||readiness.status===429)return{...readinessUnavailable,
+  diagnostic:{stage:"readiness",requestId:readinessNonce,cause:"http_rejected",httpStatus:readiness.status}};
  if(readiness.status>=300&&readiness.status<400)return{state:"rejected",message:"Runtime readiness request was redirected. Check Runtime ingress configuration."};
  let readyValue:unknown;try{readyValue=await boundedJson(readiness)}catch{return{state:"unsupported",message:"Runtime-mediated redeploy is unavailable; a manual Runtime update or configuration is required."}}
  const readinessWire=record(readyValue),capabilities=readinessWire.capabilities,targets=readinessWire.redeployTargets,validCapabilities=Array.isArray(capabilities)&&capabilities.length<=64&&capabilities.every(value=>typeof value==="string"&&value.length<=128),validTargets=Array.isArray(targets)&&targets.length<=2&&targets.every(value=>value==="runtime"||value==="runner")&&new Set(targets).size===targets.length;
  if(!readiness.ok||readinessWire.protocolVersion!==ADT_RUNTIME_PROTOCOL||!validCapabilities||!capabilities.includes(ADT_RUNTIME_REDEPLOY_CAPABILITY))return{state:"unsupported",message:"Runtime-mediated redeploy is unavailable; a manual Runtime update or configuration is required."};
  if(!validTargets||!targets.includes(target))return{state:"unsupported",message:`${target==="runtime"?"Runtime":"Runner"} redeploy is not configured. A manual update or Runtime configuration is required.`};
  const requestId=nonce(),body=JSON.stringify({target,requestId}),headers=await signedHeaders(config.authSecret!,"POST",ADT_RUNTIME_REDEPLOY_PATH,body,requestId);let response:Response;
- try{response=await fetcher(base+ADT_RUNTIME_REDEPLOY_PATH,{method:"POST",headers,body,cache:"no-store",redirect:"manual",signal:AbortSignal.timeout(36_000)})}catch{return{state:"ambiguous",message:"Webhook request outcome is uncertain. Check freshness before trying again."}}
+ const unconfirmed={state:"ambiguous",message:"Webhook request outcome is uncertain. Check freshness before trying again."} as const;
+ try{response=await fetcher(base+ADT_RUNTIME_REDEPLOY_PATH,{method:"POST",headers,body,cache:"no-store",redirect:"manual",signal:AbortSignal.timeout(36_000)})}catch(error){return{...unconfirmed,diagnostic:{stage:"dispatch",requestId,cause:classifyTransportException(error).reason}}}
  if(response.status>=300&&response.status<400)return{state:"ambiguous",message:"Runtime redeploy request was redirected. The webhook outcome is uncertain. Check freshness before trying again."};
- let value:unknown;try{value=await boundedJson(response)}catch{return{state:"ambiguous",message:"Webhook request outcome is uncertain. Check freshness before trying again."}}
+ let value:unknown;try{value=await boundedJson(response)}catch(error){return{...unconfirmed,
+  diagnostic:{stage:"response",requestId,httpStatus:response.status,cause:error instanceof ResponseJsonError?error.causeCode:"response_body_unreadable"}}}
  const wire=record(value),result=record(wire.result),safeError=record(wire.error);if(response.status===202&&wire.protocolVersion===ADT_RUNTIME_PROTOCOL&&wire.ok===true&&result.state==="accepted"&&result.target===target)return{state:"accepted",message:`${target==="runtime"?"Runtime":"Runner"} webhook request accepted. Checking update status.`};
- if(safeError.ambiguous===true)return{state:"ambiguous",message:"Webhook request outcome is uncertain. Check freshness before trying again."};
- return{state:response.status===404?"unsupported":"rejected",message:response.status===404?"Runtime-mediated redeploy is unavailable; a manual Runtime update or configuration is required.":"Webhook request rejected."};
+ const details=Array.isArray(safeError.outcomes)&&safeError.outcomes.length<=3?record(safeError.outcomes.at(-1)):{};
+ const role=(["runtime","executor","repository-manager","controller"] as const).find(role=>details.role===role);
+ const evidence=executionFailureEvidenceSchema.safeParse({cause:details.cause}).data;
+ const diagnostic={stage:"webhook" as const,requestId,role,cause:evidence?.cause??"http_rejected" as const,
+  httpStatus:Number.isInteger(details.httpStatus)&&Number(details.httpStatus)>=100&&Number(details.httpStatus)<=599?Number(details.httpStatus):response.status,
+  elapsedMs:Number.isInteger(details.elapsedMs)&&Number(details.elapsedMs)>=0&&Number(details.elapsedMs)<=60_000?Number(details.elapsedMs):undefined};
+ if(wire.protocolVersion!==ADT_RUNTIME_PROTOCOL||wire.ok!==false||typeof safeError.ambiguous!=="boolean"){
+  if(response.status===404&&wire.protocolVersion===ADT_RUNTIME_PROTOCOL)return{state:"unsupported",message:"Runtime-mediated redeploy is unavailable."};
+  return{...unconfirmed,diagnostic:{...diagnostic,stage:"response",cause:"response_schema_invalid"}};
+ }
+ if(safeError.ambiguous===true)return{...unconfirmed,diagnostic};
+ return{diagnostic,state:response.status===404?"unsupported":"rejected",message:response.status===404?"Runtime-mediated redeploy is unavailable; a manual Runtime update or configuration is required.":"Webhook request rejected."};
 }
 const CROSS_REQUEST_IO_MESSAGE="Cannot perform I/O on behalf of a different request",CROSS_REQUEST_IO_PREFIX=`${CROSS_REQUEST_IO_MESSAGE}.`,SUBREQUEST_LIMIT=/^Too many subrequests\.?(?:$|\s)/;
 const INVALID_REQUEST_CONTEXT=/^(?:Network I\/O attempted outside of a request context|Some functionality, such as asynchronous I\/O.*cannot be performed outside the context of an incoming request)\b/i;

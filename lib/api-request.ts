@@ -1,7 +1,28 @@
+import { readRunnerFailureEvidence, type RunnerFailureEvidence } from "../codex-runner/src/runner-failure-contract.ts";
 import { readResponseJson, ResponseJsonError } from "./bounded-json.ts";
+import { executionFailureEvidenceSchema, type ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
+import { managementObservationSchema, runtimeControlSchema } from "../adt-runtime/src/runtime-control-contract.ts";
+import { failureCauseLabel } from "./failure-cause-label.ts";
+import { safeGitHubUrl } from "./edit-ui.ts";
+import type { ManagementObservation, RuntimeControlCommand } from "../adt-runtime/src/runtime-control-contract.ts";
 
 type FailureSource = "transport" | "http" | "response";
-type Outcome = "rejected" | "unconfirmed" | "read_failed";
+type Outcome = "rejected" | "definitive_failure" | "unconfirmed" | "read_failed";
+type Dispatch = "not_started" | "dispatched" | "unknown";
+type ApiDiagnostic = ManagementObservation & {
+  component: "adt_runtime" | "worker";
+  operation?: RuntimeControlCommand["operation"];
+};
+
+const runtimeOperations = new Set(runtimeControlSchema.options.map(option => option.shape.operation.value));
+const operationOutcomeHeader = "X-ADT-Operation-Outcome";
+
+/** Use at the boundary that knows the disposition of this particular mutation. */
+export function withApiMutationOutcome(response: Response, outcome: "rejected" | "definitive_failure") {
+  const headers = new Headers(response.headers);
+  headers.set(operationOutcomeHeader, outcome);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
 
 const object = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -20,9 +41,18 @@ export class ApiRequestError extends Error {
   readonly requestId?: string;
   readonly causeCode?: string;
   readonly fieldErrors?: Record<string, string[]>;
+  readonly diagnostic?: ApiDiagnostic;
+  readonly dispatch: Dispatch;
+  readonly execution?: ExecutionFailureEvidence;
+  readonly recoveryBranch?: string;
+  runnerEvidence?: RunnerFailureEvidence;
+  deviceAuthReason?: string;
+  signInUrl?: string;
+  runnerTransport?: string;
 
   constructor(status: number, code: string | undefined, message: string, source: FailureSource,
-    outcome: Outcome, requestId?: string, causeCode?: string, fieldErrors?: Record<string, string[]>) {
+    outcome: Outcome, requestId?: string, causeCode?: string, fieldErrors?: Record<string, string[]>,
+    diagnostic?: ApiDiagnostic, dispatch: Dispatch = "unknown", execution?: ExecutionFailureEvidence, recoveryBranch?: string) {
     super(message);
     this.status = status;
     this.code = code;
@@ -31,14 +61,17 @@ export class ApiRequestError extends Error {
     this.requestId = requestId;
     this.causeCode = causeCode;
     this.fieldErrors = fieldErrors;
+    this.diagnostic = diagnostic;
+    this.dispatch = dispatch;
+    this.execution = diagnostic?.execution ?? execution;
+    this.recoveryBranch = recoveryBranch;
   }
 }
 
 type ApiFetcher = (input: string, init: RequestInit) => Promise<Response>;
 const readOnly = (method?: string) => method === undefined || ["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase());
 
-export async function fetchApiResponse(input: string, init?: RequestInit, fetcher: ApiFetcher = fetch): Promise<Response> {
-  const mutation = !readOnly(init?.method);
+export async function fetchApiResponse(input: string, init?: RequestInit, fetcher: ApiFetcher = fetch, mutation = !readOnly(init?.method)): Promise<Response> {
   let response: Response;
   try {
     response = await fetcher(input, { cache: "no-store", ...init });
@@ -65,10 +98,15 @@ export async function readApiFailure(response: Response, mutation: boolean): Pro
 
   const { status } = response;
   const code = safeCode(value.code) ?? safeCode(value.error);
-  const diagnostic = object(value.diagnostic);
-  const requestId = safeReference(value.requestId) ?? safeReference(diagnostic.requestId);
+  const observation = managementObservationSchema.safeParse(value.diagnostic).data;
+  const operation = runtimeOperations.has(value.operation as RuntimeControlCommand["operation"])
+    ? value.operation as RuntimeControlCommand["operation"] : undefined;
+  const diagnostic: ApiDiagnostic | undefined = observation && observation.elapsedMs <= 3_600_000 ? {
+    ...observation, component: observation.httpStatus === undefined ? "worker" : "adt_runtime", operation,
+  } : undefined;
+  const requestId = diagnostic?.requestId ?? safeReference(value.requestId);
   const serviceMessage = code === value.error ? undefined : safeMessage(value.error);
-  const message = status === 401 ? "Your session could not be verified. Sign in again." :
+  const message = status === 401 && (!code || code === "authentication_required") ? "Your session could not be verified. Sign in again." :
     status === 403 ? serviceMessage ?? "You do not have permission for this operation." :
     serviceMessage ?? (code ? code.replaceAll("_", " ") + "." :
       invalidResponse ? "ADT returned an unreadable error response (HTTP " + status + ")." :
@@ -79,11 +117,43 @@ export async function readApiFailure(response: Response, mutation: boolean): Pro
     const validated = messages.slice(0, 5).map(safeMessage).filter((entry): entry is string => entry !== undefined);
     if (validated.length) fieldErrors[field] = validated;
   }
-  const knownRejection = diagnostic.dispatched === false ||
-    status >= 400 && status < 500 && status !== 408 && (code !== undefined || status === 401 || status === 403);
-  return new ApiRequestError(status, code ?? invalidResponse, message, "http",
-    knownRejection ? "rejected" : mutation ? "unconfirmed" : "read_failed",
-    requestId, safeCode(diagnostic.cause), Object.keys(fieldErrors).length ? fieldErrors : undefined);
+  const explicitOutcome = response.redirected ? null : response.headers.get(operationOutcomeHeader);
+  const execution = executionFailureEvidenceSchema.safeParse(value.executionDiagnostic).data;
+  const hasExecution = Boolean(diagnostic?.execution ?? execution);
+  const dispatched = diagnostic?.dispatched === true;
+  const contradictory = response.redirected || value.diagnostic !== undefined && !diagnostic ||
+    diagnostic?.dispatched === false && (diagnostic.accepted === true || hasExecution);
+  const trustedPreAdmission = diagnostic?.dispatched === false && diagnostic.accepted === false &&
+    !contradictory && diagnostic.result !== "ok" && diagnostic.stage !== "response";
+  // Conversation preparation only reads the current timeline and submission identity.
+  const readPreparation = diagnostic?.operation === "conversations.prepare" && !hasExecution;
+  const rejected = mutation && !contradictory && (trustedPreAdmission ||
+    explicitOutcome === "rejected" && (!dispatched && !hasExecution || readPreparation));
+  const publicationFailure = diagnostic?.operation === "runs.publish" && diagnostic.authenticated === true &&
+    diagnostic.dispatched === true && diagnostic.execution?.operation === "managed_publication" && diagnostic.execution.outcome === "failed";
+  const failed = mutation && !trustedPreAdmission && !contradictory && (explicitOutcome === "definitive_failure" || publicationFailure);
+  const dispatch = rejected ? "not_started" : dispatched || failed ? "dispatched" : "unknown";
+  const error = new ApiRequestError(status, code ?? invalidResponse, message, "http",
+    rejected ? "rejected" : failed ? "definitive_failure" : mutation ? "unconfirmed" : "read_failed",
+    requestId, diagnostic?.cause, Object.keys(fieldErrors).length ? fieldErrors : undefined, diagnostic, dispatch, execution,
+    safeGitHubUrl(value.branchUrl,"branch"));
+  const runner = readRunnerFailureEvidence({...object(value.runnerEvidence),...Object.fromEntries(
+    ["failureCause","incidentId","upstreamHttpStatus","jsonRpcCode","exitCode","origin"].filter(key=>Object.hasOwn(value,key)).map(key=>[key,value[key]]),
+  )});
+  if(Object.keys(runner).length)error.runnerEvidence=runner;
+  if(value.runnerCode==="device_auth_start_failed"&&typeof value.deviceAuthReason==="string"&&
+    ["chatgpt_login_disabled","device_auth_not_enabled","device_auth_upstream_forbidden","device_auth_rate_limited",
+     "device_auth_upstream_unavailable","device_auth_upstream_rejected","device_auth_transport_error","device_auth_ca_configuration",
+     "device_auth_http_client_configuration"].includes(value.deviceAuthReason))error.deviceAuthReason=value.deviceAuthReason;
+  if(typeof value.runnerTransport==="string"&&["timeout","fetch_error","dns_failure","connection_refused","tls_failure","network_connection_lost","aborted"]
+    .includes(value.runnerTransport))error.runnerTransport=value.runnerTransport;
+  if(status===401&&typeof value.signInUrl==="string"&&value.signInUrl.length<=2048&&typeof location!=="undefined"){
+    try{
+      const signIn=new URL(value.signInUrl,location.origin);
+      if(signIn.origin===location.origin&&signIn.pathname==="/sign-in"&&!signIn.username&&!signIn.password)error.signInUrl=signIn.pathname+signIn.search;
+    }catch{/* An invalid redirect target is omitted. */}
+  }
+  return error;
 }
 
 export function invalidApiResponse(status?: number, mutation = false) {
@@ -91,24 +161,36 @@ export function invalidApiResponse(status?: number, mutation = false) {
     "response", mutation ? "unconfirmed" : "read_failed");
 }
 
-export async function apiRequest<T>(input: string, init?: RequestInit, fetcher?: ApiFetcher): Promise<T> {
-  const response = await fetchApiResponse(input, init, fetcher);
-  if (response.status === 204) return undefined as T;
+type ApiResponseContract<T> = { maxBytes?: number; readOnly?: boolean; schema?: { safeParse(value: unknown): { success: true; data: T } | { success: false } } };
+
+export async function apiRequest<T>(input: string, init?: RequestInit, fetcher?: ApiFetcher, contract?: ApiResponseContract<T>): Promise<T> {
+  const mutation = !contract?.readOnly && !readOnly(init?.method);
+  const response = await fetchApiResponse(input, init, fetcher, mutation);
+  let value: unknown;
   try {
-    return await response.json() as T;
+    if (response.status !== 204) value = await readResponseJson(response, contract?.maxBytes ?? 16 * 1024 * 1024);
   } catch (error) {
-    const invalidJson = error instanceof SyntaxError;
-    throw new ApiRequestError(response.status, invalidJson ? "response_json_invalid" : "response_body_unreadable",
-      invalidJson ? "ADT returned invalid JSON." : "The browser could not finish reading the ADT response.",
-      "response", readOnly(init?.method) ? "read_failed" : "unconfirmed");
+    const cause = error instanceof ResponseJsonError ? error.causeCode : "response_body_unreadable";
+    throw new ApiRequestError(response.status, cause, failureCauseLabel(cause) + ".", "response",
+      mutation ? "unconfirmed" : "read_failed");
   }
+  if (!contract?.schema) return value as T;
+  const parsed = contract.schema.safeParse(value);
+  if (!parsed.success) throw invalidApiResponse(response.status, mutation);
+  return parsed.data;
 }
 
-export function apiErrorMessage(error: unknown, fallback: string, reconciliation = "Check the current state before submitting again."): string {
+export function apiErrorMessage(error: unknown, fallback: string, reconciliation = "Check the current state before submitting again.", primaryMessage?: string): string {
   if (!(error instanceof ApiRequestError)) return fallback;
   const fields = Object.entries(error.fieldErrors ?? {}).slice(0, 3).map(([field, messages]) =>
     (field === "request" ? "" : field + " — ") + messages[0]).join(" ");
   const outcome = error.outcome === "unconfirmed" ? " The result is unconfirmed. " + reconciliation : "";
-  const reference = error.requestId ? " Reference " + error.requestId + "." : "";
-  return error.message + (fields ? " " + fields : "") + outcome + reference;
+  const requestId=error.requestId??error.runnerEvidence?.incidentId;
+  const reference = requestId ? " Reference " + requestId + "." : "";
+  const cause = error.execution?.cause ?? error.causeCode ?? error.runnerEvidence?.failureCause ?? error.runnerTransport;
+  const detail = cause ? failureCauseLabel(cause) : "";
+  const explanation = detail && !error.message.toLowerCase().includes(detail.toLowerCase()) ? " Cause — " + detail + "." : "";
+  const cleanup = error.execution?.secondaryCause ? " Restoration could not be confirmed (" +
+    failureCauseLabel(error.execution.secondaryCause) + ")." : "";
+  return (primaryMessage ?? error.message) + explanation + cleanup + (fields ? " " + fields : "") + outcome + reference;
 }

@@ -1,3 +1,5 @@
+import {readResponseJson,ResponseJsonError} from "./bounded-json.ts";
+import {classifyTransportException,type ProviderTransportReason} from "./safe-transport-exception.ts";
 import { withGitHubDeadline, GitHubHttpError, GitHubRequestTimeoutError } from "./github-request.ts";
 const githubApiBaseUrl = "https://api.github.com";
 import { AuthenticationConfigurationError } from "./auth-configuration.ts";
@@ -13,11 +15,12 @@ export class InstallationCredentialError extends Error {
   readonly category: InstallationCredentialFailure;
   readonly capability: RepositoryCredentialCapability;
   readonly status?: number;
-  constructor(category: InstallationCredentialFailure, capability: RepositoryCredentialCapability, status?: number) {
+  readonly causeCode?: ResponseJsonError["causeCode"]|"response_schema_invalid"|ProviderTransportReason;
+  constructor(category: InstallationCredentialFailure, capability: RepositoryCredentialCapability, status?: number,causeCode?:InstallationCredentialError["causeCode"]) {
     super(`Installation credential request failed: ${category}`);
     this.category = category;
     this.capability = capability;
-    this.status = status;
+    this.status = status; this.causeCode=causeCode;
   }
 }
 export type RepositoryCredential = {
@@ -127,8 +130,9 @@ async function mintRestrictedInstallationToken(installationId: number, restricti
         headers: { ...githubHeaders(appJwt), "content-type": "application/json" },
         body: JSON.stringify({ ...restriction, permissions }),
       });
-    } catch {
-      throw new InstallationCredentialError("temporarily_unavailable", capability);
+    } catch(error) {
+      throw new InstallationCredentialError("temporarily_unavailable",capability,undefined,
+        signal.aborted?"timeout":classifyTransportException(error).reason);
     }
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
@@ -140,8 +144,10 @@ async function mintRestrictedInstallationToken(installationId: number, restricti
       throw new InstallationCredentialError(category, capability, response.status);
     }
     let payload: { token?: string; expires_at?: string; permissions?: { contents?: string; pull_requests?: string } };
-    try { payload = await response.json() as typeof payload; } catch (error) { throw new InstallationCredentialError(error instanceof SyntaxError ? "malformed_response" : "temporarily_unavailable", capability, response.status); }
-    if (!payload || typeof payload.token !== "string" || !payload.token.trim()) throw new InstallationCredentialError("malformed_response", capability, response.status);
+    try{payload=await readResponseJson(response,32_768) as typeof payload}
+    catch(error){throw new InstallationCredentialError("malformed_response",capability,response.status,
+      error instanceof ResponseJsonError?error.causeCode:"response_body_unreadable")}
+    if (!payload || typeof payload.token !== "string" || !payload.token.trim()||payload.token.length>4_096)throw new InstallationCredentialError("malformed_response",capability,response.status,"response_schema_invalid");
     return {
       token: payload.token,
       permissions: {

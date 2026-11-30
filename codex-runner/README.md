@@ -210,6 +210,10 @@ CI is impact-selected rather than one fixed Runner pipeline.
 
 ADT and Runner Git commits do not need to match. Compatibility is determined by protocol and required capabilities; revision differences provide rollout/freshness information.
 
+Job details and the operations catalogue expose bounded diagnostic evidence to clients that request it. The current Runner reads historical job records and stores new failure evidence with the corresponding job revision. A failed durable write is reported as a live observation, with the observed execution outcome shown separately.
+
+Use a Runner build that understands version 2 job records when reopening a volume with persisted failure evidence. Preserve the job volume as part of the Runner recovery set. Restore the corresponding volume backup if an operator rolls back to an older record reader.
+
 `release.json` is also a shared application/Runner production input because ADT embeds the expected Runner release. When it changes, the Worker carrying the new expectation must deploy successfully before publication of the corresponding Runner image. Exact ordering is enforced by the trusted main lifecycle.
 
 All split roles should run the same immutable Runner image revision. Squid/proxy configuration has its own deployment lifecycle and does not require rebuilding an unchanged Runner image.

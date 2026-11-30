@@ -1,6 +1,7 @@
 import { apiRequest } from "./api-request.ts";
 export { ApiRequestError as ConversationRequestError } from "./api-request.ts";
-import type { ConversationTarget } from "../adt-runtime/src/conversation-contract.ts";
+import { conversationIdSchema, type ConversationTarget } from "../adt-runtime/src/conversation-contract.ts";
+import { z } from "zod";
 
 export type ConversationView = "/conversations" | "/advisor";
 
@@ -17,6 +18,14 @@ export function conversationHref(view: ConversationView, id?: string, target?: C
 
 export function conversationRequest<T>(url: string, init?: RequestInit): Promise<T> {
   return apiRequest<T>(url, init);
+}
+
+const launchSchema = z.object({ conversationId: conversationIdSchema, turnId: conversationIdSchema,
+  runId: z.string().min(1).max(128), replay: z.boolean() }).strict();
+
+export async function submitConversationTurn(submission: { conversationId: string; turnId: string }, fetcher?: typeof fetch) {
+  const schema = launchSchema.refine(result => result.conversationId === submission.conversationId && result.turnId === submission.turnId);
+  return apiRequest("/api/conversations", jsonTurnRequest(submission), fetcher, { maxBytes: 4096, schema });
 }
 
 export const jsonTurnRequest = (body: unknown, method = "POST") =>

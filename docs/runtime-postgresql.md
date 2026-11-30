@@ -32,6 +32,12 @@ The committed stack examples remain authoritative for exact variable names, secr
 
 Normal Worker deployment and Runtime image publication are controlled by the trusted repository delivery workflows. Operator deployment of the homelab Runtime/private infrastructure remains separate.
 
+### Deploy failure diagnostics
+
+Roll out Runtime before the Worker that consumes the new evidence. Runtime applies the [Workflow operation diagnostics migration](../adt-runtime/migrations/0020_workflow_operation_diagnostics.sql) during initialization. Its new fields accept historical records with no saved cause. Advisor and authenticated operator views apply separate disclosure rules to the stored evidence.
+
+Use a Runtime build that recognizes the applied migration ledger for rollback. Keep the matching PostgreSQL and Runtime-key recovery set available.
+
 ### Deploy Conversations
 
 - Roll out a Runtime image with the Conversation and response-section migrations before deploying the Conversation Worker routes. Runtime applies the migrations during startup using its existing PostgreSQL role.

@@ -10,7 +10,7 @@ export function runnerActionFailure(stage:RunnerActionStage,error:unknown,logger
  const runnerCode:RunnerOperationError|undefined=error instanceof CodexRunnerError?error.runnerCode:undefined;
  const details=error instanceof CodexRunnerError?error.details:{};
  logger(JSON.stringify({event:"codex_runner_action_failed",stage,category,...(error instanceof CodexRunnerError&&error.transport?{transport:error.transport}:{}),...(runnerCode?{runnerCode}:{}),...details}));
- return{error:category,...(runnerCode?{runnerCode}:{}),...details};
+ return{error:category,...(runnerCode?{runnerCode}:{}),...details,...(error instanceof CodexRunnerError&&error.transport?{runnerTransport:error.transport}:{})};
 }
 
 const operationMessages: Partial<Record<RunnerOperationError,string>> = {
@@ -41,5 +41,5 @@ export function runnerOperationalFailure(error:unknown,message:string){
  const specific=cause&&Object.hasOwn(causes,cause)?causes[cause]:undefined;
  const status=transport==="timeout"?504:category==="invalid_response"||category==="access_denied"||category==="runner_unauthorized"?502:503;
  return Response.json({code:runnerCode??category,error:specific&&specific!==errorMessage?errorMessage+" "+specific:errorMessage,
-  requestId:details.incidentId,diagnostic:{cause,transport,upstreamStatus:details.upstreamHttpStatus}}, {status,headers:noStoreHeaders});
+  requestId:details.incidentId,runnerEvidence:details,runnerTransport:transport}, {status,headers:noStoreHeaders});
 }

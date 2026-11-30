@@ -1,3 +1,4 @@
+import type {WorkflowOperationDiagnostic} from "./workflow-operation-diagnostics.ts";
 import type { ConnectionDescriptor, ResolvedConnection } from "./workflow-connections.ts";
 import type {RunRepositoryContext} from "./workflow-storage.ts";
 import type {ManagedCodeRepositoryContext} from "./managed-code-repository.ts";
@@ -15,13 +16,15 @@ export type AdapterInvocation = { runId: string; stepId: string; iteration: numb
 export type ProviderRuntimeErrorName="TypeError"|"AbortError"|"Error";
 export type ProviderTransportDiagnostics={clientRequestId:string;requestId?:string;httpStatus?:number;elapsedMs:number;processingMs?:number;outcome:"response_received"|"timeout"|"network_error";reason?:ProviderTransportReason;runtimeErrorName?:ProviderRuntimeErrorName};
 export type AdapterResult = ({ state: "pending"; taskId: string; pollAfterMs?: number; providerState?:string; outputText?:string; taskUrl?:string } | { state: "completed"; outputText: string; externalUrl?: string; taskUrl?:string })&{transportDiagnostics?:ProviderTransportDiagnostics};
+export type AdapterCancellationState="cancelled"|"cancellation_pending"|"already_terminal"|"unsupported";
+export type AdapterCancellation=AdapterCancellationState|{state:AdapterCancellationState;diagnostic:WorkflowOperationDiagnostic};
 export type ConnectionTestResult = {ok:true;outputText:string}|{ok:false;category:FailureCategory;safeMessage:string};
 export interface AgentProviderAdapter {
   readonly kind: string;
   validateConnection(descriptor: ConnectionDescriptor): Promise<{ ok: true } | { ok: false; safeMessage: string }>;
   start(invocation: AdapterInvocation): Promise<AdapterResult>;
-  check(taskId: string, invocation: AdapterInvocation): Promise<{ state: "pending"; pollAfterMs?: number; providerState?:string; outputText?:string; taskUrl?:string } | { state: "completed"; outputText: string; externalUrl?: string; taskUrl?:string } | { state: "failed"; category: FailureCategory; retryable: boolean; safeMessage: string }>;
-  cancel?(taskId: string, invocation: AdapterInvocation): Promise<"cancelled" | "cancellation_pending" | "already_terminal" | "unsupported">;
+  check(taskId: string, invocation: AdapterInvocation): Promise<{ state: "pending"; pollAfterMs?: number; providerState?:string; outputText?:string; taskUrl?:string } | { state: "completed"; outputText: string; externalUrl?: string; taskUrl?:string } | { state: "failed"; category: FailureCategory; retryable: boolean; safeMessage: string; diagnostic?: WorkflowOperationDiagnostic }>;
+  cancel?(taskId: string, invocation: AdapterInvocation): Promise<AdapterCancellation>;
   testConnection?(connection:ResolvedConnection):Promise<ConnectionTestResult>;
 }
 

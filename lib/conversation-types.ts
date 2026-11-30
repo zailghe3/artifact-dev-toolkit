@@ -50,6 +50,8 @@ export type ConversationTurn = {
   historicalContextIncomplete?: boolean;
   omittedReferences?: number;
   failureMessage?: string;
+  failureDiagnostic?: import("./workflow-operation-diagnostics.ts").WorkflowOperationDiagnostic;
+  agentFailure?: import("./workflow-agent-diagnostics.ts").AgentFailureEvidence;
   externalUrl?: string;
   inherited?: boolean;
   settings?: import("../adt-runtime/src/conversation-execution-contract.ts").ExecutionOverride[];

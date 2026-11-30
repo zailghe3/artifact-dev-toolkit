@@ -1,3 +1,6 @@
+import { readResponseJson, ResponseJsonError } from "./bounded-json.ts";
+import { classifyTransportException, isLocalRuntimeTransportRejection } from "./safe-transport-exception.ts";
+import { executionFailureEvidenceSchema, type ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
 import {githubHeaders} from "./github-app.ts";
 
 const OWNER=/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
@@ -9,12 +12,38 @@ type InternalPullRequest=ManagedPullRequest&{nodeId:string};
 type Failure="permission_denied"|"not_found"|"conflict"|"rate_limited"|"temporarily_unavailable"|"malformed_response";
 export class GitHubPullRequestError extends Error{
  readonly category:Failure;
- constructor(category:Failure){super(`github_pull_request_${category}`);this.category=category}
+ readonly executionEvidence?:ExecutionFailureEvidence;
+ constructor(category:Failure,evidence?:ExecutionFailureEvidence){
+  super(`github_pull_request_${category}`);this.category=category;this.executionEvidence=evidence;
+ }
 }
 function target(owner:string,repo:string,branch:string){if(!OWNER.test(owner)||!REPO.test(repo)||repo==="."||repo===".."||!BRANCH.test(branch))throw new GitHubPullRequestError("not_found");return{owner,repo,branch}}
 function parse(value:unknown,expected:{branch:string;baseBranch:string}):InternalPullRequest{const v=value as Record<string,unknown>,head=v?.head as Record<string,unknown>,base=v?.base as Record<string,unknown>;if(!Number.isSafeInteger(v?.number)||Number(v.number)<1||typeof v.html_url!=="string"||typeof v.draft!=="boolean"||(v.state!=="open"&&v.state!=="closed")||head?.ref!==expected.branch||base?.ref!==expected.baseBranch||typeof v.node_id!=="string"||!NODE_ID.test(v.node_id))throw new GitHubPullRequestError("malformed_response");let url:URL;try{url=new URL(v.html_url)}catch{throw new GitHubPullRequestError("malformed_response")}if(url.protocol!=="https:"||url.hostname!=="github.com")throw new GitHubPullRequestError("malformed_response");return{number:Number(v.number),url:url.toString(),branch:expected.branch,baseBranch:expected.baseBranch,draft:v.draft,state:v.state,nodeId:v.node_id}}
 function category(status:number):Failure{return status===401||status===403?"permission_denied":status===404?"not_found":status===409||status===422?"conflict":status===429?"rate_limited":status>=500?"temporarily_unavailable":"malformed_response"}
-async function request(fetcher:typeof fetch,url:string,token:string,init:RequestInit={}){let response:Response;try{response=await fetcher(url,{...init,headers:{...githubHeaders(token),"content-type":"application/json",...init.headers}})}catch{throw new GitHubPullRequestError("temporarily_unavailable")}if(!response.ok)throw new GitHubPullRequestError(category(response.status));try{return await response.json()}catch{throw new GitHubPullRequestError("malformed_response")}}
+async function request(fetcher:typeof fetch,url:string,token:string,init:RequestInit={}){
+ const mutation=Boolean(init.method&&init.method!=="GET");
+ let response:Response;
+ try{response=await fetcher(url,{...init,redirect:"manual",headers:{...githubHeaders(token),"content-type":"application/json",...init.headers}})}
+ catch(error){
+  const transport=classifyTransportException(error);
+  const evidence=executionFailureEvidenceSchema.safeParse({
+   cause:transport.reason,component:"github",outcome:mutation&&!isLocalRuntimeTransportRejection(transport.reason)?"unconfirmed":"not_started",
+  }).data;
+  throw new GitHubPullRequestError("temporarily_unavailable",evidence);
+ }
+ if(!response.ok){
+  void response.body?.cancel().catch(()=>undefined);
+  throw new GitHubPullRequestError(category(response.status),{
+   cause:`github_pull_request_${category(response.status)}`,component:"github",upstreamStatus:response.status,
+   outcome:mutation?(response.status<400||response.status===408||response.status>=500?"unconfirmed":"failed"):"not_started",
+  });
+ }
+ try{return await readResponseJson(response,2_097_152)}
+ catch(error){throw new GitHubPullRequestError("malformed_response",{
+  cause:error instanceof ResponseJsonError?error.causeCode:"response_body_unreadable",
+  component:"github",upstreamStatus:response.status,outcome:mutation?"unconfirmed":"not_started",
+ })}
+}
 function safe(value:InternalPullRequest):ManagedPullRequest{return{number:value.number,url:value.url,branch:value.branch,baseBranch:value.baseBranch,draft:value.draft,state:value.state}}
 export class GitHubPullRequestClient{
  private fetcher:typeof fetch;

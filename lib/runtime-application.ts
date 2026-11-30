@@ -47,7 +47,8 @@ import { createRuntimeKnowledgeIndex } from "./runtime-knowledge.ts";
 import { createNativeAdtDataAccess } from "./adt-data-services.ts";
 import { KnowledgeProposalStore } from "./advisor-knowledge-proposals.ts";
 import { CodexRunnerError, getCodexRunnerClient } from "./codex-runner-client.ts";
-import { managedPublicationTaskId, publishManagedPullRequest } from "./managed-pull-request-publication.ts";
+import { ManagedPublicationFailure, managedPublicationFailure, managedPublicationTaskId, publishManagedPullRequest } from "./managed-pull-request-publication.ts";
+import { parseStoredOperationDiagnostics, workflowOperationDiagnosticSchema } from "./workflow-operation-diagnostics.ts";
 
 import { manageProviderConnection, providerDiagnosticFailure } from "./runtime-provider-management.ts";
 import { RemoteOpenAIAgentsRuntime, RemoteRuntimeFailure } from "./adt-runtime-client.ts";
@@ -547,13 +548,20 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         const key=[run.id,command.stepId,taskId];
         const requestDigest=Buffer.from(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(
           JSON.stringify([command.title,command.body,command.draft])))).toString("hex");
-        const existing=await pool.query<{request_digest:string;result:unknown}>(
-          "SELECT request_digest,result FROM manual_workflow_publications WHERE run_id=$1 AND step_id=$2 AND repository_task_id=$3",key);
+        const existing=await pool.query<{request_digest:string;result:unknown;failure:string|null}>(
+          "SELECT request_digest,result,failure_diagnostics_json::text AS failure FROM manual_workflow_publications WHERE run_id=$1 AND step_id=$2 AND repository_task_id=$3",key);
         if(existing.rows[0]){
           if(existing.rows[0].request_digest!==requestDigest)throw new Error("managed_publication_conflict");
-          if(!existing.rows[0].result)throw new Error("provider_publish_ambiguous");
+          if(!existing.rows[0].result){
+            const failure=parseStoredOperationDiagnostics(existing.rows[0].failure,workflowOperationDiagnosticSchema);
+            if(failure?.execution)throw new ManagedPublicationFailure(
+              failure.outcome==="failed"?"managed_publication_failed":"provider_publish_ambiguous",failure,failure.execution);
+            throw new Error("provider_publish_ambiguous");
+          }
           return existing.rows[0].result;
         }
+        let claimed=false,stage:"preparation"|"persistence"="preparation";
+        try{
         const result=await publishManagedPullRequest({
           ...command, detail, database: db, runner, credentialProvider: capability => managedCredential(run, command.stepId, capability),
           beforeDispatch:async()=>{
@@ -561,14 +569,26 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
               SELECT id,$2,$3,$4 FROM workflow_runs WHERE id=$1 AND cancel_requested_at IS NULL
               ON CONFLICT DO NOTHING`,[...key,requestDigest]);
             if(claim.rowCount!==1)throw new Error("managed_publication_conflict");
+            claimed=true;
           },
           access: { ok: true, owner: context.owner, repo: context.repository, repositoryId: context.repositoryId,
             installationId: context.installationId, githubId: 0, login: "runtime", checkedAt: Date.now(),
             installationCredentialProvider: () => credential(context) },
         });
+        stage="persistence";
         await pool.query(`UPDATE manual_workflow_publications SET result=$4
           WHERE run_id=$1 AND step_id=$2 AND repository_task_id=$3`,[...key,JSON.stringify(result)]);
         return result;
+        }catch(error){
+          const failure=managedPublicationFailure(error,stage);
+          if(claimed){
+            try{await pool.query(`UPDATE manual_workflow_publications SET failure_diagnostics_json=$4
+              WHERE run_id=$1 AND step_id=$2 AND repository_task_id=$3 AND result IS NULL`,[...key,JSON.stringify(failure.diagnostic)]);}
+            catch{console.info(JSON.stringify({event:"manual_publication_diagnostic_write_failed",runId:run.id,code:failure.code,
+              executionCause:failure.executionEvidence.cause}));}
+          }
+          throw failure;
+        }
       }
     }
   }

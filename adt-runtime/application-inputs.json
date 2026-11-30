@@ -1,5 +1,6 @@
 [
   "codex-runner/release.json",
+  "codex-runner/src/runner-failure-contract.ts",
   "lib/adt-data-authority.ts",
   "lib/adt-data-contract.ts",
   "lib/adt-data-scope.ts",
@@ -101,6 +102,7 @@
   "lib/workflow-interaction-passages.ts",
   "lib/workflow-interactions.ts",
   "lib/workflow-knowledge-context.ts",
+  "lib/workflow-operation-diagnostics.ts",
   "lib/workflow-orchestration-diagnostics.ts",
   "lib/workflow-proposals.ts",
   "lib/workflow-response-actions.ts",

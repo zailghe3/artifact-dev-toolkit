@@ -1,3 +1,4 @@
+import {withApiMutationOutcome} from "./api-request.ts";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
@@ -265,17 +266,18 @@ export async function requireApiDiagnosticsAccess(request: Request): Promise<Ses
 
 export async function requireApiRepositoryAccess(request: Request, options: {fresh?:boolean} = {}): Promise<{ access: RepositoryAccessContext; session: SessionRecord } | Response> {
   const rejected = browserMutationRejection(request);
-  if (rejected) return rejected;
+  if (rejected) return withApiMutationOutcome(rejected,"rejected");
   const session = await getSession();
   if (session) {
     const result = await resolveRepositoryAccess(session, Date.now(), options.fresh === true);
     if (result.access) return { access: result.access, session: result.session };
-    if (!result.reauthenticate) return authorizationDeniedResponse(result.failure?.reason ?? "configuration");
+    if (!result.reauthenticate) return withApiMutationOutcome(authorizationDeniedResponse(result.failure?.reason??"configuration"),"rejected");
   }
   const signInUrl = new URL("/sign-in", request.url);
   const requestUrl = new URL(request.url);
   signInUrl.searchParams.set("returnTo", safeReturnTo(requestUrl.pathname + requestUrl.search));
-  return NextResponse.json({ error: "Authentication required", signInUrl: signInUrl.toString() }, { status: 401, headers: noStoreHeaders });
+  return withApiMutationOutcome(NextResponse.json({error:"Authentication required",signInUrl:signInUrl.toString()},
+    {status:401,headers:noStoreHeaders}),"rejected");
 }
 
 export async function requireApiAuth(request: Request) {

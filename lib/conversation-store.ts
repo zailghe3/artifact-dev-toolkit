@@ -1,3 +1,4 @@
+import { parseStoredOperationDiagnostics, workflowOperationDiagnosticSchema } from "./workflow-operation-diagnostics.ts";
 import { executionOverridesSchema } from "../adt-runtime/src/conversation-execution-contract.ts";
 import { MAX_CONVERSATION_REFERENCES, referencePartSchema, type ConversationReference, type ReferenceOption, type ResolvedReference } from "../adt-runtime/src/conversation-reference-contract.ts";
 import { MAX_CONVERSATION_INPUT_BYTES, MAX_EXACT_TURNS, type ConversationCursor, type ConversationFilters, type ConversationFork,
@@ -7,6 +8,7 @@ import { agentDigest } from "./agent-journal.ts";
 import { CONVERSATION_CONTEXT_LOOKBACK, CONVERSATION_SUMMARY_BATCH_SIZE, CONVERSATION_CONTEXT_VERSION, utf8Prefix,
   type ConversationContextMetadata, type HistoryExchange, type StoredConversationContext } from "./conversation-context.ts";
 import { isTerminalTurn, type ConversationDetail, type ConversationLaunch, type ConversationList, type ConversationSummary } from "./conversation-types.ts";
+import { agentFailureEvidence, parseJournaledAgentFailure } from "./workflow-agent-diagnostics.ts";
 import { D1WorkflowApprovalStore } from "./workflow-approvals.ts";
 import { D1WorkflowRunStorage } from "./workflow-d1-storage.ts";
 import { WorkflowRunContent } from "./workflow-run-content.ts";
@@ -25,7 +27,7 @@ type ConversationRow = {
 type TurnHead = { id: string; ordinal: number; conversation_id: string; run_id: string; workflow_generation: number; status: RunStatus; context_json: string };
 type TurnRow = TurnHead & {
   message: string; created_at: string; target_name: string; definition_digest: string; previous_definition_digest: string | null;
-  failure_message: string | null; final_output: string | null; final_external_url: string | null; interactive: boolean; execution_overrides: string | null;
+  failure_message: string | null; agent_failure_json: string | null; failure_diagnostics_json: string | null; final_output: string | null; final_external_url: string | null; interactive: boolean; execution_overrides: string | null;
 };
 type HistoryRow = Omit<HistoryExchange, "sections"> & { run_id: string };
 
@@ -404,6 +406,20 @@ export class ConversationStore {
       this.db.prepare(`WITH timeline AS (SELECT * FROM conversation_timeline(?))
         SELECT t.id,t.message,t.ordinal,t.conversation_id,t.run_id,t.target_name,t.definition_digest,t.context_json,
         r.status,r.workflow_generation,r.created_at,r.failure_message,r.final_output,r.final_external_url,r.execution_overrides,
+        CASE WHEN r.status='failed' THEN (
+          SELECT c.failure_json FROM agent_continuations c
+          JOIN workflow_step_attempts a ON a.run_id=c.run_id AND a.step_id=c.node_id AND a.iteration=c.iteration
+            AND a.attempt=c.attempt AND c.activation_id=COALESCE(a.graph_activation_id,a.step_id)
+          WHERE c.run_id=r.id AND c.generation=r.workflow_generation AND c.failure_json IS NOT NULL
+            AND a.status='failed' AND a.failure_category=r.failure_code AND a.safe_failure_message=r.failure_message
+          ORDER BY a.completed_at,a.ordinal LIMIT 1
+        ) END AS agent_failure_json,
+        CASE WHEN r.status='failed' THEN (
+          SELECT a.failure_diagnostics_json FROM workflow_step_attempts a
+          WHERE a.run_id=r.id AND a.status='failed' AND a.failure_category=r.failure_code AND a.safe_failure_message=r.failure_message
+            AND a.failure_diagnostics_json IS NOT NULL AND a.completed_at>=COALESCE(r.started_at,r.created_at)
+          ORDER BY a.completed_at DESC,a.ordinal LIMIT 1
+        ) END AS failure_diagnostics_json,
         EXISTS (SELECT 1 FROM json_array_elements(r.execution_plan_json->'nodes') node
           WHERE node->>'blockType' IN ('human-decision','human-input','human-edit','display-output','approval')
             OR node->>'blockType'='agent' AND node->'config'->>'responseVisibility'='visible') AS interactive,
@@ -440,7 +456,9 @@ export class ConversationStore {
         ...(context.version === CONVERSATION_CONTEXT_VERSION ? { requestedExactTurnIds: context.requestedExactTurnIds,
           historicalContextIncomplete: context.historicalContextIncomplete } : {}),
         settings: row.execution_overrides ? executionOverridesSchema.parse(JSON.parse(row.execution_overrides)) : undefined,
-        failureMessage: row.failure_message ?? undefined, externalUrl: row.final_external_url ?? undefined,
+        failureMessage: row.failure_message ?? undefined, agentFailure: agentFailureEvidence(parseJournaledAgentFailure(row.agent_failure_json)),
+        failureDiagnostic: parseStoredOperationDiagnostics(row.failure_diagnostics_json,workflowOperationDiagnosticSchema),
+        externalUrl: row.final_external_url ?? undefined,
         sections: hasDisplayedTerminal ? sections.filter(section => section.id !== row.run_id + ":output") : sections,
         ...(content ? { content } : {}),
       };

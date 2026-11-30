@@ -87,10 +87,12 @@ const serviceFailures = new Set<RuntimeManagementErrorCode>(Object.values(runtim
 export class RuntimeManagementError extends Error {
   readonly code: RuntimeManagementErrorCode;
   readonly observation: ManagementObservation;
-  constructor(code: RuntimeManagementErrorCode, observation: ManagementObservation) {
+  readonly operation?: RuntimeControlCommand["operation"];
+  constructor(code: RuntimeManagementErrorCode, observation: ManagementObservation, operation?: RuntimeControlCommand["operation"]) {
     super(code);
     this.code = code;
     this.observation = observation;
+    this.operation = operation;
   }
 }
 
@@ -113,7 +115,7 @@ async function requestRuntimeControl<T>(config: ADTRuntimeConfiguration, input: 
   };
   const fail = (stage: ManagementObservation["stage"], result: ManagementObservation["result"], code?: RuntimeManagementErrorCode, cause?: ManagementFailureCause, execution?: ExecutionFailureEvidence): never => {
     const fallback = runtimeServiceErrorCodes[result as keyof typeof runtimeServiceErrorCodes] ?? "runtime_unavailable";
-    throw new RuntimeManagementError(code ?? fallback, observe(stage, result, cause, execution));
+    throw new RuntimeManagementError(code ?? fallback, observe(stage, result, cause, execution), input.operation);
   };
 
   const target = runtimeServiceTarget(config.baseUrl, config.authSecret, RUNTIME_CONTROL_PATH);

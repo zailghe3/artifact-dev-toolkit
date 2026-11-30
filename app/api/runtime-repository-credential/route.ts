@@ -20,6 +20,14 @@ function githubFailure(error: unknown): BrokerCause {
   if (error instanceof AuthenticationConfigurationError) return "github_app_configuration_invalid";
   if (error instanceof GitHubRequestTimeoutError) return "github_timeout";
   if (error instanceof InstallationCredentialError) {
+    const causes:Partial<Record<NonNullable<InstallationCredentialError["causeCode"]>,BrokerCause>>={
+      timeout:"github_timeout",dns_failure:"github_dns_failure",tls_failure:"github_tls_failure",connection_refused:"github_connection_refused",
+      network_connection_lost:"github_connection_lost",response_json_invalid:"github_response_json_invalid",
+      response_schema_invalid:"github_response_schema_invalid",response_body_unreadable:"github_response_body_unreadable",
+      response_too_large:"github_response_too_large",
+    };
+    const cause=error.causeCode&&causes[error.causeCode];
+    if(cause)return cause;
     switch (error.category) {
       case "authentication_failed": return "github_authentication_rejected";
       case "installation_missing": return "github_installation_missing";

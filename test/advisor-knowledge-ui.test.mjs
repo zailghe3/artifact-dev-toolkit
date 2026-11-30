@@ -90,8 +90,8 @@ test('knowledge readiness explains unavailable pgvector and limits maintenance c
  globalThis.fetch=async(url,init={})=>{
   assert.equal(url,'/api/advisor/knowledge/index');
   if(init.method==='POST')actions.push(JSON.parse(init.body).action);
-  return Response.json({revision:'a'.repeat(40),indexedRevision:'a'.repeat(40),semantic,canMaintain,
-   documents:2,chunks:8,embedded:3,failed:1,indexing:0,configuration:{connectionId:'embedding',model:'fixture',dimensions:3,batchSize:1}});
+  return Response.json({revision:'a'.repeat(40),indexedRevision:'a'.repeat(40),semantic,canMaintain,lexical:'available',retryAt:null,
+   documents:2,chunks:8,embedded:3,failed:1,indexing:0,configuration:{connectionId:'embedding',model:'fixture',dimensions:3,batchSize:1,protocol:'native'}});
  };
  try {
   await act(async()=>{view=create(React.createElement(KnowledgeIndexStatusPanel));});

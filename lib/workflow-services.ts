@@ -147,7 +147,7 @@ export async function safePolicyMcp(repositoryId:number,value:{definition:import
 }
 
 export async function getRuntimeCodexRunnerClient(repositoryId:number){
- const {CodexRunnerError}=await import("./codex-runner-client.ts");
+ const {CodexRunnerError,readRunnerOperationFailure}=await import("./codex-runner-client.ts");
  type Client=import("./codex-runner-client.ts").CodexRunnerClient;
  type RunnerMethod=typeof runnerOperations[number];
  type Wire<T>={ok:true;result:T}|{ok:false;failure:{category:InstanceType<typeof CodexRunnerError>["category"];transport?:InstanceType<typeof CodexRunnerError>["transport"];runnerCode?:InstanceType<typeof CodexRunnerError>["runnerCode"];details:InstanceType<typeof CodexRunnerError>["details"]}};
@@ -155,7 +155,8 @@ export async function getRuntimeCodexRunnerClient(repositoryId:number){
  if(!config.baseUrl||!config.authSecret)throw new CodexRunnerError("configuration_missing");
  return Object.fromEntries(runnerOperations.map(method=>[method,async(...args:(string|number)[])=>{
   const value=await runtimeControl<Wire<unknown>>(config,{operation:"runner",repositoryId,method,arguments:args});
-  if(!value.ok){const failure=value.failure;throw new CodexRunnerError(failure.category,failure.transport,failure.runnerCode,failure.details)}
+  if(value?.ok===false)throw readRunnerOperationFailure(value.failure);
+  if(value?.ok!==true)throw new CodexRunnerError("invalid_response");
   return value.result;
  }])) as unknown as Pick<Client,RunnerMethod>;
 }

@@ -1,3 +1,6 @@
+import { readResponseJson, ResponseJsonError } from "./bounded-json.ts";
+import { classifyTransportException } from "./safe-transport-exception.ts";
+import type {ExecutionFailureCause} from "../adt-runtime/src/provider-execution.ts";
 import { withGitHubDeadline, GitHubRequestTimeoutError, ARTIFACT_VALIDATION_TIMEOUT_MS } from "./github-request.ts";
 import { ArtifactOperation } from "./artifact-operation.ts";
 import {writeGitHubContents,GitContentWriteError} from "./github-content-write.ts";
@@ -253,14 +256,17 @@ export type ArtifactRepositoryBackend = "file" | "github";
 export class ArtifactRepositoryConfigurationError extends Error {}
 export class ArtifactRepositoryUnavailableError extends Error {
   readonly status?: number;
-  constructor(status?: number) { super("The artifact repository is temporarily unavailable."); this.status = status; }
+  readonly causeCode?: ExecutionFailureCause;
+  constructor(status?: number,causeCode?:ExecutionFailureCause) {
+    super("The artifact repository is temporarily unavailable.");this.status=status;this.causeCode=causeCode;
+  }
 }
 export class ArtifactRepositoryAccessError extends Error { constructor() { super("Artifact repository access is denied."); } }
 export class ArtifactRepositoryNotFoundError extends Error { constructor() { super("The configured artifact repository was not found."); } }
 export class ArtifactBranchNotFoundError extends Error { constructor() { super("The configured artifact repository branch was not found."); } }
 export class ArtifactRepositoryContentError extends Error {
- readonly parseCode?: ArtifactMarkdownParseError["code"];
- constructor(parseCode?: ArtifactMarkdownParseError["code"]) {
+ readonly parseCode?: ArtifactMarkdownParseError["code"]|ExecutionFailureCause;
+ constructor(parseCode?: ArtifactMarkdownParseError["code"]|ExecutionFailureCause) {
   super("The artifact repository contains invalid content.");
   this.parseCode = parseCode;
  }
@@ -274,7 +280,7 @@ export class ArtifactWritePermissionError extends Error { constructor() { super(
 export class ArtifactWriteAuthenticationError extends Error { constructor() { super("GitHub repository authentication failed."); } }
 export class ArtifactNotFoundError extends Error { constructor() { super("Artifact not found."); } }
 export class ArtifactMutationUncertainError extends ArtifactRepositoryUnavailableError {
-  constructor(status?: number) { super(status); }
+  constructor(status?: number,causeCode?:ExecutionFailureCause) { super(status,causeCode); }
 }
 export class ArtifactWriteResponseError extends Error { constructor() { super("GitHub returned an invalid write response."); } }
 
@@ -480,11 +486,11 @@ export class GitHubArtifactRepository implements ArtifactRepository {
           if (response.status === 401) throw new ArtifactWriteAuthenticationError();
           if (response.status === 403) throw new ArtifactWritePermissionError();
           if ([404,409,422].includes(response.status)) throw new ArtifactWriteConflictError();
-          throw new ArtifactMutationUncertainError(response.status);
+          throw new ArtifactMutationUncertainError(response.status,"http_rejected");
         }
         state.stage = "mutation_response";
         const parsed = z.object({ content: z.null(), commit: z.object({ sha: z.string().min(1), html_url: z.string().url() }) }).safeParse(await response.json());
-        if (!parsed.success || !parsed.data.commit.html_url.startsWith("https://github.com/")) throw new ArtifactMutationUncertainError(response.status);
+        if (!parsed.success || !parsed.data.commit.html_url.startsWith("https://github.com/")) throw new ArtifactMutationUncertainError(response.status,"response_schema_invalid");
         return { artifactId: input.id, path: filePath, commitSha: parsed.data.commit.sha, commitUrl: parsed.data.commit.html_url, repositoryRevision: parsed.data.commit.sha };
       }, this.config.requestTimeoutMs);
       operation.mutation = "committed";
@@ -493,7 +499,8 @@ export class GitHubArtifactRepository implements ArtifactRepository {
     } catch (error) {
       operation.log(state.stage, "failure", started, state.status, 0, "mutation_failed");
       if (error instanceof ArtifactWriteAuthenticationError || error instanceof ArtifactWritePermissionError || error instanceof ArtifactWriteConflictError || error instanceof ArtifactMutationUncertainError) throw error;
-      throw new ArtifactMutationUncertainError(state.status);
+      throw new ArtifactMutationUncertainError(state.status,error instanceof ResponseJsonError?error.causeCode:
+        error instanceof GitHubRequestTimeoutError?"timeout":error instanceof ResponseJsonError?error.causeCode:classifyTransportException(error).reason);
     }
   }
 
@@ -554,7 +561,7 @@ export class GitHubArtifactRepository implements ArtifactRepository {
         if(error.code === "permission") throw new ArtifactWritePermissionError();
         if(error.status === 404 || error.status === 400) throw new ArtifactWriteResponseError();
         if(error.code === "conflict") throw sha ? new ArtifactWriteConflictError() : new ArtifactDuplicateError();
-        throw new ArtifactMutationUncertainError(error.status);
+        throw new ArtifactMutationUncertainError(error.status,error.causeCode);
       }
       throw error;
     }
@@ -615,22 +622,25 @@ export class GitHubArtifactRepository implements ArtifactRepository {
             redirect: "manual", signal,
             headers: { accept: "application/vnd.github+json", authorization: `Bearer ${credential}`, "user-agent": "artifact-dev-toolkit", "x-github-api-version": "2022-11-28" },
           });
-          if (response.ok) return await response.json() as T;
+          if (response.ok) return await readResponseJson(response,16 * 1024 * 1024) as T;
           void response.body?.cancel().catch(() => undefined);
           return undefined;
         }, this.config.requestTimeoutMs, parentSignal);
         if (response!.ok) { trace?.log(stage, "success", started, response!.status, attempt - 1); return value as T; }
       } catch (error) {
-        const transient = error instanceof TypeError || error instanceof GitHubRequestTimeoutError || parentSignal?.aborted;
+        const unreadable=error instanceof ResponseJsonError&&error.causeCode==="response_body_unreadable";
+        const transient = unreadable||error instanceof TypeError || error instanceof GitHubRequestTimeoutError || parentSignal?.aborted;
         trace?.log(stage, "failure", started, response?.status, attempt - 1, parentSignal?.aborted ? "cancelled" : error instanceof GitHubRequestTimeoutError ? "timeout" : transient ? "network" : "invalid_response");
-        if (!transient && response?.ok) throw new ArtifactRepositoryContentError();
+        if (!transient && response?.ok) throw new ArtifactRepositoryContentError(
+          error instanceof ResponseJsonError?error.causeCode:"response_schema_invalid");
         if (attempt < githubMaxAttempts && !parentSignal?.aborted) {
           this.logRetry(operation, undefined, attempt + 1);
           await withGitHubDeadline(() => this.sleep(this.retryDelay(undefined, attempt)), this.config.requestTimeoutMs, parentSignal).catch(() => { throw new ArtifactRepositoryUnavailableError(); });
           continue;
         }
         this.logFailure(operation, undefined, attempt);
-        throw new ArtifactRepositoryUnavailableError();
+        throw new ArtifactRepositoryUnavailableError(undefined,parentSignal?.aborted?"aborted":
+          error instanceof GitHubRequestTimeoutError?"timeout":classifyTransportException(error).reason);
       }
       const status = response!.status;
       const retryable = status === 429 || status >= 500 && status <= 599;

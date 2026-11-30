@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { executionFailureEvidenceSchema } from "./provider-execution.ts";
 
 const id = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80);
 const revision = z.string().min(1).max(128);
@@ -16,12 +17,18 @@ export const knowledgeQuerySchema = z.object({
   limit: z.number().int().min(1).max(20).optional(),
 }).strict();
 
+export const knowledgeFailureSchema=executionFailureEvidenceSchema.extend({
+ stage:z.enum(["repository","refresh","embedding_configuration","secret_check","embedding","index_write","query","vector_readiness"]),
+}).strict();
+export type KnowledgeFailure=z.infer<typeof knowledgeFailureSchema>;
+
 export const knowledgeIndexStatusSchema = z.object({
   revision: z.string().nullable(), indexedRevision: z.string().nullable(), lexical: z.literal("available"),
   semantic: z.enum(["pgvector_binaries_missing", "pgvector_disabled", "pgvector_inaccessible",
     "embedding_not_configured", "embedding_unavailable", "index_incomplete", "ready"]),
   documents: z.number(), chunks: z.number(), embedded: z.number(), failed: z.number(), indexing: z.number(),
   retryAt: z.iso.datetime().nullable(), canMaintain: z.boolean().optional(),
+  failure: knowledgeFailureSchema.optional(), lastIndexFailure: knowledgeFailureSchema.optional(),
   configuration: z.object({ connectionId: z.string(), model: z.string(), provider: z.string().optional(),
     dimensions: z.number(), batchSize: z.number(), protocol: z.string() }).nullable(),
 });

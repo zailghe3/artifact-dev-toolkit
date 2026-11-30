@@ -178,7 +178,11 @@
 - Failures preserve bounded safe categories and correlation evidence sufficient to distinguish relevant application, Runtime, provider, tool, and Runner boundaries.
 - Safe diagnostics never make raw external payloads, prompts, credentials, private paths, or arbitrary exception text authoritative application data.
 - Workflow scheduler diagnostics can retain the initial and latest known causes across recovery attempts.
-- Operational Runner diagnostics distinguish an execution result from the persistence of that result.
+- Authenticated Workflow and Conversation views can retrieve bounded Agent failure evidence associated with the exact attempt. Advisor receives safe causes and timing while operator views retain incident references.
+- Cancellation and managed publication retain the known cause and any remaining uncertainty about external work.
+- Operational Runner diagnostics distinguish the observed execution result from the ability to persist it. Persisted evidence remains available after restart.
+- Credential compensation reports a failed or unconfirmed restoration alongside the original cause.
+- Lexical knowledge retrieval remains available when semantic retrieval degrades and reports the observed cause.
 - Failed provider verification leaves credential configuration unverified when the saved state cannot be established.
 - Provider-side failure is not presented as application authorisation failure when the distinction is known.
 - Runtime storage/readiness, provider readiness, tool readiness, Security Profile readiness, and Runner readiness remain independently observable where useful.

@@ -1,3 +1,4 @@
+import {SafeError} from "../dist/errors.js";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,readdir,rm,stat,writeFile} from 'node:fs/promises';
@@ -56,9 +57,32 @@ test("operational job details distinguish an execution result from terminal pers
     await until(() => runner.get(job.jobId).state === "failed", "terminal persistence failure was not reported");
     assert.equal(runner.list(1).jobs[0].diagnostic, undefined);
     const result = runner.list(1, true).jobs[0];
-    assert.deepEqual(result.diagnostic, { cause: "job_terminal_persistence_failed", executionOutcome: "completed" });
+    assert.equal(result.diagnostic?.cause, "job_terminal_persistence_failed");
+    assert.equal(result.diagnostic?.executionOutcome, "completed");
+    assert.equal(result.diagnostic?.persistence, "unavailable");
+    assert.equal(result.diagnostic?.origin, "runner");
     assert.doesNotMatch(JSON.stringify(result), /synthetic-private|private prompt/);
   } finally {
     await rm(base.root, { recursive: true, force: true });
   }
+});
+
+test("repository preparation evidence survives restart and stays opt-in on the job wire", async () => {
+  const base = await fixture();
+  try {
+    const job = await base.runner.start({ idempotencyKey: "prepare-evidence", environmentKey: "fixture",
+      managedTaskId: "task", prompt: "private prompt" }, undefined, async () => {
+      throw new SafeError("repository_operation_failed", 409, { origin: "repository_manager",
+        failureCause: "repository_git_authorization_failed", upstreamHttpStatus: 403 });
+    });
+    await until(() => base.runner.get(job.jobId).state === "failed", "job did not fail");
+    const reopened = await PersistentCodexJobRunner.create(fakeApp(), [base.environment], join(base.root, "state"));
+    const historical = reopened.lookup(idempotencyDigest("prepare-evidence"), true);
+    assert.equal(historical.reason, "repository_preparation_failed");
+    assert.deepEqual(historical.diagnostic, { cause: "repository_git_authorization_failed", origin: "repository_manager",
+      upstreamHttpStatus: 403, executionOutcome: "not_started", primaryReason: "repository_preparation_failed" });
+    assert.equal(reopened.get(job.jobId).diagnostic, undefined);
+    assert.deepEqual(reopened.list(1, true).jobs[0].diagnostic, historical.diagnostic);
+    assert.doesNotMatch(JSON.stringify(historical), /private prompt/);
+  } finally { await rm(base.root, { recursive: true, force: true }); }
 });

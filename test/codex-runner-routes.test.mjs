@@ -5,7 +5,26 @@ for(const route of routes)test(`${route} authenticates before Runner work and re
 
 test("connection UI classifies safe failures and only validated sign-in actions",()=>{assert.deepEqual(codexRunnerFailureFeedback(503,{runnerCode:"device_auth_start_failed",error:"raw"},"connect","https://adt.example"),{message:"ChatGPT device connection could not be started. Try again."});assert.deepEqual(codexRunnerFailureFeedback(401,{signInUrl:"https://adt.example/sign-in?returnTo=%2Fworkflows"},"connect","https://adt.example"),{message:"Sign in to ADT to continue.",signInUrl:"/sign-in?returnTo=%2Fworkflows"});assert.equal(codexRunnerFailureFeedback(401,{signInUrl:"https://evil.example/steal"},"connect","https://adt.example").signInUrl,undefined);assert.match(codexRunnerFailureFeedback(403,{},"logout","https://adt.example").message,/rejected/)});
 test("connection UI exposes only allowlisted device guidance",()=>{assert.match(codexRunnerFailureFeedback(503,{runnerCode:"device_auth_start_failed",deviceAuthReason:"device_auth_not_enabled"},"connect","https://adt.example").message,/not enabled or allowed/);assert.match(codexRunnerFailureFeedback(503,{runnerCode:"device_auth_start_failed",deviceAuthReason:"device_auth_upstream_forbidden"},"connect","https://adt.example").message,/rejected/);assert.match(codexRunnerFailureFeedback(503,{runnerCode:"device_auth_start_failed",deviceAuthReason:"device_auth_rate_limited"},"connect","https://adt.example").message,/rate limited/);assert.match(codexRunnerFailureFeedback(503,{runnerCode:"device_auth_start_failed",deviceAuthReason:"device_auth_upstream_unavailable"},"connect","https://adt.example").message,/temporarily unavailable/);assert.doesNotMatch(codexRunnerFailureFeedback(503,{runnerCode:"device_auth_start_failed",deviceAuthReason:"token=SECRET https://evil.invalid"},"connect","https://adt.example").message,/SECRET|evil|token/)});
-test("connection component routes bounded failures through the safe feedback contract",async()=>{const source=await readFile(new URL("../components/CodexRunnerConnection.tsx",import.meta.url),"utf8");assert.match(source,/codexRunnerFailureFeedback\(response\.status, value, operation, window\.location\.origin\)/);assert.match(source,/MAX_ERROR_BYTES = 4096/);assert.match(source,/safeFailure\(response, "connect"\)/);assert.match(source,/safeFailure\(response, "logout"\)/);assert.match(source,/safeFailure\(response, "refresh"\)/);assert.match(source,/feedback\.signInUrl/);assert.doesNotMatch(source,/dangerouslySetInnerHTML|response\.statusText/)});
+test("connection operation renders bounded Runner feedback without remote fields",async t=>{
+ const React=require("react"),{create,act}=require("react-test-renderer");
+ const {CodexRunnerConnection}=require("../components/CodexRunnerConnection.tsx");
+ const priorWindow=globalThis.window,priorSelf=globalThis.self,priorAct=globalThis.IS_REACT_ACT_ENVIRONMENT;
+ globalThis.window={location:{origin:"https://adt.example"}};globalThis.self=globalThis;
+ globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+
+ t.mock.method(globalThis,"fetch",async()=>Response.json({error:"runner_unavailable",runnerCode:"device_auth_start_failed",
+  deviceAuthReason:"device_auth_rate_limited",failureCause:"app_server_rpc_timeout",opaque:"private-token"}, {status:503}));
+ let view;
+ await act(async()=>{view=create(React.createElement(CodexRunnerConnection,{initialStatus:{state:"disconnected",label:"Disconnected"}}))});
+ t.after(async()=>{await act(()=>view.unmount());globalThis.window=priorWindow;globalThis.self=priorSelf;
+  globalThis.IS_REACT_ACT_ENVIRONMENT=priorAct});
+ const connect=view.root.findAllByType("button").find(button=>JSON.stringify(button.children.map(child=>typeof child==="string"?child:child.props.children)).includes("Connect ChatGPT"));
+ await act(()=>connect.props.onClick());
+ const output=JSON.stringify(view.toJSON());
+ assert.match(output,/temporarily rate limited/);
+ assert.match(output,/app server rpc timeout/);
+ assert.doesNotMatch(output,/private-token/);
+});
 test("connection UI is focused on connection management",async()=>{const source=await readFile(new URL("../components/CodexRunnerConnection.tsx",import.meta.url),"utf8");for(const token of ["Connect ChatGPT","Disconnect / Logout","Diagnostics &amp; maintenance","target=\"_blank\"","rel=\"noreferrer\""])assert.match(source,new RegExp(token));for(const removed of ["Test Codex","Run auth diagnostics","Codex native libc","IPv4 TLS"])assert.doesNotMatch(source,new RegExp(removed));assert.match(source,/setInterval/);assert.doesNotMatch(source,/dangerouslySetInnerHTML/)});
 
 test("Test Codex proxy never forwards browser input or Runner credentials",async()=>{const source=await readFile(new URL("../app/api/workflow-connections/codex-runner/test/route.ts",import.meta.url),"utf8");assert.match(source,/getRuntimeCodexRunnerClient\(auth\.access\.repositoryId\)\)\.testCodex\(\)/);assert.doesNotMatch(source,/request\.(?:json|text)|body:|CODEX_RUNNER_|X-Codex-Runner-Secret|prompt/);assert.match(source,/app_server_unavailable/)});

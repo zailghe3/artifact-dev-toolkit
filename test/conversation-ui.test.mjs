@@ -346,7 +346,7 @@ test('the shared composer applies a Workflow template and retries an uncertain s
       const body = JSON.parse(init.body);
       requests.push(body);
       if (requests.length === 1) throw Error('unconfirmed transport');
-      return Response.json({ ...body, runId: crypto.randomUUID(), replay: true });
+      return Response.json({ conversationId:body.conversationId,turnId:body.turnId,runId:crypto.randomUUID(),replay:true });
     }
     return Response.json({ items: [], next: null });
   });
