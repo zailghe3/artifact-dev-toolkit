@@ -489,7 +489,8 @@ export class GitHubArtifactRepository implements ArtifactRepository {
           throw new ArtifactMutationUncertainError(response.status,"http_rejected");
         }
         state.stage = "mutation_response";
-        const parsed = z.object({ content: z.null(), commit: z.object({ sha: z.string().min(1), html_url: z.string().url() }) }).safeParse(await response.json());
+        const parsed = z.object({ content: z.null(), commit: z.object({ sha: z.string().min(1), html_url: z.string().url() }) })
+          .safeParse(await readResponseJson(response, 131_072));
         if (!parsed.success || !parsed.data.commit.html_url.startsWith("https://github.com/")) throw new ArtifactMutationUncertainError(response.status,"response_schema_invalid");
         return { artifactId: input.id, path: filePath, commitSha: parsed.data.commit.sha, commitUrl: parsed.data.commit.html_url, repositoryRevision: parsed.data.commit.sha };
       }, this.config.requestTimeoutMs);
@@ -499,8 +500,9 @@ export class GitHubArtifactRepository implements ArtifactRepository {
     } catch (error) {
       operation.log(state.stage, "failure", started, state.status, 0, "mutation_failed");
       if (error instanceof ArtifactWriteAuthenticationError || error instanceof ArtifactWritePermissionError || error instanceof ArtifactWriteConflictError || error instanceof ArtifactMutationUncertainError) throw error;
-      throw new ArtifactMutationUncertainError(state.status,error instanceof ResponseJsonError?error.causeCode:
-        error instanceof GitHubRequestTimeoutError?"timeout":error instanceof ResponseJsonError?error.causeCode:classifyTransportException(error).reason);
+      const cause=error instanceof GitHubRequestTimeoutError?"timeout":error instanceof ResponseJsonError?error.causeCode:
+        state.stage==="mutation_response"?"response_schema_invalid":classifyTransportException(error).reason;
+      throw new ArtifactMutationUncertainError(state.status,cause);
     }
   }
 
@@ -639,8 +641,8 @@ export class GitHubArtifactRepository implements ArtifactRepository {
           continue;
         }
         this.logFailure(operation, undefined, attempt);
-        throw new ArtifactRepositoryUnavailableError(undefined,parentSignal?.aborted?"aborted":
-          error instanceof GitHubRequestTimeoutError?"timeout":classifyTransportException(error).reason);
+        throw new ArtifactRepositoryUnavailableError(response?.status,parentSignal?.aborted?"aborted":
+          error instanceof GitHubRequestTimeoutError?"timeout":error instanceof ResponseJsonError?error.causeCode:classifyTransportException(error).reason);
       }
       const status = response!.status;
       const retryable = status === 429 || status >= 500 && status <= 599;
@@ -674,8 +676,8 @@ export class GitHubArtifactRepository implements ArtifactRepository {
 
   private async fetchTree(capability: RepositoryCredentialCapability, revision = this.branch, operation?: ArtifactOperation) {
     const tree = await this.githubJson<GitHubTreeResponse>(this.githubUrl(`/git/trees/${encodeURIComponent(revision)}?recursive=1`), "tree", undefined, capability, revision === this.branch ? "branch" : "content", operation);
-    if (!Array.isArray(tree.tree)) throw new Error("GitHub artifact repository tree response was malformed.");
-    if (tree.truncated) throw new Error("GitHub artifact repository tree response was truncated; reduce repository size or artifact root scope.");
+    if (!tree || !Array.isArray(tree.tree)) throw new ArtifactRepositoryContentError("response_schema_invalid");
+    if (tree.truncated) throw new ArtifactRepositoryContentError("artifact_tree_truncated");
     return tree.tree;
   }
 

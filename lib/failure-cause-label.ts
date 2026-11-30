@@ -13,6 +13,7 @@ const labels: Record<string, string> = {
   response_json_invalid: "The service returned invalid JSON",
   response_schema_invalid: "The response did not match the expected format",
   response_too_large: "The response exceeded the permitted size",
+  artifact_tree_truncated: "GitHub returned an incomplete repository tree",
   provider_response_invalid: "The model response did not match the expected format",
   provider_call_identity_reused: "The model reused a previous tool call identity",
   tool_proposal_unauthorized: "The model proposed a tool outside the Agent’s grants",

@@ -115,3 +115,23 @@ test('ambiguous DELETE is bounded, never retried and returns reconciliation guid
  await assert.rejects(runtime.repo.delete({id:'existing',currentFileSha:blob,actorLogin:'octocat'}),ArtifactMutationUncertainError);
  assert.equal(writes,1);
 });
+
+test('DELETE preserves an unreadable receipt without repeating the mutation',async()=>{
+ let writes=0;
+ const privateValue='synthetic-private-delete-response';
+ const runtime=repository({fetch:async(url,init)=>{
+  if(init.method!=='DELETE')return String(url).includes('/trees/')?tree():content();
+  writes++;
+  return new Response(privateValue);
+ }});
+ let failure;
+ await assert.rejects(runtime.repo.delete({id:'existing',currentFileSha:blob,actorLogin:'octocat'}),error=>{
+  failure=error;
+  return error instanceof ArtifactMutationUncertainError;
+ });
+ const detail=await artifactWriteErrorResponse(failure).json();
+ assert.equal(detail.executionDiagnostic.cause,'response_json_invalid');
+ assert.equal(detail.executionDiagnostic.outcome,'unconfirmed');
+ assert.doesNotMatch(JSON.stringify(detail),new RegExp(privateValue));
+ assert.equal(writes,1);
+});

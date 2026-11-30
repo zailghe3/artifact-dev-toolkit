@@ -3,7 +3,7 @@
 The baseline is main at 1f563acf492066e85cd09812ad47a5205a9cde73. The search covered 524 first-party application, Runtime, Runner, script and workflow files. It found 5,317 candidates in 2,581 original file, function and operation groups.
 
 - The findings report tracks 33 original defects. Each original finding has a recorded correction at its named boundary. The dispositions identify intentional generic outcomes and any remaining caller review. [Findings inventory](observability-audit.csv)
-- The candidate report classifies 1,403 sites by the behavior at the candidate boundary. Of these, 202 are associated with corrected information-loss paths grouped by shared boundary. The remaining 3,914 candidates still need source and caller review. That count includes possible additional defects and expected control flow. [Candidate inventory](observability-sites.csv)
+- The candidate report classifies 1,510 sites by the behavior at the candidate boundary. Of these, 210 are associated with corrected information-loss paths grouped by shared boundary. The remaining 3,807 candidates still need source and caller review. That count includes possible additional defects and expected control flow. [Candidate inventory](observability-sites.csv)
 
 ## Disposition groups
 
@@ -32,8 +32,11 @@ The baseline is main at 1f563acf492066e85cd09812ad47a5205a9cde73. The search cov
 | E21 | 18 | An unavailable scoped reference does not reveal content or existence in another repository. |
 | E22 | 14 | The strict Runner state reader rejects malformed job or latch records and withholds their contents. |
 | E23 | 4 | The request’s identity or route disagrees with its scoped operation before admission. |
-| F1–F19 | 202 | The corrected information-loss paths share the boundaries described below. |
-| U1 | 3,914 | Source and caller review is pending. |
+| E24 | 25 | The Artifact operation rejects invalid input, conflicting identities, or protected data before dispatch. |
+| E25 | 60 | The shared HTTP mapper projects an already selected code or validated diagnostic without raw error data. |
+| E26 | 14 | A Runner state field records the job’s lifecycle or observation and leaves classification to its associated evidence. |
+| F1–F20 | 210 | The corrected information-loss paths share the boundaries described below. |
+| U1 | 3,807 | Source and caller review is pending. |
 
 ## Reviewed information-loss paths
 
@@ -49,7 +52,7 @@ The baseline is main at 1f563acf492066e85cd09812ad47a5205a9cde73. The search cov
 | Provider and Runtime discovery | Direct provider requests and Runtime probes now report request transport, rejected HTTP status, invalid JSON, invalid schema or incomplete streams while bounding credentials and provider payloads. | [Provider and stream regressions](../adt-runtime/test/provider-failure-evidence.test.mjs) · [Browser API](../test/error-propagation.test.mjs) |
 | Runner operations | Backup inventory reports omitted invalid or unreadable sets. Restore reports primary and rollback failures. Emergency restart evidence survives the latch reload, and capable clients see the stored outcome. | [Runner restore and inventory](../codex-runner/test/sqlite-storage.test.mjs) · [Split Runner](../codex-runner/test/split-runner.test.mjs) |
 | Workflow handoffs and exact-call decisions | Checkpoint and node clients preserve transport and bounded decoding causes. The exact-call decision API carries the classified decision failure. The browser retains the request identity until it reads a valid acknowledgement. | [Runtime callback tests](../adt-runtime/test/langgraph.test.mjs) · [Exact-call API and browser tests](../test/agent-tool-routes.test.mjs) |
-| GitHub definition requests | Definition repositories preserve status, transport, bounded response failures, and invalid stored definitions without exposing the GitHub payload or retrying unconfirmed writes. | [Definition repository tests](../test/workflow-definition-repository.test.mjs) |
+| GitHub definition requests | Artifact and definition repositories preserve status, transport, bounded response failures, and invalid stored definitions without exposing GitHub payloads. An unreadable DELETE receipt retains the uncertain outcome. | [Definition repository tests](../test/workflow-definition-repository.test.mjs) |
 | Authenticated Workflow detail | A real Runtime launches the Workflow, persists a signed Agent failure in PostgreSQL, and serves the specific cause to the Worker’s run-detail API and authenticated panel. | [PostgreSQL integration](../test/integration/postgres-runtime-integration.test.mjs) |
 
 A truly unknown service exception retains a bounded generic incident reference. Anonymous denials remain generic. Those cases can be classified when the available evidence and calling boundary are established. The pending inventory is larger than that set.

@@ -6,7 +6,8 @@ import {classifyTransportException} from "./safe-transport-exception.ts";
 
 type RequestDefinition=(path:string,init?:RequestInit)=>Promise<Response>;
 type DefinitionCode="definition_repository_unavailable"|"connection_repository_unavailable"|
- "connection_repository_mutation_uncertain"|"malformed_connection_definition"|"malformed_connection_repository";
+ "connection_repository_mutation_uncertain"|"malformed_connection_definition"|"malformed_connection_repository"|
+ "mcp_endpoint_invalid"|"mcp_definition_invalid";
 
 export class GitHubDefinitionFailure extends Error {
  readonly code:DefinitionCode;
@@ -57,5 +58,9 @@ export const githubDefinitionWrite=(response:Response)=>githubDefinitionJson(res
 
 export function parseStoredGitHubDefinition<T>(input:string,parse:(value:string)=>T,code:DefinitionCode="definition_repository_unavailable"):T{
  try{return parse(Buffer.from(input.replace(/\s/g,""),"base64").toString("utf8"))}
- catch(error){throw new GitHubDefinitionFailure(code,error instanceof SyntaxError?"response_json_invalid":"response_schema_invalid",false)}
+ catch(error){
+  if(error instanceof Error&&error.message==="mcp_endpoint_invalid")throw new GitHubDefinitionFailure(error.message,"mcp_endpoint_invalid",false);
+  if(error instanceof Error&&error.message==="mcp_definition_invalid")throw new GitHubDefinitionFailure(error.message,"response_schema_invalid",false);
+  throw new GitHubDefinitionFailure(code,error instanceof SyntaxError?"response_json_invalid":"response_schema_invalid",false);
+ }
 }

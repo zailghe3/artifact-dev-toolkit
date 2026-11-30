@@ -27,7 +27,7 @@ export const executionFailureCauseSchema = z.enum([
  "knowledge_repository_read_failed", "knowledge_index_head_changed", "knowledge_index_refresh_failed", "knowledge_index_query_failed",
  "knowledge_index_write_failed", "knowledge_index_recovery_failed", "embedding_configuration_invalid", "embedding_connection_unavailable",
  "embedding_request_failed", "query_rejected_by_secret_safety",
- "invalid_front_matter", "invalid_metadata", "work_iq_content_policy_rejected",
+ "invalid_front_matter", "invalid_metadata", "artifact_tree_truncated", "work_iq_content_policy_rejected",
  "provider_stream_incomplete", "provider_stream_rejected", "provider_stream_invalid_encoding",
 ]);
 export type ExecutionFailureCause = z.infer<typeof executionFailureCauseSchema>;
