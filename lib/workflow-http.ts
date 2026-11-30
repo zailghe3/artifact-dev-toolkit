@@ -1,3 +1,4 @@
+import {GitHubDefinitionFailure} from "./github-definition-response.ts";
 import {executionFailureEvidenceSchema} from "../adt-runtime/src/provider-execution.ts";
 import {ProviderCredentialVaultServiceError,vaultFailureEvidence} from "./provider-credential-vault.ts";
 import {ProviderCredentialVaultError} from "./provider-credential-vault-crypto.ts";
@@ -124,6 +125,10 @@ function unexpectedWorkflowError() {
 }
 
 export function workflowError(error:unknown){
+ if(error instanceof GitHubDefinitionFailure){
+  const mapped=knownMapping(error.code)??knownMapping("definition_repository_unavailable")!;
+  return json({code:error.code,error:mapped.error,executionDiagnostic:error.executionEvidence},mapped.status);
+ }
  if(error instanceof WorkIqAuthenticationFailure){
   const mapped=knownMapping(error.category)??expected.connection_unavailable;
   return json({code:error.category,error:mapped.error,executionDiagnostic:error.executionEvidence},mapped.status);

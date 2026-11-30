@@ -166,6 +166,9 @@ const runtimeControlOperationErrors = {
   repository_manager_unavailable: { status: 503, error: "The managed repository service is temporarily unavailable." },
   repository_manager_invalid_response: { status: 502, error: "The managed repository service returned an invalid response." },
   repository_publish_result_unknown: { status: 503, error: "The managed repository publication outcome is unknown." },
+  reconciliation_not_pending: { status: 409, error: "This invocation has no pending reconciliation." },
+  reconciliation_conflict: { status: 409, error: "The reconciliation decision conflicts with recorded invocation state." },
+  reconciliation_evidence_required: { status: 409, error: "Reconciliation requires evidence of the chosen outcome." },
 } as const;
 type RuntimeControlOperationError = keyof typeof runtimeControlOperationErrors;
 

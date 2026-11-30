@@ -1,3 +1,4 @@
+import {GitHubDefinitionFailure} from "./github-definition-response.ts";
 import {
   decryptVaultCredential,
   encryptVaultCredential,
@@ -49,6 +50,7 @@ export class ProviderCredentialVaultServiceError extends Error {
 }
 
 export function vaultFailureEvidence(error:unknown,fallback:"vault_read_failed"|"vault_write_failed"|"vault_compensation_failed"):ExecutionFailureEvidence {
+ if(error instanceof GitHubDefinitionFailure)return error.executionEvidence;
  const code=error instanceof DefinitionConflictError?"connection_revision_conflict":error instanceof Error?("code" in error?error.code:error.message):undefined;
  const recognized=error instanceof ProviderCredentialVaultServiceError||error instanceof ProviderCredentialVaultError||
   error instanceof DefinitionConflictError||error instanceof Error&&Symbol.for("adt.postgres-operation-failure") in error||

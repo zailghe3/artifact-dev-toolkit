@@ -1,3 +1,6 @@
+import {readProviderJson,record} from "./provider-http.js";
+import {RuntimeFailure,type ExecutionFailureCause,type ExecutionFailureEvidence} from "./provider-execution.js";
+import {classifyTransportException} from "./transport-diagnostics.js";
 import { isProposalBlock, proposalPlanNodes, proposalsFromOutput } from "./advisor-proposal-contract.ts";
 import { FORM_INTERACTION_VERSION } from "./workflow-form-contract.js";
 import { Annotation, Command, END, START, StateGraph, interrupt } from "@langchain/langgraph";
@@ -17,16 +20,80 @@ const bounded=z.string().min(1).max(256);
 
 class NodePending extends Error{readonly state:"pending"|"failed"|"cancelled";readonly safeMessage?:string;readonly retryAfterMs?:number;constructor(state:"pending"|"failed"|"cancelled",safeMessage?:string,retryAfterMs?:number){super("langgraph_node_pending");this.state=state;this.safeMessage=safeMessage;this.retryAfterMs=retryAfterMs}}
 export type RuntimeOrchestrationEvidence={stage:"checkpoint_gateway"|"graph_node_gateway";code:string;httpStatus?:number;transportOutcome?:"response_received"|"timeout"|"network_error"};
-export class GraphNodeGatewayFailure extends Error{readonly retryable:boolean;readonly orchestration:RuntimeOrchestrationEvidence;constructor(kind:"unavailable"|"invalid"|"backend",httpStatus?:number,transportOutcome?:RuntimeOrchestrationEvidence["transportOutcome"]){super(kind==="invalid"?"graph_node_gateway_invalid":"graph_node_gateway_unavailable");this.retryable=kind!=="invalid";this.orchestration={stage:"graph_node_gateway",code:kind==="invalid"?"graph_node_authority_invalid":kind==="backend"?"graph_node_backend_unavailable":"graph_node_unavailable",...(httpStatus?{httpStatus}:{}),...(transportOutcome?{transportOutcome}:{})}}}
-export class CheckpointGatewayFailure extends Error{readonly orchestration:RuntimeOrchestrationEvidence;constructor(code:RuntimeOrchestrationEvidence["code"],httpStatus?:number,transportOutcome?:RuntimeOrchestrationEvidence["transportOutcome"]){super("checkpoint_gateway_failure");this.orchestration={stage:"checkpoint_gateway",code,...(httpStatus?{httpStatus}:{}),...(transportOutcome?{transportOutcome}:{})}}}
+export class GraphNodeGatewayFailure extends Error{
+ readonly retryable:boolean;
+ readonly orchestration:RuntimeOrchestrationEvidence;
+ readonly evidence?:ExecutionFailureEvidence;
+ constructor(kind:"unavailable"|"invalid"|"backend",httpStatus?:number,transportOutcome?:RuntimeOrchestrationEvidence["transportOutcome"],cause?:ExecutionFailureCause){
+  super(kind==="invalid"?"graph_node_gateway_invalid":"graph_node_gateway_unavailable");
+  this.retryable=kind!=="invalid";
+  this.orchestration={stage:"graph_node_gateway",code:kind==="invalid"?"graph_node_authority_invalid":kind==="backend"?"graph_node_backend_unavailable":"graph_node_unavailable",
+   ...(httpStatus?{httpStatus}:{}),...(transportOutcome?{transportOutcome}:{})};
+  if(cause)this.evidence={cause,operation:"workflow_node_callback",...(httpStatus?{upstreamStatus:httpStatus}:{})};
+ }
+}
+export class CheckpointGatewayFailure extends Error{
+ readonly orchestration:RuntimeOrchestrationEvidence;
+ readonly evidence?:ExecutionFailureEvidence;
+ constructor(code:RuntimeOrchestrationEvidence["code"],httpStatus?:number,transportOutcome?:RuntimeOrchestrationEvidence["transportOutcome"],cause?:ExecutionFailureCause){
+  super("checkpoint_gateway_failure");
+  this.orchestration={stage:"checkpoint_gateway",code,...(httpStatus?{httpStatus}:{}),...(transportOutcome?{transportOutcome}:{})};
+  if(cause)this.evidence={cause,operation:"workflow_checkpoint_callback",...(httpStatus?{upstreamStatus:httpStatus}:{})};
+ }
+}
 function callbackTransportOutcome(error:unknown){return error instanceof DOMException&&["AbortError","TimeoutError"].includes(error.name)?"timeout" as const:"network_error" as const}
 function safeGatewayUrl(raw:string){const url=new URL(raw);if(url.protocol!=="https:"&&!(["localhost","127.0.0.1","::1"].includes(url.hostname)))throw new Error("langgraph_gateway_invalid");return url.toString()}
-async function graphNodeResponse(response:Response){const malformed=()=>new GraphNodeGatewayFailure([401,403,409].includes(response.status)?"invalid":"unavailable",response.status,"response_received");if(response.status>=500)throw new GraphNodeGatewayFailure("backend",response.status,"response_received");let raw:string;try{raw=await response.text()}catch{throw new GraphNodeGatewayFailure("unavailable",response.status,"response_received")}if(Buffer.byteLength(raw)>300_000)throw malformed();let value:unknown;try{value=JSON.parse(raw)}catch{throw malformed()}const wire=value&&typeof value==="object"?value as Record<string,unknown>:{};if(response.ok&&wire.state==="completed"&&typeof wire.outputText==="string"&&Buffer.byteLength(wire.outputText)<=262_144)return wire.outputText;if(response.ok&&wire.state==="pending")throw new NodePending("pending",undefined,typeof wire.retryAfterMs==="number"&&Number.isFinite(wire.retryAfterMs)?Math.max(1000,Math.min(900000,Math.round(wire.retryAfterMs))):undefined);if(response.ok&&wire.state==="cancelled")throw new NodePending("cancelled",typeof wire.safeMessage==="string"?wire.safeMessage.slice(0,512):undefined);if(response.status===422&&wire.state==="failed"&&typeof wire.safeMessage==="string")throw new NodePending("failed",wire.safeMessage.slice(0,512));throw malformed()}
+async function graphNodeResponse(response:Response){
+ const {status}=response;
+ if(!response.ok&&status!==422){
+  void response.body?.cancel().catch(()=>undefined);
+  const kind=status>=500?"backend":[401,403,409].includes(status)?"invalid":"unavailable";
+  throw new GraphNodeGatewayFailure(kind,status,"response_received","http_rejected");
+ }
+ let value:unknown;
+ try{value=await readProviderJson(response,300_000,false)}
+ catch(error){
+  const cause=error instanceof RuntimeFailure?error.evidence?.cause:"response_body_unreadable";
+  throw new GraphNodeGatewayFailure("unavailable",status,"response_received",cause);
+ }
+ const wire=record(value)?value:{};
+ if(response.ok&&wire.state==="completed"&&typeof wire.outputText==="string"&&Buffer.byteLength(wire.outputText)<=262_144)return wire.outputText;
+ if(response.ok&&wire.state==="pending")throw new NodePending("pending",undefined,typeof wire.retryAfterMs==="number"&&Number.isFinite(wire.retryAfterMs)?
+  Math.max(1000,Math.min(900000,Math.round(wire.retryAfterMs))):undefined);
+ if(response.ok&&wire.state==="cancelled")throw new NodePending("cancelled",typeof wire.safeMessage==="string"?wire.safeMessage.slice(0,512):undefined);
+ if(status===422&&wire.state==="failed"&&typeof wire.safeMessage==="string")throw new NodePending("failed",wire.safeMessage.slice(0,512));
+ throw new GraphNodeGatewayFailure("unavailable",status,"response_received","response_schema_invalid");
+}
 type GatewayRequest={operation:"get"|"list"|"put"|"putWrites"|"deleteThread";threadId:string;payload?:unknown};
 export class RemoteCheckpointSaver extends BaseCheckpointSaver {
  private readonly gatewayUrl:string;private readonly authority:string;private readonly threadId:string;private readonly fetcher:typeof fetch;
  constructor(gatewayUrl:string,authority:string,threadId:string,fetcher:typeof fetch=fetch){super();this.gatewayUrl=gatewayUrl;this.authority=authority;this.threadId=threadId;this.fetcher=fetcher;if(!threadId||!gatewayUrl||!authority)throw new Error("checkpoint_configuration_invalid")}
- private async request<T>(operation:GatewayRequest["operation"],payload?:unknown):Promise<T>{const body=JSON.stringify({operation,threadId:this.threadId,...(payload===undefined?{}:{payload})});let response:Response;try{response=await this.fetcher(this.gatewayUrl,{method:"POST",headers:{"content-type":"application/json","authorization":`Bearer ${this.authority}`},body,signal:AbortSignal.timeout(10_000)})}catch(error){throw new CheckpointGatewayFailure("checkpoint_unavailable",undefined,callbackTransportOutcome(error))}let text:string;try{text=await response.text()}catch{throw new CheckpointGatewayFailure("checkpoint_unavailable",response.status,"response_received")}if(Buffer.byteLength(text)>MAX_CHECKPOINT_RESPONSE_BYTES)throw new CheckpointGatewayFailure("checkpoint_state_invalid",response.status,"response_received");let value;try{value=JSON.parse(text)}catch{throw new CheckpointGatewayFailure("checkpoint_state_invalid",response.status,"response_received")}if(!response.ok||!value||value.ok!==true)throw new CheckpointGatewayFailure(response.status===401||response.status===403?"checkpoint_authority_invalid":response.status===409?"checkpoint_state_conflicting":response.status>=500?"checkpoint_backend_unavailable":"checkpoint_unavailable",response.status,"response_received");return value.result as T}
+ private async request<T>(operation:GatewayRequest["operation"],payload?:unknown):Promise<T>{
+  const body=JSON.stringify({operation,threadId:this.threadId,...(payload===undefined?{}:{payload})});
+  const signal=AbortSignal.timeout(10_000);
+  let response:Response;
+  try{response=await this.fetcher(this.gatewayUrl,{method:"POST",headers:{"content-type":"application/json","authorization":`Bearer ${this.authority}`},
+   body,signal,redirect:"manual"})}
+  catch(error){throw new CheckpointGatewayFailure("checkpoint_unavailable",undefined,callbackTransportOutcome(error),
+   signal.aborted?"timeout":classifyTransportException(error).reason)}
+  const {status}=response;
+  if(!response.ok){
+   void response.body?.cancel().catch(()=>undefined);
+   const code=status===401||status===403?"checkpoint_authority_invalid":status===409?"checkpoint_state_conflicting":
+    status>=500?"checkpoint_backend_unavailable":"checkpoint_unavailable";
+   throw new CheckpointGatewayFailure(code,status,"response_received","http_rejected");
+  }
+  let value:unknown;
+  try{value=await readProviderJson(response,MAX_CHECKPOINT_RESPONSE_BYTES,false)}
+  catch(error){
+   const cause=error instanceof RuntimeFailure?error.evidence?.cause:"response_body_unreadable";
+   throw new CheckpointGatewayFailure(cause==="response_body_unreadable"?"checkpoint_unavailable":"checkpoint_state_invalid",status,"response_received",cause);
+  }
+  if(!record(value)||value.ok!==true||operation==="list"&&!Array.isArray(value.result)){
+   throw new CheckpointGatewayFailure("checkpoint_state_invalid",status,"response_received","response_schema_invalid");
+  }
+  return value.result as T;
+ }
  private exact(config:RunnableConfig){if(config.configurable?.thread_id!==this.threadId)throw new Error("checkpoint_authority_invalid")}
  async getTuple(config:RunnableConfig){this.exact(config);return (await this.request<CheckpointTuple|null>("get",{config}))??undefined}
  async *list(config:RunnableConfig,options?:CheckpointListOptions){this.exact(config);for(const item of await this.request<CheckpointTuple[]>("list",{config,options}))yield item}
@@ -304,14 +371,16 @@ export async function advanceGenericGraph(request: GraphExecutionRequest, fetche
   const execute = async (node: { id: string }, input: string, activationId: string) => {
     const exact = authorities?.get(`${node.id}:${activationId}`);
     if (!exact) throw new GraphNodeGatewayFailure("invalid");
+    const signal=AbortSignal.timeout(GRAPH_NODE_GATEWAY_TIMEOUT_MS);
     let response: Response;
     try {
       response = await fetcher(safeGatewayUrl(parsed.nodeGateway.url), { method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${exact.authority}` },
         body: JSON.stringify({ runId: parsed.runId, nodeId: node.id, activationId, workflowGeneration: exact.workflowGeneration,
-          iteration: exact.iteration, attempt: exact.attempt, inputText: input }), signal: AbortSignal.timeout(GRAPH_NODE_GATEWAY_TIMEOUT_MS) });
+          iteration: exact.iteration, attempt: exact.attempt, inputText: input }), signal,redirect:"manual" });
     } catch (error) {
-      throw new GraphNodeGatewayFailure("unavailable", undefined, callbackTransportOutcome(error));
+      throw new GraphNodeGatewayFailure("unavailable", undefined, callbackTransportOutcome(error),
+        signal.aborted?"timeout":classifyTransportException(error).reason);
     }
     return graphNodeResponse(response);
   };

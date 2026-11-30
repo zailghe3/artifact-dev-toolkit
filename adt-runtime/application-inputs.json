@@ -48,6 +48,7 @@
   "lib/git-workflow-provider-connection-store.ts",
   "lib/github-app.ts",
   "lib/github-content-write.ts",
+  "lib/github-definition-response.ts",
   "lib/github-pull-requests.ts",
   "lib/github-request.ts",
   "lib/guided-implementation.ts",
