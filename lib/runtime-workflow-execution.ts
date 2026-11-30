@@ -1,6 +1,8 @@
-import { isRepositoryBrokerError } from "../adt-runtime/src/runtime-control-contract.ts";
+import { isRepositoryBrokerError, managementEvidenceSchema, RepositoryBrokerError } from "../adt-runtime/src/runtime-control-contract.ts";
+import { executionFailureEvidenceSchema, type CheckpointGatewayOperation } from "../adt-runtime/src/provider-execution.ts";
 import { parseWorkflowOrchestrationDiagnostic, serializeWorkflowOrchestrationDiagnostic,
-  type WorkflowSchedulerCause, type WorkflowOrchestrationDiagnostic } from "./workflow-orchestration-diagnostics.ts";
+  schedulerExecutionEvidenceSchema, type WorkflowSchedulerCause, type WorkflowOrchestrationDiagnostic,
+  type WorkflowExecutionEvidence } from "./workflow-orchestration-diagnostics.ts";
 import { workflowKnowledgeContext } from "./workflow-knowledge-context.ts";
 import { isProposalBlock } from "../adt-runtime/src/advisor-proposal-contract.ts";
 import { recordWorkflowProposals } from "./workflow-proposals.ts";
@@ -9,7 +11,7 @@ import { CheckpointGatewayFailure, GraphNodeGatewayFailure, advanceGenericGraph,
 import { PostgresWorkflowDatabase } from "../adt-runtime/src/workflow-database.ts";
 import { workflowLeases, WORKFLOW_HEARTBEAT_MS, WorkflowLeaseLost, type WorkflowLease } from "../adt-runtime/src/workflow-leases.ts";
 import { D1WorkflowRunStorage, type WorkflowD1Database } from "./workflow-d1-storage.ts";
-import { D1LangGraphCheckpointStore, type GraphNodeAuthorityScope } from "./langgraph-checkpoints.ts";
+import { CheckpointStoreFailure, D1LangGraphCheckpointStore, type GraphNodeAuthorityScope } from "./langgraph-checkpoints.ts";
 import { type LangGraphAdvanceRequest } from "./adt-runtime-client.ts";
 import { projectExecutionPlanForRuntime } from "./workflow-definitions.ts";
 import { type D1ProviderCredentialVault } from "./provider-credential-vault.ts";
@@ -17,7 +19,7 @@ import { type RunRepositoryContext, type WorkflowRun } from "./workflow-storage.
 import { WorkflowInteractions } from "./workflow-interactions.ts";
 import { AgentJournal } from "./agent-journal.ts";
 import { checkAgentToolWait } from "./agent-tool-wait.ts";
-import { cancelRuntimeWorkflow, executeWorkflowGraphNode,type WorkflowExecutionEnvironment } from "./workflow-worker-runtime.ts";
+import { cancelRuntimeWorkflow, executeWorkflowGraphNode, GraphNodeAuthorityRejected, type WorkflowExecutionEnvironment } from "./workflow-worker-runtime.ts";
 import { MAX_WORKFLOW_RUN_MS } from "./workflow-durable-driver.ts";
 import type { RepositoryCredential } from "./github-app.ts";
 import { WorkflowResponseActions } from "./workflow-response-actions.ts";
@@ -48,27 +50,60 @@ const schedulerMessages: Record<WorkflowSchedulerCause,string> = {
  unexpected_progression_failure:"ADT Runtime encountered an unexpected error while progressing the Workflow.",
 };
 
-function progressionCause(error: unknown, releasing: boolean): WorkflowSchedulerCause {
- const storage=postgresFailureCause(error);
- if(storage)return storage;
- if(releasing)return "lease_release_failed";
- if(error instanceof CheckpointGatewayFailure)return "checkpoint_failure";
- if(error instanceof GraphNodeGatewayFailure)return "graph_node_failure";
- if(isRepositoryBrokerError(error))return "repository_credential_failed";
- switch(error instanceof Error?error.message:undefined){
-  case "invalid_run_snapshot":return "invalid_run_snapshot";
-  case "unsupported_workflow_topology":return "execution_plan_invalid";
-  case "workflow_output_unverified":return "workflow_output_unverified";
-  default:return "unexpected_progression_failure";
+function postgresExecutionEvidence(error: unknown) {
+ const cause = postgresFailureCause(error);
+ if (!cause) return;
+ const recorded = error instanceof Error && "executionEvidence" in error
+  ? executionFailureEvidenceSchema.safeParse(error.executionEvidence).data : undefined;
+ return { ...(recorded?.cause === cause ? recorded : {}), component: "adt_runtime" as const, cause };
+}
+
+function checkpointCallbackFailure(error: unknown, operation: CheckpointGatewayOperation | undefined) {
+ const storage = postgresExecutionEvidence(error);
+ if (storage) return new CheckpointGatewayFailure("checkpoint_backend_unavailable", operation, storage);
+ const cause = error instanceof CheckpointStoreFailure ? error.code : "checkpoint_processing_failed";
+ const code = cause === "checkpoint_authority_invalid" || cause === "checkpoint_state_invalid" || cause === "checkpoint_state_conflicting"
+  ? cause : "checkpoint_unavailable";
+ return new CheckpointGatewayFailure(code, operation, { cause, component: "adt_runtime" });
+}
+
+type ProgressionFailure = { cause: WorkflowSchedulerCause; execution?: WorkflowExecutionEvidence };
+function progressionCause(error: unknown, releasing: boolean): ProgressionFailure | undefined {
+ const storage = postgresExecutionEvidence(error);
+ if (storage) return { cause: storage.cause, execution: storage };
+ if (releasing) return { cause: "lease_release_failed" };
+ if (error instanceof CheckpointGatewayFailure || error instanceof GraphNodeGatewayFailure) {
+  const checkpoint = error instanceof CheckpointGatewayFailure;
+  const execution = error.evidence && schedulerExecutionEvidenceSchema.safeParse({ ...error.evidence, gateway: error.orchestration,
+   ...(checkpoint && error.checkpointOperation ? { checkpointOperation: error.checkpointOperation } : {}) }).data;
+  return { cause: checkpoint ? "checkpoint_failure" : "graph_node_failure", execution };
+ }
+ if (isRepositoryBrokerError(error)) {
+  const brokerRequestId = managementEvidenceSchema.shape.requestId.safeParse(error.requestId).data;
+  const upstreamStatus = executionFailureEvidenceSchema.shape.upstreamStatus.safeParse(error.httpStatus).data;
+  return { cause: "repository_credential_failed", execution: schedulerExecutionEvidenceSchema.safeParse({
+   cause: error.causeCode, operation: "repository_authorization", upstreamStatus, brokerRequestId,
+  }).data };
+ }
+ switch (error instanceof Error ? error.message : undefined) {
+  case "invalid_run_snapshot": return { cause: "invalid_run_snapshot" };
+  case "unsupported_workflow_topology": return { cause: "execution_plan_invalid" };
+  case "workflow_output_unverified": return { cause: "workflow_output_unverified" };
  }
 }
 
-function schedulerDiagnostic(lease:WorkflowLease,cause:WorkflowSchedulerCause):WorkflowOrchestrationDiagnostic{
+function schedulerDiagnostic(lease:WorkflowLease,{cause,execution}:ProgressionFailure):WorkflowOrchestrationDiagnostic{
  let prior:WorkflowOrchestrationDiagnostic|undefined;
- if(lease.failures&&lease.diagnostics)try{prior=parseWorkflowOrchestrationDiagnostic(JSON.parse(lease.diagnostics))}catch{/* Historical evidence is optional. */}
+ if(lease.failures&&lease.diagnostics)try{
+  const diagnostic=parseWorkflowOrchestrationDiagnostic(JSON.parse(lease.diagnostics));
+  if(diagnostic?.stage==="runtime_scheduler")prior=diagnostic;
+ }catch{/* Historical evidence is optional. */}
  const original=prior?.originalSchedulerCause??prior?.schedulerCause;
+ const firstExecution=prior?.originalExecution??prior?.execution;
+ const latestExecution=execution??prior?.execution;
  return {version:1,stage:"runtime_scheduler",category:"internal_error",orchestrationCode:"execution_failed",
   schedulerCause:cause,...(original&&original!==cause?{originalSchedulerCause:original}:{}),
+  ...(latestExecution?{execution:latestExecution}:{}),...(firstExecution?{originalExecution:firstExecution}:{}),
   consecutiveFailures:lease.failures+1,recoveryRetriesAllowed:retryLimit,observedAt:new Date().toISOString()};
 }
 
@@ -79,7 +114,7 @@ export type WorkflowExecutionOptions = {
   credential(context: RunRepositoryContext): Promise<RepositoryCredential>;
   managedCredential(run: WorkflowRun, stepId: string, capability: "write" | "pull_requests"): Promise<RepositoryCredential>;
   nativeDataFor?(database: PostgresWorkflowDatabase): import("./adt-data-services.ts").NativeAdtDataAccess;
-  onError?(stage: string, evidence?: { runId?: string; cause?: string }): void;
+  onError?(stage: string, evidence?: { runId?: string; cause?: string; executionCause?: WorkflowExecutionEvidence["cause"] }): void;
 };
 
 export function createWorkflowCoordinator(options: WorkflowExecutionOptions) {
@@ -118,19 +153,39 @@ export function createWorkflowCoordinator(options: WorkflowExecutionOptions) {
     const recordKnowledge = (output: GraphKnowledgeOutput) => actions.record(run, output);
     const checkpoints = new D1LangGraphCheckpointStore(database);
     const vault = options.vaultFor(database, run.repositoryContext.repositoryId);
-    const execute: typeof fetch = async (url, init) => {
-      const payload: unknown = JSON.parse(String(init?.body));
-      if (String(url) === localGraphUrl + "checkpoint") {
-        const result = await checkpoints.execute(run.id, payload as Parameters<typeof checkpoints.execute>[1]);
-        return Response.json({ ok: true, result });
+    const inProcess: typeof fetch = async (url, init) => {
+      const checkpoint = String(url) === localGraphUrl + "checkpoint";
+      let operation: CheckpointGatewayOperation | undefined;
+      try {
+        const payload: unknown = JSON.parse(String(init?.body));
+        if (checkpoint) {
+          const request = payload as Parameters<typeof checkpoints.execute>[1];
+          operation = request.operation;
+          return Response.json({ ok: true, result: await checkpoints.execute(run.id, request) });
+        }
+        if (String(url) !== localGraphUrl + "agent") throw new Error("invalid_graph_endpoint");
+        const { inputText, ...scope } = payload as GraphNodeAuthorityScope & { inputText: string };
+        const result = await executeWorkflowGraphNode(options.env, scope, inputText, {
+          database, vault, nativeData: options.nativeDataFor?.(database), suspendedRunMs: suspended,
+          repositoryCredential: options.credential, managedCredential: options.managedCredential,
+        });
+        return Response.json(result, { status: result.state === "failed" ? 422 : 200 });
+      } catch (error) {
+        if (error instanceof WorkflowLeaseLost) throw new WorkflowLeaseLost();
+        const broker = isRepositoryBrokerError(error)
+          ? new RepositoryBrokerError(error.code, error.causeCode, error.requestId, error.httpStatus) : undefined;
+        if (checkpoint && !broker) throw checkpointCallbackFailure(error, operation);
+        const rejected = error instanceof GraphNodeAuthorityRejected;
+        const failure = broker ?? new GraphNodeGatewayFailure(rejected ? "invalid" : "unavailable", undefined, undefined,
+          postgresExecutionEvidence(error) ?? {
+            cause: rejected ? "graph_node_authority_invalid" : "graph_node_processing_failed", component: "adt_runtime",
+          });
+        // LangGraph persists node error messages. Keep the checkpoint write identical when the cause changes on recovery.
+        failure.message = checkpoint ? "checkpoint_gateway_failure" : "graph_node_gateway_unavailable";
+        throw failure;
       }
-      if (String(url) !== localGraphUrl + "agent") throw new Error("invalid_graph_endpoint");
-      const { inputText, ...scope } = payload as GraphNodeAuthorityScope & { inputText: string };
-      const result = await executeWorkflowGraphNode(options.env, scope, inputText, {
-        database, vault, nativeData: options.nativeDataFor?.(database), suspendedRunMs: suspended, repositoryCredential: options.credential, managedCredential: options.managedCredential,
-      });
-      return Response.json(result, { status: result.state === "failed" ? 422 : 200 });
     };
+    const execute = { inProcess };
     const knowledge = run.semanticWorkflowSnapshot?.knowledgeQuery ? await workflowKnowledgeContext(database, run.id) : undefined;
     const request: GraphExecutionRequest = {
       protocolVersion: "adt-runtime-v1", capability: "langgraph:graph", requestId: run.id,
@@ -225,12 +280,22 @@ export function createWorkflowCoordinator(options: WorkflowExecutionOptions) {
       releasing=true;
       await leases.release(lease, delay);
     } catch (error) {
-      if (error instanceof WorkflowLeaseLost) {
+      // Parallel graph nodes may report their exceptions together.
+      const failures: unknown[] = error instanceof AggregateError ? error.errors : [error];
+      if (failures.some(failure => failure instanceof WorkflowLeaseLost)) {
         options.onError?.("progression",{runId:lease.id,cause:"lease_lost"});
         return;
       }
-      const cause=progressionCause(error,releasing),diagnostic=schedulerDiagnostic(lease,cause);
-      options.onError?.(releasing?"release":"progression",{runId:lease.id,cause});
+      let failure: ProgressionFailure | undefined;
+      for (const error of failures) {
+        failure = progressionCause(error, releasing);
+        if (failure) break;
+      }
+      failure ??= { cause: "unexpected_progression_failure" };
+      const { cause, execution } = failure;
+      const diagnostic = schedulerDiagnostic(lease, failure);
+      options.onError?.(releasing ? "release" : "progression", { runId: lease.id, cause,
+        ...(execution ? { executionCause: execution.cause } : {}) });
       const count = diagnostic.consecutiveFailures;
       if (count > retryLimit) {
         const storage = new D1WorkflowRunStorage(new PostgresWorkflowDatabase(options.pool, client => leases.guard(client, lease)));

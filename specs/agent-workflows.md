@@ -179,7 +179,8 @@
 - Workflow/run state is visible to authorised users without exposing credentials or unrestricted private execution content.
 - Failures preserve bounded safe categories and correlation evidence sufficient to distinguish relevant application, Runtime, provider, tool, and Runner boundaries.
 - Safe diagnostics never make raw external payloads, prompts, credentials, private paths, or arbitrary exception text authoritative application data.
-- Workflow scheduler diagnostics can retain the initial and latest known causes across recovery attempts.
+- Workflow scheduler diagnostics can retain the first and latest specific causes across recovery attempts, including when the scheduler category stays the same.
+- Scheduler diagnostics distinguish failures in local checkpoint and graph-node processing from remote transport and response failures. Approved Advisor reads include safe causes and omit operator request references.
 - Signed Runtime readiness reports bounded PostgreSQL and response validation causes. The request reference is derived from the signed nonce. An unsuccessful readiness probe occurs before Agent dispatch.
 - An invalid saved Agent result is recorded against the exact attempt for recovery. The completed journal remains available and the provider request is not repeated.
 - Managed pull-request publication retains an unconfirmed outcome when a verified branch write is followed by an unsuccessful credential operation or an unverified pull-request result.

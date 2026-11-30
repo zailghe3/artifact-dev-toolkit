@@ -40,7 +40,7 @@ import { isLegacyRunReadOnly } from "./workflow-run-legacy.ts";
 import { manualRetryEligibility, type RunRepositoryContext, type WorkflowRun } from "./workflow-storage.ts";
 import { assertPublicationPolicy, assertRunExecutionPolicy, assertWorkflowPolicyCommissioned, sameRepositoryContext } from "./workflow-execution-policy.ts";
 import { requestRepositoryCredential } from "./runtime-service-client.ts";
-import { createWorkflowCoordinator } from "./runtime-workflow-execution.ts";
+import { createWorkflowCoordinator, type WorkflowExecutionOptions } from "./runtime-workflow-execution.ts";
 import { mcpServerDefinitionSchema } from "./tool-definitions.ts";
 import type { PolicyHead } from "./mcp-policy-authority.ts";
 import { beginWorkIqOAuth, completeWorkIqOAuth, WorkIqOAuthStateStore } from "./work-iq-oauth.ts";
@@ -62,12 +62,14 @@ import { securityProfileDefinitionSchema } from "./security-profile-definitions.
 import { assertWorkIqConfigurationMutable, parseWorkIqPrivateBundle, serializeWorkIqPrivateBundle, createWorkIqPrivateBundle } from "./work-iq-auth.ts";
 import { z } from "zod";
 
+export { createWorkflowCoordinator };
+
 export type RuntimeApplicationOptions = {
   pool: Pool;
   rootKey: RuntimeRootKey;
   activeKeyVersion: number;
   env: Record<string, string | undefined>;
-  onError?(stage: string, evidence?: {runId?:string;cause?:string}): void;
+  onError?: WorkflowExecutionOptions["onError"];
   providerFetcher?: typeof fetch;
 };
 

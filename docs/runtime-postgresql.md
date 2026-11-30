@@ -36,6 +36,8 @@ Normal Worker deployment and Runtime image publication are controlled by the tru
 
 Roll out Runtime before the Worker that consumes the new evidence. Runtime applies the [Workflow operation diagnostics migration](../adt-runtime/migrations/0020_workflow_operation_diagnostics.sql) during initialization. Its new fields accept historical records with no saved cause. Advisor and authenticated operator views apply separate disclosure rules to the stored evidence.
 
+The scheduler stores its optional checkpoint, graph-node, and broker evidence in the existing Workflow orchestration record. Runs recorded before the additional fields remain readable.
+
 Use a Runtime build that recognizes the applied migration ledger for rollback. Keep the matching PostgreSQL and Runtime-key recovery set available.
 
 ### Deploy Conversations

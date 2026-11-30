@@ -2,6 +2,46 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {MemorySaver} from '@langchain/langgraph';
 import {advanceGenericGraph,compileGenericStateGraph,evaluateCondition,RemoteCheckpointSaver} from '../dist/langgraph.js';
+
+test('remote graph callbacks distinguish a failed transport from an invalid received response', async () => {
+  for (const [respond, cause, transportOutcome, httpStatus] of [
+    [() => { throw new TypeError('fixture-private-transport-details', { cause: { code: 'ENOTFOUND' } }); }, 'dns_failure', 'network_error', undefined],
+    [() => Response.json({ state: 'completed', payload: 'fixture-private-response-body' }), 'response_schema_invalid', 'response_received', 200],
+  ]) {
+    const fixture = gatewayFixture();
+    const runId = crypto.randomUUID();
+    const request = { protocolVersion: 'adt-runtime-v1', capability: 'langgraph:graph', requestId: 'remote-callback-test',
+      runId, initialInput: 'initial', plan: sequentialPlan, checkpointGateway: { url: 'https://adt.example/checkpoints', authority: 'c'.repeat(32) },
+      nodeGateway: { url: 'https://adt.example/nodes' } };
+    const { frontier } = await advanceGenericGraph(request, fixture.fetcher);
+    const authorities = frontier.map(node => ({ ...node, authority: 'n'.repeat(32), workflowGeneration: 1, iteration: 1, attempt: 1 }));
+    await assert.rejects(advanceGenericGraph({ ...request, nodeGateway: { ...request.nodeGateway, authorities } },
+      (url, init) => String(url).endsWith('/nodes') ? respond() : fixture.fetcher(url, init)), error => {
+      assert.equal(error.evidence.cause, cause);
+      assert.equal(error.evidence.operation, 'workflow_node_callback');
+      assert.equal(error.evidence.upstreamStatus, httpStatus);
+      assert.equal(error.orchestration.transportOutcome, transportOutcome);
+      assert.doesNotMatch(JSON.stringify(error), /fixture-private-/);
+      return true;
+    });
+  }
+});
+
+test('remote checkpoint reads require a checkpoint result or an explicit empty result', async () => {
+  const runId = crypto.randomUUID();
+  const request = { protocolVersion: 'adt-runtime-v1', capability: 'langgraph:graph', requestId: 'checkpoint-envelope-test',
+    runId, initialInput: 'initial', plan: sequentialPlan, checkpointGateway: { url: 'https://adt.example/checkpoints', authority: 'c'.repeat(32) },
+    nodeGateway: { url: 'https://adt.example/nodes' } };
+  await assert.rejects(advanceGenericGraph(request, async () => Response.json({ ok: true, unexpected: 'fixture-private-result' })), error => {
+    assert.equal(error.evidence.cause, 'response_schema_invalid');
+    assert.equal(error.orchestration.code, 'checkpoint_state_invalid');
+    assert.equal(error.checkpointOperation, 'get');
+    assert.equal(error.evidence.upstreamStatus, 200);
+    assert.doesNotMatch(JSON.stringify(error), /fixture-private-result/);
+    return true;
+  });
+});
+
 test('remote saver preserves task paths and legacy writes without broadening thread authority',async()=>{
  const requests=[],saver=new RemoteCheckpointSaver('https://adt.example/checkpoints','authority','run-a',async(_url,init)=>{requests.push(JSON.parse(init.body));return Response.json({ok:true,result:null})}),config={configurable:{thread_id:'run-a',checkpoint_id:'cp'}};
  await saver.putWrites(config,[['output','new']],'task-new','~node-z');

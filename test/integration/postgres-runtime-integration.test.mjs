@@ -20,8 +20,10 @@ import { createRuntimeServer } from '../../adt-runtime/dist/server.js';
 import { signature } from '../../adt-runtime/dist/protocol.js';
 import { operationalSettings, recordManagementNonce } from '../../adt-runtime/dist/operational-settings.js';
 import { OPERATIONAL_SETTINGS_BYTES, OPERATIONAL_SETTINGS_PATH } from '../../adt-runtime/dist/operational-settings-contract.js';
-import { RemoteOpenAIAgentsRuntime, requestRuntimeOperationalSettings, signedHeaders } from '../../lib/adt-runtime-client.ts';
+import { RemoteOpenAIAgentsRuntime, requestRuntimeOperationalSettings, runtimeRequestId, signedHeaders } from '../../lib/adt-runtime-client.ts';
 import { diagnoseRuntimeManagement, runtimeControl, WORKFLOW_HISTORY_LIMIT } from '../../lib/runtime-service-client.ts';
+import { RepositoryBrokerError } from '../../adt-runtime/src/runtime-control-contract.ts';
+import { AdtDataTools } from '../../lib/adt-data-tools.ts';
 import { nativeFixture } from '../support/native-adt-fixture.mjs';
 import { run as workflowRun } from '../support/advisor-fixtures.mjs';
 import { installTsxHook } from '../render-tsx.mjs';
@@ -672,7 +674,7 @@ test('signed launches run inside PostgreSQL-backed Runtime and approvals survive
   timeout: 60_000,
 }, async t => {
   const { createServer } = await import('node:http');
-  const { createRuntimeApplication } = await import('../../adt-runtime/dist/workflow-application.js');
+  const { createRuntimeApplication, createWorkflowCoordinator } = await import('../../adt-runtime/dist/workflow-application.js');
   const { runtimeControl } = await import('../../lib/runtime-service-client.ts');
   const { run, agent, connection, context, workflow } = await import('../support/advisor-fixtures.mjs');
   const { compileWorkflowV2ExecutionPlan, workflowDefinitionV2Schema } = await import('../../lib/workflow-definitions.ts');
@@ -913,4 +915,164 @@ test('signed launches run inside PostgreSQL-backed Runtime and approvals survive
   const html = renderToStaticMarkup(createElement(WorkflowProviderDiagnostics, { attempt: apiDetail.attempts[0] }));
   assert.match(html, /upstream service rejected/i);
   assert.match(html, new RegExp(failureCause.diagnostics.clientRequestId));
+
+  await t.test('Runtime scheduler retains safe checkpoint, graph-node and broker causes through recovery', async t => {
+    await application.stop();
+    const syntheticSecret = 'fixture-private-scheduler-exception';
+    const brokerRequestId = await runtimeRequestId('fixture-secret-signed-request-nonce');
+    const brokerFailure = Object.assign(new RepositoryBrokerError('github_broker_unavailable', 'github_rate_limited', brokerRequestId, 429), {
+      message: syntheticSecret, headers: { 'x-adt-signature': 'fixture-secret-signature' }, token: 'fixture-secret-repository-token',
+    });
+    const processingFailure = new TypeError(syntheticSecret, { cause: { code: 'ENOTFOUND' } });
+    let checkpointFault;
+    let graphFault;
+    let wrongGraphGeneration = false;
+    const schedulerPool = {
+      connect: pool.connect.bind(pool),
+      async query(query, ...args) {
+        if (checkpointFault && query.text?.startsWith('SELECT * FROM langgraph_checkpoints WHERE run_id=')) {
+          if (checkpointFault === 'invalid-state') {
+            return { rows: [{ checkpoint_id: 'fixture-checkpoint', checkpoint_namespace: '', config_json: syntheticSecret }], rowCount: 1 };
+          }
+          // Obtain the actual driver exception from PostgreSQL, then let the checkpoint adapter classify it.
+          return pool.query(`DO $$ BEGIN RAISE EXCEPTION '${syntheticSecret}' USING ERRCODE = '${checkpointFault}'; END $$`);
+        }
+        if (wrongGraphGeneration && query.text === 'SELECT * FROM workflow_runs WHERE id = $1') {
+          wrongGraphGeneration = false;
+          const result = await pool.query(query, ...args);
+          return { ...result, rows: result.rows.map(row => ({ ...row, workflow_generation: row.workflow_generation + 1 })) };
+        }
+        return pool.query(query, ...args);
+      },
+    };
+    const progressionErrors = [];
+    const coordinator = () => createWorkflowCoordinator({
+      pool: schedulerPool, env,
+      vaultFor: (db, repositoryId) => new D1ProviderCredentialVault(db, version => installation.rootKey.vaultKey(repositoryId, version),
+        installation.activeKeyVersion, undefined, undefined, repositoryId),
+      credential: () => assert.fail('Node admission must precede repository credential access'),
+      managedCredential: () => assert.fail('Unexpected managed publication'),
+      nativeDataFor() {
+        if (graphFault !== 'authority') throw graphFault;
+        wrongGraphGeneration = true;
+        return { authorize: () => assert.fail('Unexpected tool authorization'), execute: () => assert.fail('Unexpected tool execution') };
+      },
+      onError: (stage, evidence) => progressionErrors.push({ stage, ...evidence }),
+    });
+    let scheduler = coordinator();
+    scheduler.start();
+    t.after(() => scheduler.stop());
+    const diagnosticsStorage = new D1WorkflowRunStorage(new PostgresWorkflowDatabase(pool), undefined, context.repositoryId);
+
+    const launch = async idempotencyKey => {
+      const snapshot = run({ agents: [selected], connections: [frozen], executionPlan: compileWorkflowV2ExecutionPlan(workflow, [selected]),
+        clientIdempotencyKey: idempotencyKey });
+      await runtimeControl(config, { operation: 'runs.launch', repositoryId: context.repositoryId, snapshot });
+      return snapshot.id;
+    };
+    async function observe(runId, count, schedulerCause, cause) {
+      let detail;
+      for (let polls = 0; polls < 100; polls++) {
+        detail = await diagnosticsStorage.getRun(runId);
+        if ((detail.run.orchestrationDiagnostics?.consecutiveFailures ?? 0) >= count) break;
+        await new Promise(resolve => setTimeout(resolve, 40));
+      }
+      const diagnostic = detail.run.orchestrationDiagnostics;
+      assert.equal(diagnostic?.consecutiveFailures, count, JSON.stringify(progressionErrors));
+      assert.equal(diagnostic.schedulerCause, schedulerCause);
+      assert.equal(diagnostic.execution?.cause, cause);
+      assert.equal(diagnostic.recoveryRetriesAllowed, 6);
+      assert.equal(detail.run.status === 'failed', count === 7);
+      assert.doesNotMatch(JSON.stringify(diagnostic), /fixture-private-scheduler-exception|fixture-secret-/);
+      return diagnostic;
+    }
+    const wake = runId => pool.query('UPDATE workflow_runs SET execution_scheduled_at=clock_timestamp() WHERE id=$1', [runId]);
+
+    const checkpointFailures = [
+      ['08006', 'postgres_connection_failed'], ['42501', 'postgres_permission_denied'], ['42P01', 'postgres_query_failed'],
+      ['40001', 'postgres_transaction_failed'], ['invalid-state', 'checkpoint_state_invalid'],
+      ['42501', 'postgres_permission_denied'], ['40001', 'postgres_transaction_failed'],
+    ];
+    checkpointFault = checkpointFailures[0][0];
+    const checkpointRun = await launch('scheduler-checkpoint-diagnostics');
+    let checkpointDiagnostic;
+    for (const [index, [fault, cause]] of checkpointFailures.entries()) {
+      if (index) {
+        checkpointFault = fault;
+        await wake(checkpointRun);
+      }
+      checkpointDiagnostic = await observe(checkpointRun, index + 1, 'checkpoint_failure', cause);
+      assert.equal(checkpointDiagnostic.execution.operation, 'workflow_checkpoint_callback');
+      assert.equal(checkpointDiagnostic.execution.checkpointOperation, 'get');
+      assert.equal(checkpointDiagnostic.execution.gateway.code, fault === 'invalid-state' ? 'checkpoint_state_invalid' : 'checkpoint_backend_unavailable');
+      assert.equal(checkpointDiagnostic.execution.gateway.transportOutcome, undefined);
+      assert.equal(checkpointDiagnostic.execution.upstreamStatus, undefined);
+      if (index) assert.equal(checkpointDiagnostic.originalExecution.cause, 'postgres_connection_failed');
+      if (index === 1) {
+        await scheduler.stop();
+        scheduler = coordinator();
+        scheduler.start();
+      }
+    }
+    checkpointFault = undefined;
+
+    const graphFailures = [processingFailure, brokerFailure, 'authority', processingFailure, 'authority', processingFailure, 'authority'];
+    graphFault = graphFailures[0];
+    const graphRun = await launch('scheduler-graph-node-diagnostics');
+    let graphDiagnostic;
+    let repositoryId = context.repositoryId;
+    const diagnosticRoutes = loadSettingsRoutes(() => ({ access: { repositoryId } }), () => env);
+    const readRun = id => diagnosticRoutes['runs.detail'](new Request('https://adt.example/api/workflow-runs/' + id), { params: Promise.resolve({ runId: id }) });
+    const advisor = new AdtDataTools(new PostgresWorkflowDatabase(pool), {});
+    const readAdvisorErrors = (id, scope = context) => advisor.execute('adt_execution_errors_read', { runId: id }, scope);
+    for (const [index, fault] of graphFailures.entries()) {
+      if (index) {
+        graphFault = fault;
+        await wake(graphRun);
+      }
+      const isBroker = fault === brokerFailure;
+      const cause = isBroker ? 'github_rate_limited' : fault === 'authority' ? 'graph_node_authority_invalid' : 'graph_node_processing_failed';
+      graphDiagnostic = await observe(graphRun, index + 1, isBroker ? 'repository_credential_failed' : 'graph_node_failure', cause);
+      if (index) assert.equal(graphDiagnostic.originalExecution.cause, 'graph_node_processing_failed');
+      if (isBroker) {
+        const { execution } = graphDiagnostic;
+        assert.deepEqual(execution, { cause, upstreamStatus: 429, operation: 'repository_authorization', brokerRequestId });
+        const response = await readRun(graphRun);
+        assert.equal(response.status, 200);
+        assert.deepEqual((await response.json()).run.orchestrationDiagnostics.execution, execution);
+        const advisorEvidence = (await readAdvisorErrors(graphRun)).orchestration;
+        assert.deepEqual(advisorEvidence.execution, { cause, upstreamStatus: 429, operation: 'repository_authorization' });
+        assert.doesNotMatch(JSON.stringify(advisorEvidence), new RegExp(brokerRequestId));
+      } else {
+        assert.equal(graphDiagnostic.execution.operation, 'workflow_node_callback');
+        assert.equal(graphDiagnostic.execution.gateway.transportOutcome, undefined);
+      }
+    }
+
+    const { WorkflowOrchestrationDiagnostics } = require('../components/WorkflowOrchestrationDiagnostics.tsx');
+    for (const [id, diagnostic, first, latest] of [
+      [checkpointRun, checkpointDiagnostic, 'postgres_connection_failed', 'postgres_transaction_failed'],
+      [graphRun, graphDiagnostic, 'graph_node_processing_failed', 'graph_node_authority_invalid'],
+    ]) {
+      const response = await readRun(id);
+      assert.equal(response.status, 200);
+      const detail = await response.json();
+      assert.deepEqual(detail.run.orchestrationDiagnostics, diagnostic);
+      const advisorEvidence = (await readAdvisorErrors(id)).orchestration;
+      assert.equal(advisorEvidence.execution.cause, latest);
+      assert.equal(advisorEvidence.originalExecution.cause, first);
+      assert.deepEqual(await readAdvisorErrors(id, { ...context, repositoryId: context.repositoryId + 1 }), { available: false, reason: 'not_found' });
+      const rendered = renderToStaticMarkup(createElement(WorkflowOrchestrationDiagnostics, { diagnostic, status: detail.run.status }));
+      assert.match(rendered, /Latest specific cause/);
+      assert.match(rendered, /First specific cause/);
+      const persisted = await pool.query(`SELECT orchestration_diagnostics_json, failure_message,
+        (SELECT json_agg(value_json) FROM langgraph_checkpoint_writes WHERE run_id = $1 AND channel = '__error__') AS checkpoint_errors
+        FROM workflow_runs WHERE id = $1`, [id]);
+      assert.doesNotMatch(JSON.stringify([persisted.rows, detail, advisorEvidence, progressionErrors]) + rendered,
+        /fixture-private-scheduler-exception|fixture-secret-/);
+    }
+    assert.ok(progressionErrors.some(error => error.cause === 'checkpoint_failure' && error.executionCause === 'postgres_permission_denied'));
+    repositoryId = context.repositoryId + 1;
+    assert.equal((await readRun(graphRun)).status, 404);
+  });
 });

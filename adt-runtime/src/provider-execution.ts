@@ -43,6 +43,8 @@ export const repositoryBrokerCauseSchema = z.enum([
 export const executionFailureCauseSchema = z.enum([
  ...transportReasons, "http_rejected", "unexpected_http_status", "response_body_unreadable", "response_json_invalid",
  "response_schema_invalid", "response_too_large", "invalid_tool_arguments", "tool_arguments_too_large",
+ "checkpoint_authority_invalid", "checkpoint_state_invalid", "checkpoint_state_conflicting", "checkpoint_operation_invalid",
+ "checkpoint_operation_too_large", "checkpoint_processing_failed", "graph_node_authority_invalid", "graph_node_processing_failed",
  "mcp_endpoint_invalid", "mcp_destination_denied", "mcp_redirect_denied", "mcp_initialization_failed",
  "mcp_catalogue_invalid", "mcp_invocation_response_invalid", "mcp_dispatch_expired",
  "mcp_protocol_version_unsupported", "mcp_rpc_invalid_arguments", "mcp_rpc_method_unavailable", "mcp_rpc_rejected",
@@ -91,6 +93,8 @@ export const executionFailureCauseSchema = z.enum([
  "unexpected_redirect", "unexpected_html", "protocol_incompatible", "response_fields_inconsistent",
 ]);
 export type ExecutionFailureCause = z.infer<typeof executionFailureCauseSchema>;
+export const checkpointGatewayOperationSchema = z.enum(["get", "list", "put", "putWrites", "deleteThread"]);
+export type CheckpointGatewayOperation = z.infer<typeof checkpointGatewayOperationSchema>;
 export const executionFailureEvidenceSchema = z.object({
  cause: executionFailureCauseSchema,
  secondaryCause: executionFailureCauseSchema.optional(),
