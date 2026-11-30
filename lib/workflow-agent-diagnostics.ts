@@ -34,7 +34,8 @@ export const journaledAgentFailureSchema=z.object({
   outcome:z.enum(["not_started","failed","unknown","completed"]).optional(),
 }).strict();
 export type JournaledAgentFailure=z.infer<typeof journaledAgentFailureSchema>;
-export type AgentFailureEvidence=Omit<JournaledAgentFailure,"safeMessage">;
+export const agentFailureEvidenceSchema=journaledAgentFailureSchema.omit({safeMessage:true});
+export type AgentFailureEvidence=z.infer<typeof agentFailureEvidenceSchema>;
 
 export function parseJournaledAgentFailure(value:unknown):JournaledAgentFailure|undefined{
   if(typeof value!=="string"||value.length>4096)return;

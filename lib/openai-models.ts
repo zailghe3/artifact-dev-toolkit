@@ -20,7 +20,8 @@ export class OpenAIModelError extends Error{
 export async function listOpenAIModels(credential:string,fetcher:typeof fetch=fetch,timeoutMs=10_000){
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeoutMs);
  const failure=(code:OpenAIModelFailure,cause:ExecutionFailureEvidence["cause"],status?:number)=>
-  new OpenAIModelError(code,status,{cause,operation:"provider_discovery",...(status!==undefined?{upstreamStatus:status}:{})});
+  new OpenAIModelError(code,code==="provider_request_rejected"?status:undefined,
+   {cause,operation:"provider_discovery",...(status!==undefined?{upstreamStatus:status}:{})});
  try{
   let response:Response;
   try{

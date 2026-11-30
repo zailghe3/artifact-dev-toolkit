@@ -22,6 +22,19 @@ export const knowledgeFailureSchema=executionFailureEvidenceSchema.extend({
 }).strict();
 export type KnowledgeFailure=z.infer<typeof knowledgeFailureSchema>;
 
+export function classifyKnowledgeFailure(error:unknown,stage:KnowledgeFailure["stage"],fallback:KnowledgeFailure["cause"]):KnowledgeFailure{
+ const observed=error instanceof Error&&"evidence" in error?error.evidence:
+  error instanceof Error&&"executionEvidence" in error?error.executionEvidence:undefined;
+ const evidence=executionFailureEvidenceSchema.safeParse(observed).data;
+ const code=error instanceof Error?error.message:undefined;
+ const postgres=error instanceof Error&&Symbol.for("adt.postgres-operation-failure") in error&&"code" in error?
+  executionFailureEvidenceSchema.shape.cause.safeParse(error.code).data:undefined;
+ const cause=postgres??(code==="knowledge_index_head_changed"?"knowledge_index_head_changed":
+  code==="embedding_response_invalid"||error instanceof z.ZodError?"response_schema_invalid":
+  code==="embedding_connection_unavailable"?"embedding_connection_unavailable":fallback);
+ return {...(evidence??{cause}),stage};
+}
+
 export const knowledgeIndexStatusSchema = z.object({
   revision: z.string().nullable(), indexedRevision: z.string().nullable(), lexical: z.literal("available"),
   semantic: z.enum(["pgvector_binaries_missing", "pgvector_disabled", "pgvector_inaccessible",

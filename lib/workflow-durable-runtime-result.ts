@@ -2,6 +2,7 @@ import { executionFailureEvidenceSchema, type ExecutionFailureEvidence } from ".
 import { transportReasons } from "./safe-transport-exception.ts";
 import type { LangGraphAdvanceResult, RemoteRuntimeFailure } from "./adt-runtime-client.ts";
 import { failureCategories, type FailureCategory, type ProviderTransportDiagnostics } from "./workflow-adapter.ts";
+import { agentFailureEvidenceSchema } from "./workflow-agent-diagnostics.ts";
 import {
   parseRuntimeOrchestrationEvidence,
   runtimeSafeErrorCodes,
@@ -66,11 +67,12 @@ function parseFailure(value: unknown): DurableRuntimeFailure | undefined {
 function parseResult(value: unknown): LangGraphAdvanceResult | undefined {
   const result = record(value);
   const states = new Set(["admission_required", "approval_required", "advanced", "completed", "pending", "failed", "cancelled", "execution_limit", "graph_failure"]);
-  if (!result || !exact(result, ["state", "outputText", "frontier", "interruptId", "nodeId", "activationId", "message", "text", "safeMessage", "failureCode", "retryAfterMs"]) || !states.has(String(result.state))) return;
+  if (!result || !exact(result, ["state", "outputText", "frontier", "interruptId", "nodeId", "activationId", "message", "text", "safeMessage", "failureCode", "retryAfterMs", "agentFailure"]) || !states.has(String(result.state))) return;
   for (const key of ["outputText", "interruptId", "nodeId", "activationId", "message", "text", "safeMessage"] as const) if (result[key] !== undefined && typeof result[key] !== "string") return;
   if (typeof result.outputText === "string" && encoder.encode(result.outputText).byteLength > 262_144 || typeof result.safeMessage === "string" && encoder.encode(result.safeMessage).byteLength > MAX_SAFE_MESSAGE_BYTES) return;
   if (result.frontier !== undefined && (!Array.isArray(result.frontier) || result.frontier.length > 3 || !result.frontier.every(item => {const entry=record(item);return Boolean(entry && exact(entry,["nodeId","activationId"]) && identifier(entry.nodeId) && identifier(entry.activationId));}))) return;
   if (result.failureCode !== undefined && !["output_too_large", "configuration_invalid"].includes(String(result.failureCode)) || result.retryAfterMs !== undefined && !integer(result.retryAfterMs, 1_000, 900_000)) return;
+  if (result.agentFailure !== undefined && (result.state !== "failed" || !agentFailureEvidenceSchema.safeParse(result.agentFailure).success)) return;
   return result as LangGraphAdvanceResult;
 }
 

@@ -182,7 +182,7 @@
 - Cancellation and managed publication retain the known cause and any remaining uncertainty about external work.
 - Operational Runner diagnostics distinguish the observed execution result from the ability to persist it. Persisted evidence remains available after restart.
 - Credential compensation reports a failed or unconfirmed restoration alongside the original cause.
-- Lexical knowledge retrieval remains available when semantic retrieval degrades and reports the observed cause.
+- Lexical knowledge retrieval remains available when semantic retrieval degrades. The selected Workflow context retains the observed cause without adding it to the Agent prompt.
 - Failed provider verification leaves credential configuration unverified when the saved state cannot be established.
 - Provider-side failure is not presented as application authorisation failure when the distinction is known.
 - Runtime storage/readiness, provider readiness, tool readiness, Security Profile readiness, and Runner readiness remain independently observable where useful.

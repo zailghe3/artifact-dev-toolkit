@@ -19,7 +19,8 @@ async function createMcpServerUnchecked(repositoryId:number,input:z.infer<typeof
  }if(!ref)return created;
  let bindingId:string|undefined;try{bindingId=await vault.ensureMcpServerCredentialBinding(repositoryId,value.id,value.endpointUrl,ref);return created}catch(error){if(bindingId)await vault.revokeMcpServerCredentialBinding(repositoryId,value.id,bindingId).catch(()=>undefined);return compensateCredentialFailure(error,async()=>{
   const outcomes=await Promise.allSettled([repo.delete(value.id,created.fileSha),vault.delete(ref)]);
-  if(outcomes.some(item=>item.status==="rejected"))throw new Error("vault_compensation_failed");
+  const failure=outcomes.find(item=>item.status==="rejected");
+  if(failure)throw failure.reason;
  })}
 }
 
@@ -28,7 +29,10 @@ async function existingBearerBinding(repositoryId:number,definition:McpServerDef
  const ref=definition.authentication.credentialSecretRef;
  try{return await vault.ensureMcpServerCredentialBinding(repositoryId,definition.id,definition.endpointUrl,ref)}
  catch(error){
-  if(!await vault.hasCredential(ref))return;
+  let available:boolean;
+  try{available=await vault.hasCredential(ref)}
+  catch(failure){return compensateCredentialFailure(error,async()=>{throw failure})}
+  if(!available)return;
   throw error;
  }
 }
@@ -42,18 +46,18 @@ async function updateMcpServerUnchecked(repositoryId:number,input:z.infer<typeof
   else if(oldAuth.mode==="bearer"&&oldBindingId)await vault.revokeMcpServerCredentialBinding(repositoryId,input.id,oldBindingId!);
   else if(authentication.mode==="bearer")newBindingId=await vault.ensureMcpServerCredentialBinding(repositoryId,input.id,input.endpointUrl,authentication.credentialSecretRef);
  }catch(error){
-  let authorityRestored=false;try{if(oldAuth.mode==="bearer"&&oldBindingId)await vault.restoreMcpServerCredentialBinding(repositoryId,input.id,oldBindingId!,old.definition.endpointUrl,oldAuth.credentialSecretRef);else if(newBindingId)await vault.revokeMcpServerCredentialBinding(repositoryId,input.id,newBindingId);authorityRestored=true}catch{/* Secret retirement below makes incomplete compensation fail closed. */}
-  let gitRestored=false;try{await repo.update(old.definition,saved.fileSha);gitRestored=true}catch{/* Incomplete Git compensation is disabled below. */}
+  let authorityRestored=false,authorityFailure:unknown;try{if(oldAuth.mode==="bearer"&&oldBindingId)await vault.restoreMcpServerCredentialBinding(repositoryId,input.id,oldBindingId!,old.definition.endpointUrl,oldAuth.credentialSecretRef);else if(newBindingId)await vault.revokeMcpServerCredentialBinding(repositoryId,input.id,newBindingId);authorityRestored=true}catch(failure){authorityFailure=failure}
+  let gitRestored=false,gitFailure:unknown;try{await repo.update(old.definition,saved.fileSha);gitRestored=true}catch(failure){gitFailure=failure}
   if(!authorityRestored||!gitRestored){await cleanupSecret(vault,candidate);if(oldAuth.mode==="bearer"&&!gitRestored)await cleanupSecret(vault,oldAuth.credentialSecretRef)}else if(candidate)return compensateCredentialFailure(error,()=>vault.delete(candidate));
-  if(!authorityRestored||!gitRestored)return compensateCredentialFailure(error,()=>Promise.reject(new Error("vault_compensation_failed")));
+  if(!authorityRestored||!gitRestored)return compensateCredentialFailure(error,async()=>{throw authorityFailure??gitFailure??new Error("vault_compensation_failed")});
   throw error
  }
  if(obsolete&&!(authentication.mode==="bearer"&&obsolete===authentication.credentialSecretRef))await cleanupSecret(vault,obsolete);return saved;
 }
 
-async function deleteMcpServerUnchecked(repositoryId:number,id:string,fileSha:string,repo:ToolDefinitionRepository,vault:Vault){const old=await repo.get(id);if(!old)throw new Error("tool_not_found");if(old.fileSha!==fileSha)throw Error("definition_conflict");const auth=old.definition.authentication,bindingId=await existingBearerBinding(repositoryId,old.definition,vault);await repo.delete(id,fileSha);if(auth.mode!=="bearer")return;try{await vault.revokeMcpServerCredentialBinding(repositoryId,id,bindingId!)}catch(error){let authorityRestored=false;try{await vault.restoreMcpServerCredentialBinding(repositoryId,id,bindingId!,old.definition.endpointUrl,auth.credentialSecretRef);authorityRestored=true}catch{}let gitRestored=false;try{await repo.create(old.definition);gitRestored=true}catch{}if(!authorityRestored||!gitRestored){
+async function deleteMcpServerUnchecked(repositoryId:number,id:string,fileSha:string,repo:ToolDefinitionRepository,vault:Vault){const old=await repo.get(id);if(!old)throw new Error("tool_not_found");if(old.fileSha!==fileSha)throw Error("definition_conflict");const auth=old.definition.authentication,bindingId=await existingBearerBinding(repositoryId,old.definition,vault);await repo.delete(id,fileSha);if(auth.mode!=="bearer")return;try{await vault.revokeMcpServerCredentialBinding(repositoryId,id,bindingId!)}catch(error){let authorityRestored=false,authorityFailure:unknown;try{await vault.restoreMcpServerCredentialBinding(repositoryId,id,bindingId!,old.definition.endpointUrl,auth.credentialSecretRef);authorityRestored=true}catch(failure){authorityFailure=failure}let gitRestored=false,gitFailure:unknown;try{await repo.create(old.definition);gitRestored=true}catch(failure){gitFailure=failure}if(!authorityRestored||!gitRestored){
   await cleanupSecret(vault,auth.credentialSecretRef);
-  return compensateCredentialFailure(error,()=>Promise.reject(new Error("vault_compensation_failed")));
+  return compensateCredentialFailure(error,async()=>{throw authorityFailure??gitFailure??new Error("vault_compensation_failed")});
  }throw error}await cleanupSecret(vault,auth.credentialSecretRef)}
 async function discoverMcpServerUnchecked(id:string,fileSha:string,repo:ToolDefinitionRepository,runtime:{discoverMcp(definition:McpServerDefinition):Promise<unknown>},now=()=>new Date()){const old=await repo.get(id);if(!old)throw new Error("tool_not_found");if(old.fileSha!==fileSha)throw new Error("definition_conflict");const tools=z.array(mcpCatalogueToolSchema).max(128).parse(await runtime.discoverMcp(old.definition));return repo.update({...old.definition,catalogue:{tools,refreshedAt:now().toISOString()}},fileSha)}
 export const safeVersionedMcp=(value:{definition:McpServerDefinition;fileSha:string})=>({definition:safeMcpServer(value.definition),fileSha:value.fileSha});
@@ -81,9 +85,12 @@ async function mutateMcp<T>(repositoryId:number,id:string,repo:ToolDefinitionRep
   else{if(!saved)throw Error("mcp_policy_conflict");await context.authority.publish(repositoryId,saved.definition,vault,context,mutationId)}
   return result;
  }catch(error){
-  let restore=false;
-  if(old&&head?.state==="ready")try{const current=await repo.get(id),record=head.authority_id&&await context.authority.attestation(head.authority_id);if(current&&record&&mcpPolicyDigest(current.definition)===mcpPolicyDigest(old.definition)){const scope=await mcpPolicyScope(repositoryId,current.definition,vault);restore=mcpPolicyDigest(scope)===mcpPolicyDigest(JSON.parse(record.scope_json))&&record.policies_digest===mcpPolicyDigest(trustedPolicies(current.definition))}}catch{}
-  return compensateCredentialFailure(error,()=>context.authority.settle(repositoryId,id,mutationId,head,restore));
+  let restore=false,verificationFailure:unknown;
+  if(old&&head?.state==="ready")try{const current=await repo.get(id),record=head.authority_id&&await context.authority.attestation(head.authority_id);if(current&&record&&mcpPolicyDigest(current.definition)===mcpPolicyDigest(old.definition)){const scope=await mcpPolicyScope(repositoryId,current.definition,vault);restore=mcpPolicyDigest(scope)===mcpPolicyDigest(JSON.parse(record.scope_json))&&record.policies_digest===mcpPolicyDigest(trustedPolicies(current.definition))}}catch(failure){verificationFailure=failure}
+  return compensateCredentialFailure(error,async()=>{
+   await context.authority.settle(repositoryId,id,mutationId,head,restore);
+   if(verificationFailure!==undefined)throw verificationFailure;
+  });
  }
 }
 export async function createMcpServer(repositoryId:number,input:z.infer<typeof mcpServerInputSchema>,repo:ToolDefinitionRepository,vault:Vault,context:McpPolicyContext){const value=mcpServerInputSchema.parse(input);return mutateMcp(repositoryId,value.id,repo,vault,context,"create",value,()=>createMcpServerUnchecked(repositoryId,value,repo,vault))}

@@ -13,6 +13,39 @@ const config = { baseUrl: "https://runtime.example", authSecret: secret };
 const command = { operation: "runs.list", repositoryId: 42, limit: 1 };
 const managed = { protocolVersion: "adt-runtime-v1", ok: true };
 
+test("Security Profile reads retain the credential verification cause", async () => {
+  const { safeSecurityProfile } = require("../lib/workflow-services.ts");
+  const { RuntimeManagementError } = require("../lib/runtime-service-client.ts");
+  const item={definition:{id:"fixture",endpointUrl:"wss://example.test"},fileSha:"fixture-revision"};
+  const vault = error => ({currentSecurityProfileCredentialBinding:async()=>{throw error}});
+  const failed = new RuntimeManagementError("storage_query_unavailable",{cause:"postgres_permission_denied"});
+  Object.defineProperty(failed,"cause",{value:new Error(secret)});
+  const unavailable=await safeSecurityProfile(42,item,vault(failed));
+  assert.equal(unavailable.definition.credentialConfigured,false);
+  assert.deepEqual(unavailable.definition.credentialFailure,{cause:"postgres_permission_denied"});
+  assert.doesNotMatch(JSON.stringify(unavailable),new RegExp(secret));
+  const missing=await safeSecurityProfile(42,item,vault(new Error("vault_secret_unavailable")));
+  assert.equal(missing.definition.credentialFailure.cause,"vault_secret_unavailable");
+});
+
+test("Workflow knowledge context retains a bounded lexical fallback cause", async () => {
+  const { freezeKnowledgeContext, workflowKnowledgeContext } = await import("../lib/workflow-knowledge-context.ts");
+  const failure = { stage: "embedding", cause: "http_rejected", upstreamStatus: 429 };
+  const context = await freezeKnowledgeContext(async () => ({
+    results: [{ metadata: { id: "fixture", title: "Fixture", status: "active" },
+      revision: "a".repeat(40), fileSha: "a".repeat(40), excerpt: "Published context" }],
+    nextOffset: null, retrieval: { mode: "lexical", failure, private: secret },
+  }));
+  assert.deepEqual(context.retrievalFailure, failure);
+  assert.match(context.text, /Published context/);
+  assert.doesNotMatch(JSON.stringify(context), new RegExp(secret));
+  const store = value => ({prepare:()=>({bind:()=>({first:async()=>value})})});
+  assert.deepEqual(await workflowKnowledgeContext(store(JSON.stringify(context)), "run"), context);
+  const legacy={...context,retrievalFailure:undefined};
+  assert.equal((await workflowKnowledgeContext(store(JSON.stringify(legacy)), "run")).retrievalFailure, undefined);
+  await assert.rejects(workflowKnowledgeContext(store(secret), "run"), {message:"invalid_run_snapshot"});
+});
+
 test("a dispatched 409 preserves submission uncertainty, nested cause and safe reference", async () => {
   const submission={conversationId:crypto.randomUUID(),turnId:crypto.randomUUID(),message:"fixture"};
   const reference="r".repeat(32),requests=[];

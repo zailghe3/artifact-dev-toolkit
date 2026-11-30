@@ -5,22 +5,9 @@ import { agentDigest } from "./agent-journal.ts";
 import { assertNoSecrets } from "./artifact-repository.ts";
 import type { GitHubKnowledgeRepository } from "./advisor-knowledge-repository.ts";
 import { knowledgeCandidates, knowledgeExcerpt, knowledgePage, searchKnowledge, type KnowledgeEntry, type KnowledgeQuery } from "./advisor-knowledge.ts";
-import { KNOWLEDGE_CHUNK_VERSION, knowledgeFailureSchema,type KnowledgeFailure,type KnowledgeIndexStatus } from "../adt-runtime/src/knowledge-search-contract.ts";
+import { KNOWLEDGE_CHUNK_VERSION, classifyKnowledgeFailure, knowledgeFailureSchema,type KnowledgeFailure,type KnowledgeIndexStatus } from "../adt-runtime/src/knowledge-search-contract.ts";
 import type { KnowledgeEmbedder } from "./knowledge-embeddings.ts";
 
-import {executionFailureEvidenceSchema} from "../adt-runtime/src/provider-execution.ts";
-import {ZodError} from "zod";
-
-function knowledgeFailure(error:unknown,stage:KnowledgeFailure["stage"],fallback:KnowledgeFailure["cause"]):KnowledgeFailure{
- const evidence=error instanceof Error&&"evidence" in error?executionFailureEvidenceSchema.safeParse(error.evidence).data:undefined;
- const code=error instanceof Error?error.message:undefined;
- const pg=error instanceof Error&&Symbol.for("adt.postgres-operation-failure") in error&&"code" in error?
-  executionFailureEvidenceSchema.shape.cause.safeParse(error.code).data:undefined;
- const cause=pg??(code==="knowledge_index_head_changed"?"knowledge_index_head_changed":
-  code==="embedding_response_invalid"||error instanceof ZodError&&stage==="embedding"?"response_schema_invalid":
-  code==="embedding_connection_unavailable"?"embedding_connection_unavailable":fallback);
- return {...(evidence??{cause}),stage};
-}
 function storedFailure(raw:unknown){
  try{return knowledgeFailureSchema.safeParse(typeof raw==="string"?JSON.parse(raw):raw).data}catch{return undefined}
 }
@@ -194,12 +181,12 @@ export class KnowledgeSearchIndex {
         WHERE repository_scope=? AND knowledge_id=? AND content_hash=? AND embedding_key=? AND claim_id=?`)
         .bind(JSON.stringify(vectors[index]), this.scope, chunk.knowledge_id, chunk.content_hash, embedder.key, claim)));
     } catch(error) {
-      const failure=knowledgeFailure(error,stage,stage==="index_write"?"knowledge_index_write_failed":
+      const failure=classifyKnowledgeFailure(error,stage,stage==="index_write"?"knowledge_index_write_failed":
         stage==="secret_check"?"query_rejected_by_secret_safety":"embedding_request_failed");
       try{await this.db.prepare(`UPDATE knowledge_embeddings SET status='failed',claim_id=NULL,last_failure=?::jsonb,
         next_attempt_at=now()+interval '30 seconds',updated_at=now() WHERE repository_scope=? AND claim_id=?`)
         .bind(JSON.stringify(failure),this.scope,claim).run();}
-      catch(error){return {...failure,secondaryCause:knowledgeFailure(error,"index_write","knowledge_index_recovery_failed").cause}}
+      catch(error){return {...failure,secondaryCause:classifyKnowledgeFailure(error,"index_write","knowledge_index_recovery_failed").cause}}
       return failure;
     }
   }
@@ -233,7 +220,7 @@ export class KnowledgeSearchIndex {
     try { configuration = this.configuration(); } catch { /* The resolver reports invalid configuration. */ }
     try { vector = await this.vectorState(action !== "status"); }
     catch (error) { vector = { state: "pgvector_inaccessible", initialized: false };
-     failure=knowledgeFailure(error,"vector_readiness","knowledge_index_query_failed"); }
+     failure=classifyKnowledgeFailure(error,"vector_readiness","knowledge_index_query_failed"); }
     if (vector.state !== "usable") {
       return { status: { ...base, ...await this.counts(), configuration, semantic: vector.state,...(failure?{failure}:{}) }, embedder: undefined };
     }
@@ -253,7 +240,7 @@ export class KnowledgeSearchIndex {
       }
     } catch(error) {
       mode = embedder ? "pgvector_inaccessible" : "embedding_unavailable";
-      failure=knowledgeFailure(error,embedder?"index_write":"embedding_configuration",embedder?"knowledge_index_write_failed":"embedding_configuration_invalid");
+      failure=classifyKnowledgeFailure(error,embedder?"index_write":"embedding_configuration",embedder?"knowledge_index_write_failed":"embedding_configuration_invalid");
     }
     return { status: { ...base, ...await this.counts(), configuration, semantic: mode,...(failure?{failure}:{}) }, embedder: undefined };
   }
@@ -272,7 +259,7 @@ export class KnowledgeSearchIndex {
       snapshot = await this.sync();
     } catch(error) {
       return { ...await this.source.search(query), retrieval: { mode: "lexical", semantic: "index_unavailable", reason: "index_refresh_failed",
-        failure:knowledgeFailure(error,"refresh","knowledge_index_refresh_failed") } };
+        failure:classifyKnowledgeFailure(error,"refresh","knowledge_index_refresh_failed") } };
     }
     try {
       const text = query.query?.trim() ?? "";
@@ -291,7 +278,7 @@ export class KnowledgeSearchIndex {
           reason = undefined;
         } catch(error) {
           mode = "embedding_unavailable";
-          failure=knowledgeFailure(error,reason==="query_rejected_by_secret_safety"?"secret_check":"embedding",
+          failure=classifyKnowledgeFailure(error,reason==="query_rejected_by_secret_safety"?"secret_check":"embedding",
             reason==="query_rejected_by_secret_safety"?"query_rejected_by_secret_safety":"embedding_request_failed");
         }
       }
@@ -302,7 +289,7 @@ export class KnowledgeSearchIndex {
     } catch(error) {
       return { ...searchKnowledge(snapshot.documents, query), revision: snapshot.revision, invalidCount: snapshot.invalidCount,
         retrieval: { mode: "lexical", semantic: "index_unavailable", reason: "index_query_failed",
-          failure:knowledgeFailure(error,"query","knowledge_index_query_failed") } };
+          failure:classifyKnowledgeFailure(error,"query","knowledge_index_query_failed") } };
     }
   }
 

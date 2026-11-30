@@ -1,9 +1,10 @@
+import {executionFailureEvidenceSchema} from "../adt-runtime/src/provider-execution.ts";
 import { ADVISOR_WORKFLOW_VERSION, usesAdvisorBlocks, type ImplementationRequest, type VerificationAdmission } from "../adt-runtime/src/advisor-proposal-contract.ts";
 import type { GitReference, GitReferences } from "../adt-runtime/src/conversation-reference-contract.ts";
 import type {ConversationSubmission} from "../adt-runtime/src/conversation-contract.ts";
 import { usesInteractiveBlocks, WORKFLOW_INTERACTION_VERSION } from "../adt-runtime/src/workflow-interaction-contract.ts";
 import type {ConversationLaunch} from "./conversation-types.ts";
-import { diagnoseRuntimeManagement, isRuntimeServiceFailure, runtimeControl } from "./runtime-service-client.ts";
+import { diagnoseRuntimeManagement, isRuntimeServiceFailure, runtimeControl, RuntimeManagementError } from "./runtime-service-client.ts";
 import { signManagedRepositoryAuthorities } from "./runtime-repository-authority.ts";
 import { vaultOperations, runnerOperations, type RuntimeControlCommand } from "../adt-runtime/src/runtime-control-contract.ts";
 import type { RunDetail, WorkflowRun } from "./workflow-storage.ts";
@@ -33,7 +34,28 @@ export function createWorkflowDefinitionRepository(access:RepositoryAccessContex
 }
 export function createToolDefinitionRepository(access:RepositoryAccessContext){return new GitHubToolDefinitionRepository(githubContentsRequest(access));}
 export function createSecurityProfileDefinitionRepository(access:RepositoryAccessContext){return new GitHubSecurityProfileDefinitionRepository(githubContentsRequest(access));}
-export async function listSafeSecurityProfiles(access:RepositoryAccessContext){const repository=createSecurityProfileDefinitionRepository(access),vault=await getProviderCredentialVault(access.repositoryId);return Promise.all((await repository.list()).map(async item=>{let credentialConfigured=false;try{await vault.currentSecurityProfileCredentialBinding(access.repositoryId,item.definition.id,item.definition.endpointUrl);credentialConfigured=true}catch{}return{...item,definition:{...item.definition,credentialConfigured}}}))}
+export async function safeSecurityProfile<T extends {definition:import("./security-profile-definitions.ts").SecurityProfileDefinition}>(
+ repositoryId:number,item:T,vault:Pick<D1ProviderCredentialVault,"currentSecurityProfileCredentialBinding">,
+){
+ let credentialFailure;
+ try{await vault.currentSecurityProfileCredentialBinding(repositoryId,item.definition.id,item.definition.endpointUrl)}
+ catch(error){
+  const observation=error instanceof RuntimeManagementError?error.observation:undefined;
+  const evidence=observation?.execution??
+   (error instanceof Error&&"executionEvidence" in error?error.executionEvidence:undefined);
+  const missing=error instanceof Error&&error.message==="vault_secret_unavailable";
+  const cause=executionFailureEvidenceSchema.shape.cause.safeParse(observation?.cause).data;
+  credentialFailure=executionFailureEvidenceSchema.safeParse(evidence).data??
+   {cause:cause??(missing?"vault_secret_unavailable" as const:"vault_read_failed" as const)};
+ }
+ return {...item,definition:{...item.definition,credentialConfigured:credentialFailure===undefined,...(credentialFailure?{credentialFailure}:{})}};
+}
+export async function listSafeSecurityProfiles(access:RepositoryAccessContext){
+ const [items,vault]=await Promise.all([
+  createSecurityProfileDefinitionRepository(access).list(),getProviderCredentialVault(access.repositoryId),
+ ]);
+ return Promise.all(items.map(item=>safeSecurityProfile(access.repositoryId,item,vault)));
+}
 export function createWorkflowLayoutRepository(access:RepositoryAccessContext){return new GitHubWorkflowLayoutRepository(githubContentsRequest(access));}
 export async function getWorkflowEnvironment(){const {env}=await getCloudflareContext({async:true});return env as CloudflareEnv;}
 export async function workflowRuntimeCommand<T>(command:RuntimeControlCommand):Promise<T>{

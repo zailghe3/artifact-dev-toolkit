@@ -3,7 +3,7 @@
 The baseline is main at 1f563acf492066e85cd09812ad47a5205a9cde73. The search covered 524 first-party application, Runtime, Runner, script and workflow files. It found 5,317 candidates in 2,581 original file, function and operation groups.
 
 - The findings report tracks 33 original defects. Each original finding has a recorded correction at its named boundary. The dispositions identify intentional generic outcomes and any remaining caller review. [Findings inventory](observability-audit.csv)
-- The candidate report classifies 1,173 sites by the behavior at the candidate boundary. Of these, 159 are associated with corrected information-loss paths grouped by shared boundary. The remaining 4,144 candidates still need source and caller review. That count includes possible additional defects and expected control flow. [Candidate inventory](observability-sites.csv)
+- The candidate report classifies 1,330 sites by the behavior at the candidate boundary. Of these, 169 are associated with corrected information-loss paths grouped by shared boundary. The remaining 3,987 candidates still need source and caller review. That count includes possible additional defects and expected control flow. [Candidate inventory](observability-sites.csv)
 
 ## Disposition groups
 
@@ -11,11 +11,11 @@ The baseline is main at 1f563acf492066e85cd09812ad47a5205a9cde73. The search cov
 | --- | ---: | --- |
 | E1 | 118 | The original exception reaches the enclosing caller by identity. A caller that remaps it has its own audit site. |
 | E2 | 72 | Schema evaluation produces validation evidence. Sites that consume that evidence are tracked separately. |
-| E3 | 5 | The literal records normal lifecycle progression or successful completion. |
-| E4 | 19 | The primary response or outcome is already established when body or transport resource cleanup begins. |
+| E3 | 15 | The literal records normal lifecycle progression or successful completion. |
+| E4 | 39 | The primary response or outcome is already established when body or transport resource cleanup begins. |
 | E5 | 6 | Unverified authentication and authority checks return a common denial to protect resource existence, replay state, and credentials. |
 | E6 | 91 | A named Workflow state or authority precondition blocks the operation. Retry decisions continue to use durable state. |
-| E7 | 69 | The original exception reaches the shared HTTP mapper. The mapper owns the safe response projection. |
+| E7 | 135 | The original exception reaches the shared HTTP mapper. The mapper owns the safe response projection. |
 | E8 | 197 | A predicate reads a specific parser, HTTP, or typed error result. The response and fallback branches are separate candidates. |
 | E9 | 51 | Definition repositories carry typed conflict and missing-record evidence into the route mapper. |
 | E10 | 23 | Delivery expressions select the exact revision, concurrency settings, or validation steps. |
@@ -27,8 +27,11 @@ The baseline is main at 1f563acf492066e85cd09812ad47a5205a9cde73. The search cov
 | E16 | 122 | Verification and smoke scripts report their observed execution and cleanup through CI. |
 | E17 | 27 | Workflow storage rejects invalid historical state and the management boundary reports a distinct storage-data failure. |
 | E18 | 1 | Environment configuration is optional and absent configuration yields an empty catalogue. |
-| F1–F14 | 159 | The corrected information-loss paths share the boundaries described below. |
-| U1 | 4,144 | Source and caller review is pending. |
+| E19 | 18 | The caller’s scoped authority proof or applicable attestation does not match. The response withholds protected record identities. |
+| E20 | 15 | Release manifest readers reject invalid metadata before presenting it as an installed or expected release. |
+| E21 | 18 | An unavailable scoped reference does not reveal content or existence in another repository. |
+| F1–F16 | 169 | The corrected information-loss paths share the boundaries described below. |
+| U1 | 3,987 | Source and caller review is pending. |
 
 ## Reviewed information-loss paths
 
@@ -39,7 +42,7 @@ The baseline is main at 1f563acf492066e85cd09812ad47a5205a9cde73. The search cov
 | Cancellation and publication | Cancellation previously reduced an exception to a disposition during aggregation. A scoped durable observation now accompanies that disposition. Publication preserves transport, authority and persistence evidence alongside the disposition. An uncertain managed publication retains the original task claim. | [Cancellation](../test/error-propagation.test.mjs) and [managed publication](../test/managed-publish-no-changes.test.mjs) |
 | Runner | Preparation, RPC, terminal write and recovery evidence was flattened or held only in memory. The Runner attaches bounded causes and observed execution outcomes to the job record when storage is available. A storage failure remains a live or logged observation. Clients request updated wire fields explicitly. | [Runner jobs and restart](../codex-runner/test/workflow-jobs.test.mjs) |
 | Browser | The shared reader previously inferred mutation rejection from HTTP status and a code. Explicit admission and dispatch evidence now govern disposition. Success and error decoding are bounded. Conversation receipts validate the submitted identity before clearing the pending record. | [Browser error behavior](../test/error-propagation.test.mjs) and [Conversation submission](../test/conversation-ui.test.mjs) |
-| Credential compensation and indexing | The primary credential error survives a secondary compensation failure. Lexical retrieval keeps the known stage and cause of degraded semantic retrieval. The optional embedding store retains the last classified chunk failure when the index can persist it. | [Credential compensation](../test/error-propagation.test.mjs) and [knowledge readiness](../test/advisor-knowledge-ui.test.mjs) |
+| Credential compensation and indexing | The primary credential error survives a secondary compensation failure. Lexical retrieval and frozen Workflow context retain the known stage and cause of degraded semantic retrieval. The optional embedding store retains the last classified chunk failure when the index can persist it. | [Credential compensation](../test/error-propagation.test.mjs) and [knowledge readiness](../test/advisor-knowledge-ui.test.mjs) |
 
 | Provider and Runtime discovery | Direct provider requests and Runtime probes now report request transport, rejected HTTP status, invalid JSON, invalid schema or incomplete streams while bounding credentials and provider payloads. | [Provider and stream regressions](../adt-runtime/test/provider-failure-evidence.test.mjs) · [Browser API](../test/error-propagation.test.mjs) |
 | Runner operations | Backup inventory reports omitted invalid or unreadable sets. Restore reports primary and rollback failures. Emergency restart evidence survives the latch reload, and capable clients see the stored outcome. | [Runner restore and inventory](../codex-runner/test/sqlite-storage.test.mjs) · [Split Runner](../codex-runner/test/split-runner.test.mjs) |
