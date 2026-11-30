@@ -8,6 +8,7 @@ import {writeGitHubContents,GitContentWriteError} from "./github-content-write.t
 import {assertNoSecrets,ArtifactSecretRejectedError} from "./artifact-repository.ts";
 import type {RunRepositoryContext} from "./workflow-storage.ts";
 import type {RepositoryCredentialCapability,RepositoryCredential} from "./github-app.ts";
+import {classifyKnowledgeFailure,knowledgeExecutionEvidence} from "../adt-runtime/src/knowledge-search-contract.ts";
 
 const sha=z.string().regex(/^[a-f0-9]{40,64}$/i);
 const treeSchema=z.object({tree:z.array(z.object({path:z.string().max(256),mode:z.string(),type:z.string(),sha,size:z.number().int().nonnegative().optional()})).max(10000),truncated:z.boolean().optional()});
@@ -77,17 +78,26 @@ export class GitHubKnowledgeRepository implements KnowledgeReader{
   }
   return {documents,revision,invalidCount};
  }
- async search(query:KnowledgeQuery){
+ async search(query:KnowledgeQuery,includeDiagnostics=false){
   try {
    const {documents,revision,invalidCount}=await this.snapshot();
    if(!query.id)return {...searchKnowledge(documents,query),revision,invalidCount};
    const entry=projectKnowledge(documents).find(item=>item.metadata.id===query.id);
    return entry?{available:true,...entry,applicability:knowledgeApplicability(entry.metadata,query),untrusted:true}:{available:false,reason:"not_found"};
   } catch (error) {
-   if(!query.id)throw error;
-   const entry=await this.read(query.id);
+   if(!query.id||error instanceof Error&&error.message==="permission_denied")throw error;
+   const failure=classifyKnowledgeFailure(error,"repository",
+    error instanceof Error&&error.message==="knowledge_library_limit"?"knowledge_library_limit":"knowledge_repository_read_failed");
+   let entry;
+   try{entry=await this.read(query.id)}catch(secondary){
+    if(secondary instanceof Error&&secondary.message==="permission_denied")throw secondary;
+    const primary=knowledgeExecutionEvidence(failure);
+    const cause=classifyKnowledgeFailure(secondary,"repository","knowledge_repository_read_failed").cause;
+    throw Object.assign(Error("knowledge_unavailable"),{executionEvidence:{...primary,secondaryCause:primary.secondaryCause??cause}});
+   }
    return entry?{available:true,...entry,applicability:knowledgeApplicability(entry.metadata,query),untrusted:true,
-    lifecycle:{effectiveStatus:"unchecked",supersededBy:[],warnings:["Relationships could not be checked against the current knowledge library."]}}
+    lifecycle:{effectiveStatus:"unchecked",supersededBy:[],warnings:["Relationships could not be checked against the current knowledge library."]},
+    ...(includeDiagnostics?{relationshipFailure:failure}:{})}
     :{available:false,reason:"not_found"};
   }
  }

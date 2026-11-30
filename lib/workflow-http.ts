@@ -1,4 +1,7 @@
 import {GitHubDefinitionFailure} from "./github-definition-response.ts";
+import {ManagedCodeRepositoryAuthorizationError} from "./managed-code-repository.ts";
+import {CodexRunnerCatalogueError} from "./codex-runner-agent-options.ts";
+import {failureCauseLabel} from "./failure-cause-label.ts";
 import {executionFailureEvidenceSchema} from "../adt-runtime/src/provider-execution.ts";
 import {ProviderCredentialVaultServiceError,vaultFailureEvidence} from "./provider-credential-vault.ts";
 import {ProviderCredentialVaultError} from "./provider-credential-vault-crypto.ts";
@@ -125,7 +128,21 @@ function unexpectedWorkflowError() {
 }
 
 export function workflowError(error:unknown){
+ if(error instanceof CodexRunnerCatalogueError){
+  const mapped=knownMapping(error.message)??expected.connection_unavailable;
+  const detail=error.diagnostic;
+  const cause=detail?.execution?.cause??detail?.runner?.failureCause??detail?.transport;
+  const message=!cause&&detail?.runnerCode?`${mapped.error} ${failureCauseLabel(detail.runnerCode)}.`:mapped.error;
+  return json({code:error.message,error:message,executionDiagnostic:detail?.execution,
+   runnerEvidence:error.diagnostic?.runner,runnerTransport:error.diagnostic?.transport,requestId:error.diagnostic?.requestId},mapped.status);
+ }
+ if(error instanceof ManagedCodeRepositoryAuthorizationError){
+  const mapped=knownMapping(error.code)??expected.runtime_unavailable;
+  return json({code:error.code,error:mapped.error,executionDiagnostic:error.executionEvidence},mapped.status);
+ }
  if(error instanceof GitHubDefinitionFailure){
+  if(error.code==="conversation_reference_lookup_unavailable")
+   return json({code:error.code,error:"ADT could not verify the historical references in this repository.",executionDiagnostic:error.executionEvidence},503);
   const mapped=knownMapping(error.code)??knownMapping("definition_repository_unavailable")!;
   return json({code:error.code,error:mapped.error,executionDiagnostic:error.executionEvidence},mapped.status);
  }

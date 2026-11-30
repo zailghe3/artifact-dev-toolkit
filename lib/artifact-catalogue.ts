@@ -71,15 +71,17 @@ export class ArtifactCatalogueService {
     return { configured: true, state: fresh ? "fresh" : "stale", revision: snapshot.revision, refreshedAt: snapshot.refreshedAt, ageSeconds, artifactCount: snapshot.entries.length, currentRevisionMatches: matches, ...(!fresh ? { reason: matches === false ? "revision_mismatch" : "age" } : {}) };
   }
 
-  async invalidate(): Promise<boolean> {
+  async invalidate(operationId?: string): Promise<boolean> {
     const key = scope(this.options.identity); localGenerations.set(key, (localGenerations.get(key) ?? 0) + 1); invalidatedScopes.add(key);
+    let cause = "catalogue_cleanup_generation_write_failed";
     try {
       await this.options.cache.put(generationKey(this.options.identity), JSON.stringify({ schemaVersion, generation: randomGeneration() }));
+      cause = "catalogue_cleanup_pointer_delete_failed";
       await this.options.cache.delete(pointerKey(this.options.identity));
-      safeLog(this.logger, "info", "artifact_catalogue_invalidated", this.options.identity);
+      safeLog(this.logger, "info", "artifact_catalogue_invalidated", this.options.identity, {operationId});
       return true;
     } catch {
-      safeLog(this.logger, "error", "artifact_catalogue_cache_invalidation_failure", this.options.identity, { category: "cache_unavailable" });
+      safeLog(this.logger, "error", "artifact_catalogue_cache_invalidation_failure", this.options.identity, { category: "cache_unavailable", cause, ...(operationId ? {operationId, mutation: "committed"} : {}) });
       return false;
     }
   }

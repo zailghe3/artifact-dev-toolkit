@@ -7,7 +7,8 @@ import {classifyTransportException} from "./safe-transport-exception.ts";
 type RequestDefinition=(path:string,init?:RequestInit)=>Promise<Response>;
 type DefinitionCode="definition_repository_unavailable"|"connection_repository_unavailable"|
  "connection_repository_mutation_uncertain"|"malformed_connection_definition"|"malformed_connection_repository"|
- "mcp_endpoint_invalid"|"mcp_definition_invalid"|"knowledge_unavailable"|"knowledge_publish_uncertain";
+ "mcp_endpoint_invalid"|"mcp_definition_invalid"|"knowledge_unavailable"|"knowledge_publish_uncertain"|
+ "proposal_evidence_unavailable"|"conversation_reference_lookup_unavailable";
 
 export class GitHubDefinitionFailure extends Error {
  readonly code:DefinitionCode;
@@ -42,9 +43,9 @@ const entriesReceipt=z.array(z.object({name:z.string().min(1).max(300),path:z.st
 const writeReceipt=z.object({content:z.object({sha:z.string().min(1).max(128)})});
 
 export async function githubDefinitionJson<T>(response:Response,schema:{safeParse(value:unknown):{success:true;data:T}|{success:false}},
- code:DefinitionCode="definition_repository_unavailable",mutation=false):Promise<T>{
+ code:DefinitionCode="definition_repository_unavailable",mutation=false,maxBytes=2_100_000):Promise<T>{
  let value:unknown;
- try{value=await readResponseJson(response,2_100_000)}
+ try{value=await readResponseJson(response,maxBytes)}
  catch(error){
   throw new GitHubDefinitionFailure(code,error instanceof ResponseJsonError?error.causeCode:"response_body_unreadable",mutation,response.status);
  }

@@ -17,6 +17,8 @@ import {codexEnvironmentInputSchema,type CodexEnvironmentDescriptor} from "../ad
 import type {RunnerEnvironmentDescriptor,RunnerModelDescriptor} from "./codex-runner-client.ts";
 import {GitHubWorkflowConnectionDefinitionRepository} from "./workflow-connection-definition-repository.ts";
 import {runtimeProviderClient,runtimeProviderConnectionStore} from "./runtime-provider-client.ts";
+import {diagnosticObservationFailure,type ObservationFailure} from "./diagnostic-observations.ts";
+import {readRunnerFailureEvidence} from "../codex-runner/src/runner-failure-contract.ts";
 import {RemoteOpenAIAgentsRuntime,requestRuntimeRedeploy,requestRuntimeOperationalSettings,type ADTRuntimeConfiguration} from "./adt-runtime-client.ts";
 import type {D1ProviderCredentialVault} from "./provider-credential-vault.ts";
 
@@ -92,7 +94,7 @@ export async function readWorkflowRunHistory(repositoryId: number, limit: number
   const runs = await (await getWorkflowRunStorage(repositoryId)).listRuns(limit);
   return { status: "available" as const, runs };
  } catch (error) {
-  if (isRuntimeServiceFailure(error)) return { status: "unavailable" as const };
+  if (isRuntimeServiceFailure(error)) return { status: "unavailable" as const, observation: error.observation };
   throw error;
  }
 }
@@ -127,17 +129,26 @@ export async function diagnoseADTRuntimeExecutionPath(access:RepositoryAccessCon
 }
 export async function redeployInfrastructure(target:"runtime"|"runner"){const env=await getWorkflowEnvironment();return requestRuntimeRedeploy(adtRuntimeConfiguration(env as unknown as Record<string,unknown>),target)}
 
-export type CodexRunnerSnapshot={configured:boolean;reachable:boolean;capabilitiesAvailable:boolean;codexAvailable:boolean;jobExecution:boolean;environmentCatalogAvailable:boolean;authenticated:boolean;authStatusAvailable:boolean;modelCatalogAvailable:boolean;available:boolean;environments:RunnerEnvironmentDescriptor[];models:RunnerModelDescriptor[]};
+export type CodexCatalogueStage="configuration"|"capabilities"|"environments"|"authentication"|"models";
+export type CodexRunnerSnapshot={configured:boolean;reachable:boolean;capabilitiesAvailable:boolean;codexAvailable:boolean;jobExecution:boolean;environmentCatalogAvailable:boolean;authenticated:boolean;authStatusAvailable:boolean;modelCatalogAvailable:boolean;available:boolean;environments:RunnerEnvironmentDescriptor[];models:RunnerModelDescriptor[];observations?:Partial<Record<CodexCatalogueStage,ObservationFailure>>};
 export async function readCodexRunnerCatalog(repositoryId:number):Promise<CodexRunnerSnapshot>{
  const empty={configured:false,reachable:false,capabilitiesAvailable:false,codexAvailable:false,jobExecution:false,environmentCatalogAvailable:false,authenticated:false,authStatusAvailable:false,modelCatalogAvailable:false,available:false,environments:[],models:[]};
+ const {CodexRunnerError}=await import("./codex-runner-client.ts");
+ const failure=(error:unknown):ObservationFailure=>error instanceof CodexRunnerError?
+  {runner:readRunnerFailureEvidence(error.details),runnerCode:error.runnerCode??error.category,transport:error.transport}:
+  diagnosticObservationFailure(error);
  let client:Awaited<ReturnType<typeof getRuntimeCodexRunnerClient>>;
- try{client=await getRuntimeCodexRunnerClient(repositoryId)}catch{return empty}
+ try{client=await getRuntimeCodexRunnerClient(repositoryId)}catch(error){return {...empty,observations:{configuration:failure(error)}}}
  const [capabilitiesResult,environmentsResult,authResult]=await Promise.allSettled([client.capabilities(),client.environments(),client.authStatus()]);
  const capabilities=capabilitiesResult.status==="fulfilled"?capabilitiesResult.value:undefined,environments=environmentsResult.status==="fulfilled"?environmentsResult.value:[],auth=authResult.status==="fulfilled"?authResult.value:undefined;
+ const observations:NonNullable<CodexRunnerSnapshot["observations"]>={};
+ if(capabilitiesResult.status==="rejected")observations.capabilities=failure(capabilitiesResult.reason);
+ if(environmentsResult.status==="rejected")observations.environments=failure(environmentsResult.reason);
+ if(authResult.status==="rejected")observations.authentication=failure(authResult.reason);
  let models:RunnerModelDescriptor[]=[];let modelCatalogAvailable=false;
- if(auth?.connected)try{models=await client.models();modelCatalogAvailable=true}catch{/* Model discovery does not erase a successfully discovered environment catalogue. */}
+ if(auth?.connected)try{models=await client.models();modelCatalogAvailable=true}catch(error){observations.models=failure(error)}
  const reachable=[capabilitiesResult,environmentsResult,authResult].some(result=>result.status==="fulfilled"),capabilitiesAvailable=capabilitiesResult.status==="fulfilled",environmentCatalogAvailable=environmentsResult.status==="fulfilled",authenticated=auth?.connected===true,available=Boolean(reachable&&capabilitiesAvailable&&capabilities?.codexAvailable&&capabilities.jobExecution&&environmentCatalogAvailable&&environments.some(item=>item.enabled&&item.ready)&&authenticated&&modelCatalogAvailable);
- return{configured:true,reachable,capabilitiesAvailable,codexAvailable:capabilities?.codexAvailable===true,jobExecution:capabilities?.jobExecution===true,environmentCatalogAvailable,authenticated,authStatusAvailable:Boolean(auth),modelCatalogAvailable,available,environments,models};
+ return{configured:true,reachable,capabilitiesAvailable,codexAvailable:capabilities?.codexAvailable===true,jobExecution:capabilities?.jobExecution===true,environmentCatalogAvailable,authenticated,authStatusAvailable:Boolean(auth),modelCatalogAvailable,available,environments,models,...(Object.keys(observations).length?{observations}:{})};
 }
 export async function resolveManagedCodeRepository(environmentKey:string,repositoryId:number){const client=await getRuntimeCodexRunnerClient(repositoryId),descriptor=await client.managedRepository(environmentKey);return resolveManagedCodeRepositoryContext(descriptor,getGitHubAppIdentityConfig())}
 export async function listWorkflowConnectionDescriptors(snapshot:CodexRunnerSnapshot|Promise<CodexRunnerSnapshot>|undefined,access:RepositoryAccessContext){const [catalog,providers]=await Promise.all([snapshot??readCodexRunnerCatalog(access.repositoryId),getWorkflowProviderConnectionStore(access).then(store=>store.listSafeDescriptors())]);return assertUniqueConnectionDescriptors([...listConnectionDescriptors().map(item=>item.key==="codex-primary"?codexRunnerDescriptor(catalog.available):item),...providers]);}

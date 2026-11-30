@@ -8,7 +8,8 @@ const unavailable={ok:false,category:"connection_unavailable",safeMessage:"Conne
 const resolverMessages:Partial<Record<FailureCategory,string>>={authentication_failed:"Microsoft authentication failed; reconnect the account.",permission_denied:"Microsoft denied permission. Check tenant enablement and administrator consent.",rate_limited:"Microsoft identity service rate limited the request.",provider_unavailable:"Microsoft identity service is temporarily unavailable.",provider_timeout:"Microsoft identity service timed out.",malformed_response:"Microsoft identity service returned an invalid response.",configuration_invalid:"The delegated connection configuration is invalid."};
 
 function connectionTestEvidence(error:unknown){
- return error instanceof Error&&"executionEvidence" in error?executionFailureEvidenceSchema.safeParse(error.executionEvidence).data:undefined;
+ if(!(error instanceof Error))return;
+ return executionFailureEvidenceSchema.safeParse("executionEvidence" in error?error.executionEvidence:"evidence" in error?error.evidence:undefined).data;
 }
 
 /** Resolves a credential transiently and invokes only an adapter's diagnostic capability. */
@@ -24,5 +25,7 @@ export async function testWorkflowConnection(connectionKey:string,store:Pick<Wor
   if(type?.model.location==="adt-runtime")try{if(!models)return unavailable;await models.validateForPolicy(type,connection.credential,connection.defaultModel,connection.providerConfiguration);return{ok:true,outputText:"Selected model is available through ADT Runtime."}}catch(error){const category=error instanceof Error&&"category" in error&&typeof error.category==="string"?error.category as FailureCategory:"connection_unavailable";const executionEvidence=connectionTestEvidence(error);return{ok:false,category,safeMessage:category==="model_unavailable"?"The selected model is unavailable on this Ollama endpoint.":"Ollama model commissioning failed safely.",...(executionEvidence?{executionEvidence}:{})}}
   const adapter=adapters.get(connection.adapter);
   if(!adapter?.testConnection)return unavailable;
-  try{return await adapter.testConnection(connection);}catch{return{ok:false,category:"internal_error",safeMessage:"Connection test could not be completed."};}
+  try{return await adapter.testConnection(connection);}catch(error){
+   return{ok:false,category:"internal_error",safeMessage:"Connection test could not be completed.",executionEvidence:connectionTestEvidence(error)};
+  }
 }

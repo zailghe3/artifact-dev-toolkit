@@ -61,9 +61,11 @@ try {
 
 test('Workflow pages render the retryable outage state and show an empty history only after successful reads', async () => {
   for (const [index, page] of pages.entries()) {
-    history = { status: 'unavailable' };
+    history = { status: 'unavailable', observation: {cause:'postgres_timeout',requestId:'fixture-history-reference'} };
     const html = await renderPage(page);
     assert.match(html, /Workflow service unavailable/);
+    assert.match(html, /PostgreSQL query timed out/);
+    assert.match(html, /fixture-history-reference/);
     assert.match(html, /Retry loading history/);
     assert.match(html, new RegExp(`action="/workflows${index === 0 ? '' : '/runs'}"`));
     assert.doesNotMatch(html, /no (?:active|workflow) runs/i);
@@ -131,7 +133,12 @@ test('Workflow API and page loader keep Runtime service failures separate from r
       assert.deepEqual(lastRequest.command, command);
       assert.equal(lastRequest.validSignature, true);
       if (reply.status === 403) await assert.rejects(realWorkflowServices.readWorkflowRunHistory(42, 50), { code: 'permission_denied' });
-      else assert.deepEqual(await realWorkflowServices.readWorkflowRunHistory(42, 50), { status: 'unavailable' });
+      else {
+        const page = await realWorkflowServices.readWorkflowRunHistory(42, 50);
+        assert.equal(page.status, 'unavailable');
+        assert.equal(page.observation.requestId, lastRequest.requestId);
+        assert.equal(page.observation.result, reply.result);
+      }
     }
   } finally {
     allowed = false;

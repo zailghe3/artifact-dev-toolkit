@@ -8,21 +8,33 @@ import {callMcpTool,McpFailure} from "./mcp.js";
 import {InstrumentedModelProvider,type ModelTurnInstrumentation} from "./model-instrumentation.js";
 
 export const MAX_TURNS=6, MAX_TOOL_CALLS=4, DEFAULT_MODEL_TIMEOUT_MS=30_000,MODEL_TIMEOUT_MS=DEFAULT_MODEL_TIMEOUT_MS, MAX_OUTPUT_BYTES=262_144,MAX_TOOL_RESULT_BYTES=128_000;
-import {RuntimeFailure} from "./provider-execution.js";
+import {RuntimeFailure,type ExecutionFailureEvidence} from "./provider-execution.js";
 import {openAIRequestRejection} from "./openai-model-policy.js";
+import {classifyTransportException} from "./transport-diagnostics.js";
+import {AdrianSecurityUnavailableError,SecurityDecisionError} from "./adrian.js";
 export {RuntimeFailure,type SafeFailure} from "./provider-execution.js";
-const fail=(category:string,safeMessage:string)=>new RuntimeFailure(category,safeMessage);
+const fail=(category:string,safeMessage:string,evidence?:ExecutionFailureEvidence)=>new RuntimeFailure(category,safeMessage,evidence);
 function classify(error:unknown){
- if(error&&typeof error==="object"&&"category" in error&&["security_denied","security_timeout","security_unavailable"].includes(String(error.category))&&"safeMessage" in error&&typeof error.safeMessage==="string")return fail(String(error.category),error.safeMessage);
- if(error instanceof MaxTurnsExceededError)return fail("provider_rejected","The model exceeded the permitted execution turns.");
- if(error instanceof ModelTimeoutError)return fail("provider_timeout","The model request timed out.");
- if(error instanceof ModelRefusalError)return fail("provider_rejected","The model refused the request.");
- if(error instanceof ModelBehaviorError)return fail("malformed_response","The model returned an invalid response.");
- if(error instanceof UserError)return fail("configuration_invalid","The Agents runtime configuration is invalid.");
- if(error instanceof OpenAI.APIError&&error.status!==undefined){const issue=openAIRequestRejection(error.status,error.error,"responses");if(issue)return fail(issue.category,issue.safeMessage)}
+ if(error instanceof SecurityDecisionError||error instanceof AdrianSecurityUnavailableError)return fail(error.category,error.safeMessage,error.evidence);
+ if(error instanceof MaxTurnsExceededError)return fail("provider_rejected","The model exceeded the permitted execution turns.",{cause:"provider_turn_limit"});
+ if(error instanceof ModelTimeoutError||error instanceof OpenAI.APIConnectionTimeoutError)return fail("provider_timeout","The model request timed out.",{cause:"timeout"});
+ if(error instanceof ModelRefusalError)return fail("provider_rejected","The model refused the request.",{cause:"provider_refusal"});
+ if(error instanceof ModelBehaviorError)return fail("malformed_response","The model returned an invalid response.",{cause:"response_schema_invalid"});
+ if(error instanceof UserError)return fail("configuration_invalid","The Agents runtime configuration is invalid.",{cause:"provider_configuration_invalid"});
+ if(error instanceof OpenAI.APIConnectionError)return fail("provider_start_ambiguous","The model connection failed. Execution may be unconfirmed.",
+  {cause:classifyTransportException(error).reason,outcome:"unconfirmed"});
  const status=error&&typeof error==="object"&&"status" in error&&typeof error.status==="number"?error.status:undefined;
- if(status===401)return fail("authentication_failed","Authentication failed.");if(status===403)return fail("permission_denied","Permission denied.");if(status===429)return fail("rate_limited","Provider rate limited.");if(status&&status>=500)return fail("provider_unavailable","Provider temporarily unavailable.");if(status&&status>=400)return fail("provider_rejected","Configured model was rejected.");
- return fail("internal_error","The Agents runtime failed unexpectedly.");
+ if(status!==undefined&&Number.isInteger(status)&&status>=400&&status<=599){
+  const evidence={cause:"http_rejected",upstreamStatus:status} as const;
+  const issue=error instanceof OpenAI.APIError?openAIRequestRejection(status,error.error,"responses"):undefined;
+  if(issue)return fail(issue.category,issue.safeMessage,evidence);
+  if(status===401)return fail("authentication_failed","Authentication failed.",evidence);
+  if(status===403)return fail("permission_denied","Permission denied.",evidence);
+  if(status===429)return fail("rate_limited","Provider rate limited.",evidence);
+  if(status>=500)return fail("provider_unavailable","Provider temporarily unavailable.",evidence);
+  return fail("provider_rejected","Configured model was rejected.",evidence);
+ }
+ return fail("internal_error","The Agents runtime failed unexpectedly.",{cause:"unexpected_model_failure"});
 }
 export type Factories={client:(c:{apiKey:string;maxRetries:0})=>OpenAI;provider:(c:{openAIClient:OpenAI;useResponses:true})=>ModelProvider&{close?:()=>Promise<void>};runner:(c:{modelProvider:ModelProvider;tracingDisabled:true})=>Pick<Runner,"run">;agent:(c:{name:string;instructions:string;model:string;modelSettings:ModelSettings;tools?:Tool<unknown>[]})=>Agent<unknown,"text">;fetcher:typeof fetch;securityGate:ToolSecurityGate;mcpCredentials?:Map<string,string>;modelInstrumentation?:ModelTurnInstrumentation};
 const defaults:Factories={client:c=>new OpenAI(c),provider:c=>new OpenAIProvider(c),runner:c=>new Runner(c),agent:c=>new Agent(c),fetcher:fetch,securityGate:allowAllToolSecurityGate};
@@ -45,8 +57,8 @@ export async function executeOpenAIAgents(request:ExecutionRequest,credential:st
    output=result.finalOutput;
   }else output=(await runner.run(agent,request.input,{maxTurns:MAX_TURNS})).finalOutput;
   f.securityGate.assertNoFailure?.();
-  if(typeof output!=="string")throw fail("malformed_response","The Agents runtime returned no textual output.");
-  if(Buffer.byteLength(output,"utf8")>MAX_OUTPUT_BYTES)throw fail("output_too_large","The Agents runtime output exceeded the permitted size.");
+  if(typeof output!=="string")throw fail("malformed_response","The Agents runtime returned no textual output.",{cause:"provider_output_missing"});
+  if(Buffer.byteLength(output,"utf8")>MAX_OUTPUT_BYTES)throw fail("output_too_large","The Agents runtime output exceeded the permitted size.",{cause:"response_too_large"});
   return output;
  }
  catch(error){if(error instanceof RuntimeFailure)throw error;throw classify(error)}finally{await provider.close?.().catch(()=>undefined)}

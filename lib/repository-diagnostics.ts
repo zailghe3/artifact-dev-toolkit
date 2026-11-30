@@ -47,8 +47,19 @@ async function observeRepositoryAccess(session: SessionRecord) {
   const repositoryMatches = storedRepositoryMatchesPublicConfiguration(stored, publicConfig);
   let config: ReturnType<typeof getRepositoryAuthorizationConfig> | undefined; try { config = getRepositoryAuthorizationConfig(); } catch { /* safe configuration still returned */ }
   let live: Awaited<ReturnType<typeof verifyRepositoryAuthorization>> | undefined;
-  if (repositoryMatches === true && config && session.encryptedUserAccessToken && session.tokenIv && (session.userAccessTokenExpiresAt ?? 0) > Date.now()) try { live = await verifyRepositoryAuthorization({ id: session.githubId, login: session.login }, await decryptUserAccessToken(session), config); } catch { /* inconclusive */ }
-  const liveState: RepositoryDiagnostics["authorization"]["liveState"] = live?.ok ? "authorized" : live ? (live.reason === "temporary_unavailable" ? "temporarily_unavailable" : "denied") : "not_checked";
+  let liveFailure: ExecutionFailureEvidence | undefined;
+  if (repositoryMatches === true && config && session.encryptedUserAccessToken && session.tokenIv && (session.userAccessTokenExpiresAt ?? 0) > Date.now()) {
+    let cause: ExecutionFailureEvidence["cause"] = "repository_authorization_token_unreadable";
+    try {
+      const token = await decryptUserAccessToken(session);
+      cause = "unknown";
+      live = await verifyRepositoryAuthorization({ id: session.githubId, login: session.login }, token, config);
+    } catch {
+      liveFailure = {component: "worker", operation: "repository_authorization", cause};
+    }
+  }
+  const liveState: RepositoryDiagnostics["authorization"]["liveState"] = live?.ok ? "authorized" :
+    live ? (live.reason === "temporary_unavailable" ? "temporarily_unavailable" : "denied") : liveFailure ? "temporarily_unavailable" : "not_checked";
   const definitiveDenial = repositoryMatches === false || (live && !live.ok && live.reason !== "temporary_unavailable");
   let access: RepositoryAccessContext | undefined = live?.ok ? live : undefined;
   if (!access && !definitiveDenial && repositoryMatches === true && config && stored.repositoryId && stored.installationId) {
@@ -80,6 +91,7 @@ async function observeRepositoryAccess(session: SessionRecord) {
       repositoryMatches, repositoryIdPresent: Boolean(stored.repositoryId), installationIdPresent: Boolean(stored.installationId),
       liveState, ...(!live?.ok && live ? { reason: live.reason } : {}),
       ...(!live?.ok && live?.executionDiagnostic ? { executionDiagnostic: live.executionDiagnostic } : {}),
+      ...(liveFailure ? { executionDiagnostic: liveFailure } : {}),
     },
     installation: {
       state: live?.ok ? "detected" : live && live.reason === "app_access" ? "missing" : liveState === "temporarily_unavailable" ? "unavailable" : "unknown",

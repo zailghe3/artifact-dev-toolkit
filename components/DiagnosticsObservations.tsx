@@ -11,6 +11,7 @@ import { apiErrorMessage, apiRequest, ApiRequestError } from "@/lib/api-request"
 import { runnerControlStatusSchema, type RunnerControlStatus } from "@/lib/codex-runner-operational-contract";
 import type { RepositoryAuthenticationDiagnostics } from "@/lib/repository-diagnostics";
 import type { DiagnosticValues, Observation, ObservationScope } from "@/lib/diagnostic-observations";
+import { failureCauseLabel } from "@/lib/failure-cause-label";
 
 type ObservationUpdate<T> = {
   result: Observation<T>;
@@ -183,6 +184,9 @@ export function ObservationControls({ state, onRefresh, disabled }: {
 }) {
   const stale = !state.result.value && state.lastGood.value;
   const time = state.lastGood.value ? state.lastGood.observedAt : state.result.observedAt;
+  const failure = state.result.diagnostic;
+  const cause = failure?.execution?.cause ?? failure?.runner?.failureCause ?? failure?.transport??failure?.runnerCode;
+  const reference = failure?.requestId ?? failure?.runner?.incidentId;
   return (
     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
       <p role={state.result.value ? "status" : "alert"}>
@@ -190,6 +194,8 @@ export function ObservationControls({ state, onRefresh, disabled }: {
           : stale ? "Refresh failed. Last available observation was at "
           : state.result.value ? "Observed " : "Observation unavailable as of "}
         <LocalizedTime value={time} />
+        {cause && <>. {failureCauseLabel(cause)}</>}
+        {reference && <>. Reference {reference}</>}
       </p>
       {onRefresh && (
         <button type="button" className={buttonStyles.subtle} disabled={state.pending || disabled} onClick={onRefresh}>

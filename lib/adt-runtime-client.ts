@@ -1,4 +1,4 @@
-import { executionFailureEvidenceSchema, type ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
+import { executionFailureCauseSchema, executionFailureEvidenceSchema, type ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
 import { readResponseJson, ResponseJsonError } from "./bounded-json.ts";
 import { OPERATIONAL_SETTINGS_BYTES, OPERATIONAL_SETTINGS_PATH, isOperationalSettingsFailureCode, operationalSettingsFailures,
  operationalSettingsResults, type OperationalSettingsCommand, type OperationalSettingsFailureCode } from "../adt-runtime/src/operational-settings-contract.ts";
@@ -17,6 +17,7 @@ import {classifyTransportException,isLocalRuntimeTransportRejection} from "./saf
 export const ADT_RUNTIME_PROVIDER_EXECUTE_PATH="/v1/executions/provider",ADT_RUNTIME_PROVIDER_CAPABILITY="provider-execution";
 export type RuntimeProviderKind="openai-agents"|"anthropic-messages"|"work-iq-rest"|"ollama-chat";
 export const ADT_RUNTIME_PROTOCOL="adt-runtime-v1", ADT_RUNTIME_EXECUTE_PATH="/v1/executions/openai-agents", ADT_RUNTIME_LANGGRAPH_PATH="/v1/executions/langgraph-linear", ADT_RUNTIME_READINESS_PATH="/v1/readiness",ADT_RUNTIME_EXECUTION_PATH_DIAGNOSTIC_PATH="/v1/diagnostics/execution-path",ADT_RUNTIME_EXECUTION_PATH_DIAGNOSTIC_CAPABILITY="diagnostic:execution-path";
+const ADT_RUNTIME_EXECUTION_PATH_EVIDENCE_CAPABILITY="diagnostic:execution-path:evidence";
 export const ADT_RUNTIME_REDEPLOY_PATH="/v1/infrastructure/redeploy",ADT_RUNTIME_REDEPLOY_CAPABILITY="infrastructure:redeploy";
 export const ADT_RUNTIME_MCP_DISCOVER_PATH="/v1/tools/mcp/discover",ADT_RUNTIME_SECURITY_TEST_PATH="/v1/security/adrian/test",ADT_RUNTIME_ADRIAN_SECURITY_CAPABILITY="security:adrian",ADT_RUNTIME_ADRIAN_TEST_CAPABILITY="security:adrian:test";
 const encoder=new TextEncoder(),MAX_RESPONSE_BYTES=300_000,MAX_OUTPUT_BYTES=262_144;
@@ -31,7 +32,7 @@ type RuntimeFetcher=(input:string,init:RequestInit)=>Promise<Response>;
 export type RedeployTarget="runtime"|"runner";
 export type ADTRuntimeDiagnostic={configured:boolean;reachable:boolean;authenticationAccepted:boolean|null;protocolCompatible:boolean;capabilityAvailable:boolean;graphCapabilityAvailable:boolean;adrianSecurityCapabilityAvailable:boolean;adrianSecurityTestCapabilityAvailable:boolean;wrappingKeyMatches:boolean;redeployTargets?:RedeployTarget[];runtimeFreshness?:"current"|"superseded"|"unknown";runtimeRevision?:string;runtimeReleaseRevision?:number;expectedRuntimeReleaseRevision?:number;httpStatus?:number;elapsedMs:number; readinessAccepted?: boolean; readinessFailure?:ExecutionFailureEvidence; readinessRequestId?:string};
 export type ExecutionPathTarget="checkpoint"|"graph-node"|"artifact-search";
-export type ExecutionPathDiagnosticResult={target:ExecutionPathTarget;configured:boolean;endpoint?:string;responseReceived:boolean;authorityAccepted:boolean|null;backendAvailable:boolean|null;httpStatus?:number;elapsedMs:number;failureCode?:"timeout"|"network_error"|"http_401"|"http_403"|"http_409"|"http_503"|"malformed_response"|"backend_unavailable"|"authority_rejected"|"unsupported"|"not_configured"};
+export type ExecutionPathDiagnosticResult={target:ExecutionPathTarget;configured:boolean;endpoint?:string;responseReceived:boolean;authorityAccepted:boolean|null;backendAvailable:boolean|null;httpStatus?:number;elapsedMs:number;cause?:ExecutionFailureEvidence["cause"];failureCode?:"timeout"|"network_error"|"http_401"|"http_403"|"http_409"|"http_503"|"malformed_response"|"backend_unavailable"|"authority_rejected"|"unsupported"|"not_configured"};
 export type ExecutionPathDiagnosticState="available"|"unsupported"|"not_configured"|"unreachable"|"authentication_rejected"|"protocol_incompatible"|"malformed_response"|"runtime_unavailable"|"configuration_invalid";
 export type ExecutionPathDiagnostic={state:ExecutionPathDiagnosticState;results:ExecutionPathDiagnosticResult[];
  diagnostic?:{stage:"readiness"|"preparation"|"dispatch"|"response";requestId?:string;cause?:ExecutionFailureEvidence["cause"];
@@ -133,7 +134,7 @@ export async function requestRuntimeOperationalSettings<Command extends Operatio
  if (encoder.encode(body).byteLength > OPERATIONAL_SETTINGS_BYTES) return fail("validation", "runtime_settings_body_too_large");
  let headers: Awaited<ReturnType<typeof signedHeaders>>;
  try { headers = await signedHeaders(config.authSecret!, "POST", OPERATIONAL_SETTINGS_PATH, body, requestNonce); }
- catch { return fail("signing", "runtime_settings_not_configured"); }
+ catch { return fail("signing", "runtime_settings_not_configured", "request_signing_failed"); }
 
  const signal = AbortSignal.timeout(10_000);
  let response: Response;
@@ -224,7 +225,7 @@ function record(value:unknown):Record<string,unknown>{return value&&typeof value
 export function parseRuntimeRedeployTargets(value:unknown,capabilities:unknown):RedeployTarget[]{if(!Array.isArray(capabilities)||!capabilities.includes(ADT_RUNTIME_REDEPLOY_CAPABILITY)||!Array.isArray(value)||value.length>2||value.some(target=>target!=="runtime"&&target!=="runner")||new Set(value).size!==value.length)return[];return value as RedeployTarget[]}
 const boundedProtocolString=(value:unknown,max:number)=>typeof value==="string"&&value.length>=1&&value.length<=max;
 const executionTargets=new Set(["checkpoint","graph-node","artifact-search"]),executionFailures=new Set(["timeout","network_error","http_401","http_403","http_409","http_503","malformed_response","backend_unavailable","authority_rejected"]);
-function validExecutionPathResult(value:unknown){const item=record(value);return executionTargets.has(String(item.target))&&item.configured===true&&typeof item.responseReceived==="boolean"&&(typeof item.authorityAccepted==="boolean"||item.authorityAccepted===null)&&(typeof item.backendAvailable==="boolean"||item.backendAvailable===null)&&Number.isInteger(item.elapsedMs)&&Number(item.elapsedMs)>=0&&Number(item.elapsedMs)<=60_000&&(item.httpStatus===undefined||Number.isInteger(item.httpStatus)&&Number(item.httpStatus)>=100&&Number(item.httpStatus)<=599)&&(item.endpoint===undefined||boundedProtocolString(item.endpoint,2048))&&(item.failureCode===undefined||executionFailures.has(String(item.failureCode)))&&Object.keys(item).every(key=>["target","configured","endpoint","responseReceived","authorityAccepted","backendAvailable","httpStatus","elapsedMs","failureCode"].includes(key))}
+function validExecutionPathResult(value:unknown){const item=record(value);return executionTargets.has(String(item.target))&&item.configured===true&&typeof item.responseReceived==="boolean"&&(typeof item.authorityAccepted==="boolean"||item.authorityAccepted===null)&&(typeof item.backendAvailable==="boolean"||item.backendAvailable===null)&&Number.isInteger(item.elapsedMs)&&Number(item.elapsedMs)>=0&&Number(item.elapsedMs)<=60_000&&(item.httpStatus===undefined||Number.isInteger(item.httpStatus)&&Number(item.httpStatus)>=100&&Number(item.httpStatus)<=599)&&(item.endpoint===undefined||boundedProtocolString(item.endpoint,2048))&&(item.failureCode===undefined||executionFailures.has(String(item.failureCode)))&&(item.cause===undefined||item.failureCode!==undefined&&executionFailureCauseSchema.safeParse(item.cause).success)&&Object.keys(item).every(key=>["target","configured","endpoint","responseReceived","authorityAccepted","backendAvailable","httpStatus","elapsedMs","failureCode","cause"].includes(key))}
 function validApprovalResult(result:Record<string,unknown>){return boundedProtocolString(result.nodeId,256)&&boundedProtocolString(result.activationId,256)&&boundedProtocolString(result.interruptId,256)&&boundedProtocolString(result.message,2000)&&(result.message as string).trim()===(result.message as string)&&typeof result.text==="string"&&encoder.encode(result.text).byteLength<=MAX_OUTPUT_BYTES}
 export function parseAdrianTestDiagnostic(value:unknown,outerCode?:string):AdrianTestDiagnostic|undefined{const item=record(value),keys=Object.keys(item);if(keys.some(key=>!["stage","safeCode","elapsedMs","httpStatus","websocketCloseCode","policyMode"].includes(key))||!adrianTestStages.has(item.stage as AdrianTestDiagnostic["stage"])||!adrianTestCodes.has(item.safeCode as AdrianTestSafeCode)||!Number.isInteger(item.elapsedMs)||(item.elapsedMs as number)<0||(item.elapsedMs as number)>ADRIAN_TEST_DIAGNOSTIC_MAX_ELAPSED_MS||(item.httpStatus!==undefined&&(!Number.isInteger(item.httpStatus)||(item.httpStatus as number)<100||(item.httpStatus as number)>599))||(item.websocketCloseCode!==undefined&&(!Number.isInteger(item.websocketCloseCode)||(item.websocketCloseCode as number)<1000||(item.websocketCloseCode as number)>4999))||(item.policyMode!==undefined&&!adrianPolicyModes.has(item.policyMode as NonNullable<AdrianTestDiagnostic["policyMode"]>))||(outerCode?.startsWith("adrian_")&&item.safeCode!==outerCode))return undefined;return{stage:item.stage as AdrianTestDiagnostic["stage"],safeCode:item.safeCode as AdrianTestSafeCode,elapsedMs:item.elapsedMs as number,...(item.httpStatus===undefined?{}:{httpStatus:item.httpStatus as number}),...(item.websocketCloseCode===undefined?{}:{websocketCloseCode:item.websocketCloseCode as number}),...(item.policyMode===undefined?{}:{policyMode:item.policyMode as NonNullable<AdrianTestDiagnostic["policyMode"]>})}}
 function parseSafeError(value:unknown){const wire=record(value),error=record(wire.error);if(wire.protocolVersion!==ADT_RUNTIME_PROTOCOL||wire.ok!==false||!knownCodes.has(error.code as RuntimeErrorCode)||!knownCategories.has(error.category as FailureCategory)||typeof error.safeMessage!=="string"||encoder.encode(error.safeMessage).byteLength>512||error.retryable!==false||typeof error.providerExecutionEntered!=="boolean")return undefined;const code=error.code as RuntimeErrorCode;return{
@@ -428,7 +429,10 @@ export class RemoteProviderRuntime implements AgentRuntime{
     {stage:"readiness",requestId:transport?.clientRequestId,runtimeCode:error.runtimeCode,cause:error.executionEvidence?.cause??transport?.reason,
      httpStatus:transport?.httpStatus,elapsedMs:transport?.elapsedMs});
   }
-  if(!(record(ready.value).capabilities as unknown[]).includes(ADT_RUNTIME_EXECUTION_PATH_DIAGNOSTIC_CAPABILITY))return result("unsupported","unsupported");
+  const capabilities=record(ready.value).capabilities as unknown[];
+  if(!capabilities.includes(ADT_RUNTIME_EXECUTION_PATH_DIAGNOSTIC_CAPABILITY))return result("unsupported","unsupported");
+  const capability=capabilities.includes(ADT_RUNTIME_EXECUTION_PATH_EVIDENCE_CAPABILITY)?
+   ADT_RUNTIME_EXECUTION_PATH_EVIDENCE_CAPABILITY:ADT_RUNTIME_EXECUTION_PATH_DIAGNOSTIC_CAPABILITY;
   const selected=names.filter(target=>this.config.diagnosticTargets?.[target]);
   if(!this.config.diagnosticAuthority)return result("configuration_invalid",undefined,{stage:"preparation"});
   const requestId=nonce();
@@ -436,7 +440,7 @@ export class RemoteProviderRuntime implements AgentRuntime{
   try{
    const targets=Object.fromEntries(await Promise.all(selected.map(async target=>[target,{
     url:this.config.diagnosticTargets![target]!,authority:await this.config.diagnosticAuthority!(target)}])));
-   body=JSON.stringify({protocolVersion:ADT_RUNTIME_PROTOCOL,capability:ADT_RUNTIME_EXECUTION_PATH_DIAGNOSTIC_CAPABILITY,requestId,targets});
+   body=JSON.stringify({protocolVersion:ADT_RUNTIME_PROTOCOL,capability,requestId,targets});
    headers=await signedHeaders(this.config.authSecret,"POST",ADT_RUNTIME_EXECUTION_PATH_DIAGNOSTIC_PATH,body,requestId);
   }catch{return result("configuration_invalid",undefined,{stage:"preparation",requestId})}
   const started=Date.now(),signal=AbortSignal.timeout(20_000);
@@ -464,7 +468,7 @@ export class RemoteProviderRuntime implements AgentRuntime{
      new Set(results.map(item=>item.target)).size!==results.length)
    return result("malformed_response","malformed_response",observe("response_schema_invalid"));
   const received=new Map((results as ExecutionPathDiagnosticResult[]).map(item=>[item.target,item]));
-  return {state:"available",results:names.map(target=>received.get(target)??empty(target))};
+  return {state:"available",results:names.map(target=>received.get(target)??empty(target)),diagnostic:observe()};
  }
  async discoverProviderModels(configuration:unknown,credential?:string):Promise<string[]>{
   const policy=requireProviderConnectionType("ollama-chat");let safeConfiguration;try{safeConfiguration=normalizeProviderSafeConfiguration(policy,configuration)!;if(safeConfiguration.authMode==="bearer"?typeof credential!=="string"||!credential.trim()||credential.length>8192:credential!==undefined)throw Error()}catch{throw failure("configuration_invalid","Ollama commissioning configuration is invalid.")}

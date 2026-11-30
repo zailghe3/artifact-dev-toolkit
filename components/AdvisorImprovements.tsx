@@ -32,7 +32,9 @@ function ProposalFailure({ value }: { value: unknown }) {
     {failure.secondaryCause && ` ${failureCauseLabel(failure.secondaryCause)}.`}</p>;
 }
 
-function EvidenceObservation({ evidence }: { evidence: ImplementationEvidence }) {
+type BrowserEvidence = ImplementationEvidence & {observationFailures?: {checks?: ExecutionFailureEvidence; files?: ExecutionFailureEvidence}};
+
+function EvidenceObservation({ evidence }: { evidence: BrowserEvidence }) {
   const pull = "pullRequestNumber" in evidence ? evidence : undefined;
   return <div className="space-y-1 break-words text-sm">
     <p>Git revision <code>{evidence.head}</code></p>
@@ -41,7 +43,9 @@ function EvidenceObservation({ evidence }: { evidence: ImplementationEvidence })
       <p>Implementation Run {pull.codeRunStatus} · Pull request #{pull.pullRequestNumber} {pull.merged ? "merged" : pull.state}</p>
       <p>{pull.checks === null ? "GitHub checks unavailable." : `Observed ${pull.checks.length}${pull.totalChecks == null ? "" : ` of ${pull.totalChecks}`} GitHub checks. ${pull.checkCoverage === "truncated" ? "Coverage is incomplete." : pull.checkCoverage === "complete" ? "Reported check runs covered." : "Coverage was unrecorded."}`}</p>
       {Boolean(pull.checks?.length) && <ul className="list-disc ps-5">{pull.checks?.map((check, index) => <li key={`${check.name}-${index}`}>{check.name} · {check.conclusion ?? check.status}</li>)}</ul>}
+      <ProposalFailure value={pull.observationFailures?.checks}/>
       {pull.fileCoverage && <details><summary>Changed files · {pull.fileCoverage}</summary>
+        <ProposalFailure value={pull.observationFailures?.files}/>
         <ul className="list-disc ps-5">{pull.changedFiles?.map(file => <li key={file.path}>{file.path} · {file.status} · +{file.additions} −{file.deletions}</li>)}</ul>
       </details>}
     </>}
@@ -100,7 +104,7 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
   const [correction, setCorrection] = useState<string>();
   const [mode, setMode] = useState<AttemptMode>();
   const [freshness, setFreshness] = useState<Record<string, ImplementationEvidence | null>>({});
-  const [observed, setObserved] = useState<{ attempt: string | null; revision: number; criteria: string[]; data: ImplementationEvidence }>();
+  const [observed, setObserved] = useState<{ attempt: string | null; revision: number; criteria: string[]; data: BrowserEvidence }>();
   const [verifier, setVerifier] = useState("advisor-verification");
   const [verificationDraft, setVerificationDraft] = useState<{ id: string; value: VerificationDraft }>();
   const [results, setResults] = useState<VerificationResult[]>([]);
@@ -168,7 +172,7 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
     if (!detail) return;
     const url = detailAt(detail.id);
     const [data, accepted] = await Promise.all([
-      conversationRequest<ImplementationEvidence>(`${url}&${requestId ? `attempt=${requestId}` : "definitionEvidence=1"}`),
+      conversationRequest<BrowserEvidence>(`${url}&${requestId ? `attempt=${requestId}` : "definitionEvidence=1"}`),
       conversationRequest<WorkflowProposal>(`${url}&revision=${revision}`),
     ]);
     if (accepted.kind !== "improvement-proposal") return;

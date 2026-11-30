@@ -5,7 +5,7 @@ import { agentDigest } from "./agent-journal.ts";
 import { assertNoSecrets } from "./artifact-repository.ts";
 import type { GitHubKnowledgeRepository } from "./advisor-knowledge-repository.ts";
 import { knowledgeCandidates, knowledgeExcerpt, knowledgePage, searchKnowledge, type KnowledgeEntry, type KnowledgeQuery } from "./advisor-knowledge.ts";
-import { KNOWLEDGE_CHUNK_VERSION, classifyKnowledgeFailure, knowledgeFailureSchema,type KnowledgeFailure,type KnowledgeIndexStatus } from "../adt-runtime/src/knowledge-search-contract.ts";
+import { KNOWLEDGE_CHUNK_VERSION, classifyKnowledgeFailure, knowledgeExecutionEvidence, knowledgeFailureSchema,type KnowledgeFailure,type KnowledgeIndexStatus } from "../adt-runtime/src/knowledge-search-contract.ts";
 import type { KnowledgeEmbedder } from "./knowledge-embeddings.ts";
 
 function storedFailure(raw:unknown){
@@ -258,8 +258,8 @@ export class KnowledgeSearchIndex {
 
   read(id: string) { return this.source.read(id); }
 
-  async search(query: KnowledgeQuery) {
-    if (query.id) return this.source.search(query);
+  async search(query: KnowledgeQuery, includeDiagnostics = false) {
+    if (query.id) return this.source.search(query, includeDiagnostics);
     let snapshot: Awaited<ReturnType<KnowledgeSearchIndex["sync"]>>;
     try {
       snapshot = await this.sync();
@@ -268,7 +268,7 @@ export class KnowledgeSearchIndex {
       try {
         return { ...await this.source.search(query), retrieval: { mode: "lexical", semantic: "index_unavailable", reason: "index_refresh_failed", failure } };
       } catch(fallbackError) {
-        const {stage:_,...primary}=failure;
+        const primary=knowledgeExecutionEvidence(failure);
         const secondary=classifyKnowledgeFailure(fallbackError,"repository","knowledge_repository_read_failed");
         throw Object.assign(new Error("knowledge_unavailable"),{
           executionEvidence:{...primary,secondaryCause:primary.secondaryCause??secondary.cause},

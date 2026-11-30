@@ -19,9 +19,9 @@ export async function GET(request: Request) {
         checkedAt: new Date().toISOString(),
         redeployTargets: [],
         components: {
-          worker: { state: "unknown", unknownReason: "github_access_unavailable" },
-          runtime: { state: "unknown", unknownReason: "github_access_unavailable" },
-          runner: { state: "unknown", unknownReason: "github_access_unavailable" },
+          worker: { state: "unknown", unknownReason: "observation_unavailable" },
+          runtime: { state: "unknown", unknownReason: "observation_unavailable" },
+          runner: { state: "unknown", unknownReason: "observation_unavailable" },
         },
       },
       { headers: noStoreHeaders },

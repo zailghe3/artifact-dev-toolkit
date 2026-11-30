@@ -1,9 +1,10 @@
 import type { GitReference, GitReferences, ReferenceOption } from "../adt-runtime/src/conversation-reference-contract.ts";
 import type { RepositoryAccessContext } from "./repository-authorization.ts";
 import { getArtifacts } from "./artifacts.ts";
-import { createArtifactRepository, getArtifactRepositoryBackend } from "./artifact-repository.ts";
+import { artifactReadDiagnostic, ArtifactRepositoryContentError, ArtifactRepositoryUnavailableError, createArtifactRepository, getArtifactRepositoryBackend } from "./artifact-repository.ts";
 import { createKnowledgeRepository } from "./advisor-knowledge-services.ts";
 import { createWorkflowDefinitionRepository } from "./workflow-services.ts";
+import { GitHubDefinitionFailure } from "./github-definition-response.ts";
 
 function bounded(text: string, max: number) {
   const encoded = new TextEncoder().encode(text);
@@ -26,7 +27,13 @@ async function currentArtifacts(access: RepositoryAccessContext, references: Git
 export async function authorizeHistoricalGitReferences(access: RepositoryAccessContext, references: GitReference[]) {
   if (!references.length) return;
   const definitions = createWorkflowDefinitionRepository(access);
-  const artifacts = await currentArtifacts(access, references).catch(() => undefined);
+  const artifacts = await currentArtifacts(access, references).catch(error => {
+    if (error instanceof ArtifactRepositoryContentError || error instanceof ArtifactRepositoryUnavailableError) {
+      const evidence = artifactReadDiagnostic(error);
+      throw new GitHubDefinitionFailure("conversation_reference_lookup_unavailable", evidence?.cause??"github_unavailable", false, evidence?.upstreamStatus);
+    }
+    throw error;
+  });
   const unique = new Map(references.map(reference => [`${reference.kind}:${reference.id}`, reference]));
   await Promise.all(Array.from(unique.values(), async ({ kind, id }) => {
     const resource = await (async () => {
@@ -36,7 +43,7 @@ export async function authorizeHistoricalGitReferences(access: RepositoryAccessC
         case "agent": return definitions.getAgent(id);
         case "workflow": return definitions.getWorkflow(id);
       }
-    })().catch(() => undefined);
+    })();
     if (!resource) throw new Error("conversation_historical_reference_unavailable");
   }));
 }

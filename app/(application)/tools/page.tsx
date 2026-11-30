@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import { AsyncContent } from "@/components/AsyncContent";
 import { ContentLoading } from "@/components/ContentLoading";
 import Link from "next/link";
+import { failureCauseLabel } from "@/lib/failure-cause-label";
 import { PageHeader, EmptyState } from "@/components/Ui";
 import { McpServerActions } from "@/components/McpServerActions";
 import { requireRepositoryAccess } from "@/lib/auth";
@@ -24,6 +25,7 @@ export default async function Page() {
                   </h2>
                   <p className="text-sm text-muted-foreground">MCP · Streamable HTTP · {definition.authentication.mode === "bearer" ? "Bearer token configured" : "No authentication"}</p>
                   <p className="text-sm">{policyAuthority.verified ? "Policy authority verified" : "Policy authority unverified — administrator review required"}</p>
+                  {policyAuthority.failure && <p role="status" className="text-sm">{failureCauseLabel(policyAuthority.failure.cause)}.</p>}
                   <p className="mb-3 text-sm text-muted-foreground">{definition.catalogue ? `${definition.catalogue.tools.length} tools · refreshed ${definition.catalogue.refreshedAt}` : "Not discovered"}</p>
                   {definition.catalogue?.tools.map(tool => <div key={tool.name}><strong>{tool.name}</strong>{tool.description && <span> — {tool.description}</span>}</div>)}
                   <McpServerActions id={definition.id} fileSha={fileSha} />

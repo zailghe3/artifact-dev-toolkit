@@ -17,7 +17,7 @@ export default async function Page() {
       <PageHeader title="Workflow runs" description="Review current and completed Workflow executions." />
       <Suspense fallback={<ContentLoading label="Loading Workflow runs" />}>
         <AsyncContent data={history} failure="Workflow runs could not be loaded.">
-          {history => history.status === "unavailable" ? <WorkflowServiceUnavailable retryPath="/workflows/runs" />
+          {history => history.status === "unavailable" ? <WorkflowServiceUnavailable retryPath="/workflows/runs" observation={history.observation} />
             : history.runs.length ? <WorkflowRunsTable runs={history.runs.map(run => ({
             id: run.id, workflowName: workflowRunName(run), status: run.status, createdAt: run.createdAt,
             startedAt: run.startedAt, completedAt: run.completedAt, currentStepId: run.currentStepId,

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { transportReasons } from "./transport-diagnostics.ts";
 
-const postgresFailureCauseSchema = z.enum([
+export const postgresFailureCauseSchema = z.enum([
  "postgres_connection_failed", "postgres_permission_denied", "postgres_query_failed", "postgres_transaction_failed", "postgres_timeout",
 ]);
 export type PostgresFailureCause = z.infer<typeof postgresFailureCauseSchema>;
@@ -10,6 +10,25 @@ export const postgresOperationFailure = Symbol.for("adt.postgres-operation-failu
 export function recordedPostgresFailureCause(error: unknown): PostgresFailureCause | undefined {
  if (error instanceof Error && postgresOperationFailure in error && error[postgresOperationFailure] === true && "code" in error)
   return postgresFailureCauseSchema.safeParse(error.code).data;
+}
+
+export async function reconcilePostgresWrite<T>(primary: unknown, read: () => Promise<T>): Promise<T> {
+ try { return await read(); }
+ catch (failure) {
+  const cause = recordedPostgresFailureCause(primary);
+  const secondary = recordedPostgresFailureCause(failure);
+  if (!cause) throw secondary ? failure : primary;
+  throw Object.assign(new Error(cause), {
+   code: cause,
+   [postgresOperationFailure]: true,
+   executionEvidence: {
+    component: "adt_runtime",
+    cause,
+    outcome: "unconfirmed",
+    secondaryCause: secondary ?? "workflow_reconciliation_read_failed",
+   } satisfies ExecutionFailureEvidence,
+  });
+ }
 }
 
 export const repositoryBrokerCauseSchema = z.enum([
@@ -55,11 +74,14 @@ export const executionFailureCauseSchema = z.enum([
  "security_profile_definition_delete_failed",
  "knowledge_index_head_changed", "knowledge_index_refresh_failed", "knowledge_index_query_failed",
  "knowledge_index_write_failed", "knowledge_index_recovery_failed", "embedding_configuration_invalid", "embedding_connection_unavailable",
+ "knowledge_library_limit",
  "embedding_request_failed", "query_rejected_by_secret_safety",
  "invalid_front_matter", "invalid_metadata", "invalid_body", "artifact_tree_truncated", "work_iq_content_policy_rejected",
  "provider_stream_incomplete", "provider_stream_rejected", "provider_stream_invalid_encoding",
  "provider_output_missing", "provider_execution_failed", "provider_execution_incomplete", "provider_execution_cancelled",
- "repository_authorization_storage_failed",
+ "provider_turn_limit", "provider_refusal", "provider_configuration_invalid",
+ "workflow_reconciliation_read_failed",
+ "repository_authorization_storage_failed", "repository_authorization_token_unreadable",
  "catalogue_generation_read_failed", "catalogue_generation_invalid", "catalogue_pointer_read_failed", "catalogue_chunk_read_failed",
  "catalogue_snapshot_invalid", "catalogue_chunk_write_failed", "catalogue_pointer_write_failed", "catalogue_generation_changed",
  "catalogue_revision_changed", "catalogue_revision_verification_failed",

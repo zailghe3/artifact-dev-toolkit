@@ -28,13 +28,14 @@ import {
   createDeniedAuthorizationRecord,
   createRepositoryAuthorizationRecord,
   getRepositoryAuthorizationConfig,
+  repositoryAuthorizationRequestDiagnostic,
   storedAuthorizationMatchesConfig,
   shouldRetainUserToken,
   verifyRepositoryAuthorization,
   type RepositoryAccessContext,
   type RepositoryAuthorizationStatus,
 } from "@/lib/repository-authorization";
-import { createPkceChallenge, githubHeaders, githubJson } from "@/lib/github-app";
+import { createPkceChallenge, GitHubResponseShapeError, githubHeaders, githubJson } from "@/lib/github-app";
 import { getOAuthExchangeConfig, getSessionSecurityConfig, validateProductionAuthReadiness, validateTokenEncryptionKey } from "@/lib/auth-configuration";
 import { getPublicRepositoryConfiguration, storedRepositoryMatchesPublicConfiguration } from "@/lib/public-repository-configuration";
 import { browserMutationRejection } from "@/lib/request-origin";
@@ -131,19 +132,24 @@ export async function exchangeGitHubCode(code: string, pkceVerifier: string) {
   const { clientId, clientSecret } = getOAuthExchangeConfig();
   const config = getRepositoryAuthorizationConfig();
   let userAccessToken: string, userTokenExpiresAt: number;
+  function failure(error:unknown,category:"token_exchange"|"identity_lookup"){
+    return Object.assign(new Error("oauth_flow_failed"),{category,executionEvidence:repositoryAuthorizationRequestDiagnostic(error)});
+  }
   try {
     const value = await githubJson<{ access_token?: unknown; expires_in?: unknown }>(fetch, "https://github.com/login/oauth/access_token", {
       method: "POST", headers: { accept: "application/json", "content-type": "application/json" },
       body: JSON.stringify({ client_id: clientId, client_secret: clientSecret, code, code_verifier: pkceVerifier }),
     });
-    if (typeof value?.access_token !== "string" || !value.access_token || value.access_token.length > 2048 || /[^\x21-\x7e]/.test(value.access_token)) throw new Error();
+    if (typeof value?.access_token !== "string" || !value.access_token || value.access_token.length > 2048 || /[^\x21-\x7e]/.test(value.access_token)) throw new GitHubResponseShapeError();
     userAccessToken = value.access_token;
     const expiresIn = typeof value.expires_in === "number" && Number.isFinite(value.expires_in) ? value.expires_in : sessionTtlSeconds;
     userTokenExpiresAt = Date.now() + Math.max(1, Math.min(expiresIn, sessionTtlSeconds)) * 1000;
-  } catch { throw Object.assign(new Error("oauth_flow_failed"), { category: "token_exchange" }); }
+  } catch(error) { throw failure(error,"token_exchange"); }
   let user: GitHubUser;
-  try { user = validateGitHubUser(await githubJson(fetch, "https://api.github.com/user", { headers: githubHeaders(userAccessToken) })); }
-  catch { throw Object.assign(new Error("oauth_flow_failed"), { category: "identity_lookup" }); }
+  try {
+    const identity=await githubJson(fetch, "https://api.github.com/user", { headers: githubHeaders(userAccessToken) });
+    try {user=validateGitHubUser(identity);}catch{throw new GitHubResponseShapeError();}
+  } catch(error) { throw failure(error,"identity_lookup"); }
   const repositoryAuthorization = await verifyRepositoryAuthorization(user, userAccessToken, config);
   return { user, repositoryAuthorization, userAccessToken, userTokenExpiresAt };
 }

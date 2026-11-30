@@ -66,7 +66,30 @@ export class ManagedRepositoryService{
  constructor(environments:RunnerEnvironment[],workspaceRoot:string,options:{stateRoot?:string;execGit?:ExecGit;remote?:(r:ManagedRepositoryConfiguration)=>string;prepareBoundary?:(name:string)=>void}={}){this.environments=environments;this.workspaceRoot=workspaceRoot;this.stateRoot=options.stateRoot??"/data/repositories";this.remote=options.remote??(r=>`https://github.com/${encodeURIComponent(r.owner)}/${encodeURIComponent(r.repo)}.git`);this.prepareBoundary=options.prepareBoundary;this.runGit=options.execGit??this.git.bind(this)}
  private serialize<T>(operation:()=>Promise<T>){const result=this.operations.then(operation,operation);this.operations=result.then(()=>{},()=>{});return result}
  private environment(key:unknown):RunnerEnvironment&{repository:ManagedRepositoryConfiguration}{if(typeof key!=="string"||!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(key))throw new SafeError("invalid_request",400);const environment=this.environments.find(v=>v.key===key);if(!environment?.enabled||!environment.repository)throw new SafeError("managed_environment_unavailable",409);return environment as RunnerEnvironment&{repository:ManagedRepositoryConfiguration}}
- private async contained(path:string,rootPath:string,allowMissing=false){const root=await realpath(rootPath);let candidate:string;try{candidate=await realpath(path)}catch{if(!allowMissing)throw new SafeError("repository_state_invalid",409);const parent=await realpath(dirname(path));candidate=join(parent,path.slice(dirname(path).length+1))}const rel=relative(root,candidate);if(rel===""||(!isAbsolute(rel)&&rel!==".."&&!rel.startsWith(`..${sep}`)))return candidate;throw new SafeError("workspace_outside_root",400)}
+ private async contained(path:string,rootPath:string,allowMissing=false){
+  let root:string,candidate:string;
+  try{
+   root=await realpath(rootPath);
+   try{candidate=await realpath(path)}
+   catch(error){
+    if(!allowMissing||filesystemFailure(error)!=="filesystem_missing")throw error;
+    const exists=await lstat(path).then(()=>true,failure=>{
+     if(filesystemFailure(failure)!=="filesystem_missing")throw failure;
+     return false;
+    });
+    if(exists)throw error;
+    const parent=dirname(path);
+    candidate=join(await realpath(parent),path.slice(parent.length+1));
+   }
+  }catch(error){
+   throw new SafeError("repository_state_invalid",409,{
+    origin:"repository_manager",failureCause:filesystemFailure(error)??"repository_state_invalid",
+   });
+  }
+  const rel=relative(root,candidate);
+  if(rel===""||(!isAbsolute(rel)&&rel!==".."&&!rel.startsWith(`..${sep}`)))return candidate;
+  throw new SafeError("workspace_outside_root",400);
+ }
  private paths(environment:RunnerEnvironment,id:string){const control=join(this.stateRoot,environment.key),task=join(control,"tasks",id),staging=join(control,"tasks",`.preparing-${id}`);return{workspaceRoot:environment.cwd,worktree:join(environment.cwd,"tasks",id),control,mirror:join(control,"mirror.git"),tasks:join(control,"tasks"),task,gitDir:join(task,"git"),record:join(task,"record.json"),staging,stagingGitDir:join(staging,"git"),stagingRecord:join(staging,"record.json")}}
  private async provisionManagedRoot(environment:RunnerEnvironment){
   if(environment.cwd.split(sep).some(part=>part===".."||part==="."))throw new SafeError("workspace_outside_root",400);

@@ -19,7 +19,7 @@ export async function GET(request:Request){
    if(error instanceof RuntimeManagementError&&error.code==="permission_denied")return knowledgeError(error);
    const failure=knowledgeRuntimeFailure(error);
    try {
-    result={...await createKnowledgeRepository(auth.access).search(query),retrieval:{mode:"lexical",semantic:"runtime_unavailable",failure}};
+    result={...await createKnowledgeRepository(auth.access).search(query,true),retrieval:{mode:"lexical",semantic:"runtime_unavailable",failure}};
    } catch(fallbackError) {
     return knowledgeError(error,classifyKnowledgeFailure(fallbackError,"repository","knowledge_repository_read_failed").cause);
    }

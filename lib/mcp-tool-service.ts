@@ -4,12 +4,19 @@ import {approvalPolicySchema} from "../adt-runtime/src/agent-contract.ts";
 import {recordedPostgresFailureCause} from "../adt-runtime/src/provider-execution.ts";
 import {mcpCatalogueToolSchema,mcpServerDefinitionSchema,safeMcpServer,type McpServerDefinition} from "./tool-definitions.ts";
 import type {ToolDefinitionRepository} from "./tool-definition-repository.ts";
-import {compensateCredentialFailure,type D1ProviderCredentialVault} from "./provider-credential-vault.ts";
+import {compensateCredentialFailure,vaultFailureEvidence,type D1ProviderCredentialVault} from "./provider-credential-vault.ts";
 import {z} from "zod";
 
 type Vault=Pick<D1ProviderCredentialVault,"create"|"hasCredential"|"delete"|"ensureMcpServerCredentialBinding"|"rotateMcpServerCredential"|"replaceMcpServerCredentialBinding"|"restoreMcpServerCredentialBinding"|"revokeMcpServerCredentialBinding"|"currentMcpServerCredentialBinding">;
 export const mcpServerInputSchema=z.object({id:mcpServerDefinitionSchema.shape.id,name:mcpServerDefinitionSchema.shape.name,endpointUrl:mcpServerDefinitionSchema.shape.endpointUrl,authenticationMode:z.enum(["none","bearer"]),bearerToken:z.string().max(8192).optional(),toolPolicies:z.record(z.string(),approvalPolicySchema).optional()}).strict();
-const cleanupSecret=async(vault:Vault,secretId:string|undefined)=>{if(secretId)await vault.delete(secretId).catch(()=>undefined)};
+async function cleanupSecret(vault:Vault,secretId:string|undefined){
+ if(!secretId)return;
+ try{await vault.delete(secretId)}
+ catch(error){
+  const {cause,secondaryCause}=vaultFailureEvidence(error,"vault_compensation_failed");
+  console.error(JSON.stringify({event:"mcp_detached_credential_cleanup_failed",cause,secondaryCause}));
+ }
+}
 
 async function createMcpServerUnchecked(repositoryId:number,input:z.infer<typeof mcpServerInputSchema>,repo:ToolDefinitionRepository,vault:Vault){
  const value=mcpServerInputSchema.parse(input);let ref:string|undefined;if(value.authenticationMode==="bearer"){if(!value.bearerToken?.trim())throw new Error("credential_required");ref=await vault.create(value.bearerToken)}

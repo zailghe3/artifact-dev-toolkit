@@ -7,7 +7,7 @@ import { noStoreHeaders } from "@/lib/auth-core";
 import { readBoundedJson } from "@/lib/bounded-json";
 import { createKnowledgeProposalStore } from "@/lib/advisor-knowledge-services";
 import { artifactPreview, definitionPreview, publishDefinitionProposal, reconcileArtifactProposal, reconcileDefinitionProposal,
-  renewProposalBaseline, launchImplementation, observeDefinition, observeImplementation, observeRecordedVerification,
+  renewProposalBaseline, launchImplementation, observeDefinition, inspectImplementationEvidence, observeRecordedVerification,
   proposalOperation, publishArtifactProposal, verifyImplementation, launchVerification, acceptVerification, findVerificationRecord,
   findImplementationAttempt } from "@/lib/workflow-proposal-services";
 import type { WorkflowProposal } from "../../../../adt-runtime/src/advisor-proposal-contract";
@@ -91,7 +91,7 @@ export async function GET(request: Request) {
     if (params.has("definitionEvidence")) return json(await observeDefinition(auth.access, detail));
     if (params.has("attempt")) {
       const attempt = await findImplementationAttempt(auth.access, detail, z.uuid().parse(params.get("attempt")));
-      return json(await observeImplementation(auth.access, detail, attempt));
+      return json(await inspectImplementationEvidence(auth.access, detail, attempt));
     }
     if (params.has("verificationHead")) {
       const record = await findVerificationRecord(auth.access, detail, z.uuid().parse(params.get("verificationHead")));

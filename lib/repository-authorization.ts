@@ -55,9 +55,10 @@ function classify(error: unknown): RepositoryAuthorizationFailureReason {
   return "configuration";
 }
 
-function requestDiagnostic(error: unknown): ExecutionFailureEvidence | undefined {
+export function repositoryAuthorizationRequestDiagnostic(error: unknown): ExecutionFailureEvidence | undefined {
   const context = { component: "github", operation: "repository_authorization" } as const;
-  if (error instanceof GitHubHttpError) return { ...context, cause: "http_rejected", upstreamStatus: error.status };
+  if (error instanceof GitHubHttpError) return { ...context,
+    cause: error.status >= 300 && error.status < 400 ? "unexpected_redirect" : "http_rejected", upstreamStatus: error.status };
   if (error instanceof GitHubRequestTimeoutError) return { ...context, cause: "timeout" };
   if (error instanceof ResponseJsonError) return { ...context, cause: error.causeCode, upstreamStatus: error.upstreamStatus };
   if (error instanceof GitHubResponseShapeError) return { ...context, cause: "response_schema_invalid" };
@@ -91,7 +92,7 @@ export async function verifyRepositoryAuthorization(user: { id: number; login: s
   } catch (error) {
     if (error instanceof AuthenticationConfigurationError) throw error;
     const reason = classify(error);
-    const executionDiagnostic = reason === "temporary_unavailable" ? requestDiagnostic(error) : undefined;
+    const executionDiagnostic = reason === "temporary_unavailable" ? repositoryAuthorizationRequestDiagnostic(error) : undefined;
     return { ok: false, reason, message: repositoryAccessDeniedMessages[reason], temporary: reason === "temporary_unavailable",
       ...(executionDiagnostic ? { executionDiagnostic } : {}) };
   }

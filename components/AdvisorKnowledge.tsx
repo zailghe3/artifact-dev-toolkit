@@ -11,16 +11,24 @@ import {KnowledgeIndexStatusPanel} from "@/components/KnowledgeIndexStatus";
 import type {KnowledgeOverlap} from "@/lib/advisor-knowledge-services";
 import type {KnowledgeProposal} from "@/lib/advisor-knowledge-proposals";
 
-type DisplayEntry=KnowledgeEntry & {lifecycle?:KnowledgeLifecycle;applicability?:string};
+type DisplayEntry=KnowledgeEntry & {lifecycle?:KnowledgeLifecycle;applicability?:string;relationshipFailure?:KnowledgeFailure};
 type Summary=Omit<DisplayEntry,"body">&{excerpt:string};
 const initialDocument=():KnowledgeDocument=>({metadata:{id:`knowledge-${crypto.randomUUID()}`,title:"",type:"finding",status:"active",tags:[],workflowIds:[],agentIds:[],runIds:[],related:[],supersedes:[],evidence:[]},body:""});
 type Retrieval = { mode: string; semantic: string; failure?: KnowledgeFailure };
 function request<T>(url:string,body?:unknown):Promise<T>{
  return apiRequest<T>(url,body===undefined?undefined:{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
 }
+function KnowledgeReadFailure({value}:{value:unknown}) {
+ const cause=knowledgeFailureSchema.safeParse(value).data;
+ if(!cause)return null;
+ return <p className="text-sm" role="status">{failureCauseLabel(cause.cause)}
+  {cause.upstreamStatus?` (HTTP ${cause.upstreamStatus})`:""}.
+  {cause.secondaryCause&&` ${failureCauseLabel(cause.secondaryCause)}.`}</p>;
+}
 export function AdvisorKnowledge({initialProposalId="",initialEntryId=""}:{initialProposalId?:string;initialEntryId?:string}){
  const [retrieval,setRetrieval]=useState<Retrieval>();
  const [overlap,setOverlap]=useState<KnowledgeOverlap[]|null>();
+ const [overlapFailure,setOverlapFailure]=useState<KnowledgeFailure>();
  const [evidenceText,setEvidenceText]=useState("[]"),[entryId,setEntryId]=useState("");
  const [query,setQuery]=useState(""),[type,setType]=useState(""),[status,setStatus]=useState(""),[tags,setTags]=useState(""),[workflow,setWorkflow]=useState(""),[agent,setAgent]=useState("");
  const [workflowRevision,setWorkflowRevision]=useState(""),[agentRevision,setAgentRevision]=useState("");
@@ -28,7 +36,7 @@ export function AdvisorKnowledge({initialProposalId="",initialEntryId=""}:{initi
  const [document,setDocument]=useState<KnowledgeDocument>(initialDocument),[proposal,setProposal]=useState<KnowledgeProposal>(),[entry,setEntry]=useState<DisplayEntry>(),[expectedSha,setExpectedSha]=useState<string|null>(null),[editing,setEditing]=useState(false),[reviewToken,setReviewToken]=useState(""),[reviewed,setReviewed]=useState<KnowledgeProposal>(),[confirmed,setConfirmed]=useState(false),[pending,setPending]=useState(false),[error,setError]=useState(""),[message,setMessage]=useState("");
  const openProposal=useCallback((p:KnowledgeProposal)=>{setProposal(p);setDocument(p.document);setEvidenceText(JSON.stringify(p.document.metadata.evidence,null,2));setExpectedSha(p.expectedSha);setEditing(true);setEntry(undefined);setReviewToken("");setReviewed(undefined);setConfirmed(false);setError("");setMessage("")},[]);
  const refreshProposals=useCallback(async()=>{const value=await request<{proposals:KnowledgeProposal[]}>("/api/advisor/knowledge/proposals");setProposals(value.proposals);return value.proposals},[]);
- useEffect(()=>{let active=true;void request<{proposals:KnowledgeProposal[]}>("/api/advisor/knowledge/proposals").then(value=>{if(!active)return;setProposals(value.proposals);const p=value.proposals.find(p=>p.id===initialProposalId);if(p)openProposal(p);else if(initialProposalId)void request<KnowledgeProposal>(`/api/advisor/knowledge/proposals/${encodeURIComponent(initialProposalId)}`).then(item=>{if(active)openProposal(item)},()=>{if(active)setError("The selected proposal could not be loaded.")})}).catch(()=>{if(active)setError("Proposals could not be loaded.")});return()=>{active=false}},[initialProposalId,openProposal]);
+ useEffect(()=>{let active=true;void request<{proposals:KnowledgeProposal[]}>("/api/advisor/knowledge/proposals").then(value=>{if(!active)return;setProposals(value.proposals);const p=value.proposals.find(p=>p.id===initialProposalId);if(p)openProposal(p);else if(initialProposalId)void request<KnowledgeProposal>(`/api/advisor/knowledge/proposals/${encodeURIComponent(initialProposalId)}`).then(item=>{if(active)openProposal(item)},failure=>{if(active)setError(apiErrorMessage(failure,"The selected proposal could not be loaded."))})}).catch(failure=>{if(active)setError(apiErrorMessage(failure,"Proposals could not be loaded."))});return()=>{active=false}},[initialProposalId,openProposal]);
  async function search(offset=0){
   setPending(true);setError("");try{
    const p=new URLSearchParams({query,offset:String(offset),limit:"10"});for(const [key,value] of [["type",type],["status",status],["tags",tags],["workflowId",workflow],["agentId",agent],["workflowRevision",workflowRevision],["agentRevision",agentRevision]])if(value)p.set(key,value);
@@ -38,7 +46,7 @@ export function AdvisorKnowledge({initialProposalId="",initialEntryId=""}:{initi
    }:undefined);setNextOffset(value.nextOffset);setInvalidCount(value.invalidCount);setMessage(value.results.length?"":"No approved knowledge matched.");
   }catch(e){setError(apiErrorMessage(e,"Search failed."))}finally{setPending(false)}
  }
- const openEntry=useCallback(async(id:string)=>{setPending(true);setError("");try{const params=new URLSearchParams({id});for(const [key,value] of [["workflowId",workflow],["workflowRevision",workflowRevision],["agentId",agent],["agentRevision",agentRevision]])if(value)params.set(key,value);const entry=await request<DisplayEntry&{available:boolean}>(`/api/advisor/knowledge?${params}`);if(!entry.available)throw Error("Knowledge entry not found.");setEntry(entry);setEditing(false);setProposal(undefined);setReviewToken("");setReviewed(undefined);setMessage("")}catch(e){setError(e instanceof Error?e.message:"Entry could not be loaded.")}finally{setPending(false)}},[workflow,workflowRevision,agent,agentRevision]);
+ const openEntry=useCallback(async(id:string)=>{setPending(true);setError("");try{const params=new URLSearchParams({id});for(const [key,value] of [["workflowId",workflow],["workflowRevision",workflowRevision],["agentId",agent],["agentRevision",agentRevision]])if(value)params.set(key,value);const entry=await request<DisplayEntry&{available:boolean}>(`/api/advisor/knowledge?${params}`);if(!entry.available)throw Error("Knowledge entry not found.");setEntry(entry);setEditing(false);setProposal(undefined);setReviewToken("");setReviewed(undefined);setMessage("")}catch(e){setError(apiErrorMessage(e,"Entry could not be loaded."))}finally{setPending(false)}},[workflow,workflowRevision,agent,agentRevision]);
  useEffect(()=>{
   if(!initialEntryId||initialProposalId)return;
   let active=true;
@@ -64,9 +72,9 @@ export function AdvisorKnowledge({initialProposalId="",initialEntryId=""}:{initi
   try{
    const parsed=knowledgeDocumentSchema.safeParse({...document,metadata:{...document.metadata,evidence:JSON.parse(evidenceText)}});if(!parsed.success)throw Error("Enter a valid ID, title, type, status, references and Markdown body.");
    const now=new Date().toISOString();const saved=await request<KnowledgeProposal>("/api/advisor/knowledge/proposals",{document:{...parsed.data,metadata:{...parsed.data.metadata,createdAt:parsed.data.metadata.createdAt??now,updatedAt:now}},expectedSha,...(proposal?{id:proposal.id,revision:proposal.revision}:{})});setProposal(saved);setDocument(saved.document);
-   if(review){const value=await request<{proposal:KnowledgeProposal;reviewToken:string;overlap?:KnowledgeOverlap[]|null}>(`/api/advisor/knowledge/proposals/${saved.id}`,{action:"review",revision:saved.revision});setReviewed(value.proposal);setOverlap(value.overlap);setReviewToken(value.reviewToken);setConfirmed(false)}else setMessage("Proposal saved. It is not published.");
+   if(review){const value=await request<{proposal:KnowledgeProposal;reviewToken:string;overlap?:KnowledgeOverlap[]|null;overlapFailure?:KnowledgeFailure}>(`/api/advisor/knowledge/proposals/${saved.id}`,{action:"review",revision:saved.revision});setReviewed(value.proposal);setOverlap(value.overlap);setOverlapFailure(knowledgeFailureSchema.safeParse(value.overlapFailure).data);setReviewToken(value.reviewToken);setConfirmed(false)}else setMessage("Proposal saved. It is not published.");
    await refreshProposals();
-  }catch(e){setError(e instanceof Error?e.message:"Proposal could not be saved.")}finally{setPending(false)}
+  }catch(e){setError(apiErrorMessage(e,"Proposal could not be saved. Check the proposed fields and references."))}finally{setPending(false)}
  }
  async function publish(){
   if(pending||!confirmed||!reviewed||!reviewToken)return;setPending(true);setError("");
@@ -101,7 +109,7 @@ export function AdvisorKnowledge({initialProposalId="",initialEntryId=""}:{initi
   <ul className="grid gap-3">{results.map(item=><li key={item.metadata.id} className="min-w-0 rounded border p-3"><button className="font-bold underline" disabled={pending} onClick={()=>void openEntry(item.metadata.id)}>{item.metadata.title}</button><p>{item.metadata.id} · {item.metadata.type}</p><KnowledgeFreshness entry={item} onKnowledge={openEntry}/><p className="break-words">{item.excerpt}</p><p className="break-all text-sm">Git revision {item.revision}</p></li>)}</ul>
   {nextOffset!==null&&<button className={buttonStyles.secondary} disabled={pending} onClick={()=>void search(nextOffset)}>Next results</button>}
   <section aria-label="Your knowledge proposals"><h2 className="text-lg font-bold">Your proposals</h2>{proposals.length?<ul>{proposals.map(p=><li key={p.id}><button className="underline" disabled={pending} onClick={()=>openProposal(p)}>{p.document.metadata.title}</button> · {p.state}</li>)}</ul>:<p>No saved proposals.</p>}</section>
-  {entry&&!editing&&<section className="min-w-0 rounded border p-4" aria-label="Approved knowledge entry"><h2 className="text-xl font-bold">{entry.metadata.title}</h2><p>{entry.metadata.type}</p><KnowledgeFreshness entry={entry} onKnowledge={openEntry}/><p className="break-all">{entry.path} · {entry.fileSha}</p>{entry.sourceUrl&&<a className="underline" href={entry.sourceUrl} target="_blank" rel="noreferrer">Open Git revision</a>}<KnowledgeReferences document={entry} onKnowledge={openEntry}/><pre className="my-4 whitespace-pre-wrap break-words font-sans">{entry.body}</pre><button className={buttonStyles.secondary} disabled={pending} onClick={()=>{setDocument({metadata:entry.metadata,body:entry.body});setEvidenceText(JSON.stringify(entry.metadata.evidence,null,2));setExpectedSha(entry.fileSha);setProposal(undefined);setEditing(true)}}>Prepare update</button></section>}
+  {entry&&!editing&&<section className="min-w-0 rounded border p-4" aria-label="Approved knowledge entry"><h2 className="text-xl font-bold">{entry.metadata.title}</h2><p>{entry.metadata.type}</p><KnowledgeFreshness entry={entry} onKnowledge={openEntry}/><KnowledgeReadFailure value={entry.relationshipFailure}/><p className="break-all">{entry.path} · {entry.fileSha}</p>{entry.sourceUrl&&<a className="underline" href={entry.sourceUrl} target="_blank" rel="noreferrer">Open Git revision</a>}<KnowledgeReferences document={entry} onKnowledge={openEntry}/><pre className="my-4 whitespace-pre-wrap break-words font-sans">{entry.body}</pre><button className={buttonStyles.secondary} disabled={pending} onClick={()=>{setDocument({metadata:entry.metadata,body:entry.body});setEvidenceText(JSON.stringify(entry.metadata.evidence,null,2));setExpectedSha(entry.fileSha);setProposal(undefined);setEditing(true)}}>Prepare update</button></section>}
   {editing&&<section className="min-w-0 rounded border p-4" aria-label="Edit knowledge proposal"><h2 className="text-xl font-bold">Review and edit proposal</h2><p>Review every claim and remove secrets or unnecessary execution content. Saving a draft never publishes it.</p><p>Enter the investigated Workflow and Agent IDs explicitly. Source Run IDs and evidence revisions record where the proposal came from.</p>{proposal&&<p>Proposal state: {proposal.state}</p>}{proposal&&["publishing","uncertain"].includes(proposal.state)&&<p role="alert">Publication needs inspection in Git. This proposal cannot be replayed. Open the current Git entry by ID before preparing a new update.</p>}
    {publicationFailure&&<p role="status">{failureCauseLabel(publicationFailure.cause)}{publicationFailure.upstreamStatus?` (HTTP ${publicationFailure.upstreamStatus})`:""}.{publicationFailure.secondaryCause&&` ${failureCauseLabel(publicationFailure.secondaryCause)}.`}</p>}
    <fieldset disabled={locked} className="mt-4 grid min-w-0 gap-3">
@@ -118,6 +126,7 @@ export function AdvisorKnowledge({initialProposalId="",initialEntryId=""}:{initi
     {proposal&&<button type="button" className={buttonStyles.secondary} onClick={()=>void discard()}>Discard saved draft</button>}</div>
    </fieldset>
    {reviewed&&reviewToken&&overlap===null&&<p className="my-3 text-sm" role="status">Related knowledge could not be checked.</p>}
+   {reviewed&&reviewToken&&<KnowledgeReadFailure value={overlapFailure}/>}
    {reviewed&&reviewToken&&Boolean(overlap?.length)&&<section className="mt-4 space-y-2 rounded-md border border-border p-3">
     <h3 className="font-semibold">Potentially overlapping knowledge</h3>
     <ul className="space-y-2">{overlap?.map(item=><li key={item.metadata.id} className="space-y-1 text-sm">

@@ -1,6 +1,27 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {agentDefinitionSchema,compileWorkflowV2ExecutionPlan,workflowDefinitionV2Schema} from '../lib/workflow-definitions.ts';import {InMemoryWorkflowRunStorage,newLangGraphWorkflowRun} from '../lib/workflow-storage.ts';
+import {postgresOperationFailure} from '../adt-runtime/src/provider-execution.ts';
 const connection={key:'ready',name:'Ready',adapter:'deterministic-test',enabled:true,capabilities:{asynchronous:false,cancellation:false}},agents=['a','b','c'].map(id=>agentDefinitionSchema.parse({schemaVersion:2,id,name:id,description:'',status:'draft',prompt:{source:'custom',text:id},connectionKey:'ready'})),workflow=workflowDefinitionV2Schema.parse({schemaVersion:2,id:'condition-run',name:'Condition',description:'',status:'draft',nodes:[{id:'finish',blockType:'agent',blockVersion:1,config:{agentId:'c'}},{id:'entry',blockType:'agent',blockVersion:1,config:{agentId:'a'}},{id:'condition',blockType:'condition',blockVersion:1,config:{operator:'contains',value:'yes',caseSensitive:false}},{id:'selected',blockType:'agent',blockVersion:1,config:{agentId:'b'}},{id:'unselected',blockType:'agent',blockVersion:1,config:{agentId:'c'}}],edges:[{id:'entry-condition',source:'entry',target:'condition'},{id:'yes',source:'condition',sourcePort:'true',target:'selected'},{id:'no',source:'condition',sourcePort:'false',target:'unselected'},{id:'selected-finish',source:'selected',target:'finish'},{id:'unselected-finish',source:'unselected',target:'finish'}],limits:{maxStepExecutions:8}});
 test('generic runs are node-order independent and create attempts only for admitted activations',async()=>{const plan=compileWorkflowV2ExecutionPlan(workflow,agents),storage=new InMemoryWorkflowRunStorage(),run=newLangGraphWorkflowRun({id:'lazy-activation',workflow,executionPlan:plan,revision:'sha',agents,connections:[connection],initialInput:'input'});await storage.createRun(run);assert.deepEqual((await storage.getRun(run.id)).attempts,[]);const first=await storage.ensureGraphActivation(run.id,'entry','task-entry-1'),replay=await storage.ensureGraphActivation(run.id,'entry','task-entry-1'),later=await storage.ensureGraphActivation(run.id,'entry','task-entry-2');assert.equal(first.iteration,1);assert.equal(replay.iteration,1);assert.equal(later.iteration,2);assert.deepEqual((await storage.getRun(run.id)).attempts.map(value=>value.stepId),['entry','entry']);assert.equal(run.workflowSnapshot,undefined)});
+
+test('a failed run write retains its cause when the idempotency read fails', async () => {
+ const secret='private workflow database detail';
+ const failure=code=>Object.assign(new Error(secret),{code,[postgresOperationFailure]:true});
+ let reads=0,writes=0;
+ const db={dialect:'postgres',prepare:()=>({bind:()=>({first:async()=>{
+  if(++reads===1)return null;
+  throw failure('postgres_timeout');
+ }})}),batch:async()=>{writes++;throw failure('postgres_transaction_failed')}};
+ const run=newLangGraphWorkflowRun({id:'write-observation',workflow,executionPlan:compileWorkflowV2ExecutionPlan(workflow,agents),
+  revision:'sha',agents,connections:[connection],initialInput:'input'});
+ run.clientIdempotencyKey='original-submission';
+ await assert.rejects(new D1WorkflowRunStorage(db).createRun(run),error=>{
+  assert.equal(error.code,'postgres_transaction_failed');
+  assert.deepEqual(error.executionEvidence,{component:'adt_runtime',cause:'postgres_transaction_failed',
+   secondaryCause:'postgres_timeout',outcome:'unconfirmed'});
+  assert.doesNotMatch(JSON.stringify(error),new RegExp(secret));return true;
+ });
+ assert.deepEqual({reads,writes},{reads:2,writes:1});
+});
 
 import {readFile} from 'node:fs/promises';import {Miniflare,convertV4MiniflareOptions} from 'miniflare';import {D1WorkflowRunStorage} from '../lib/workflow-d1-storage.ts';import {AgentRuntimeRegistry} from '../lib/agent-runtime.ts';import {executeDurableGraphNodeTurn} from '../lib/workflow-durable-driver.ts';
 async function d1(t){const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:'export default {fetch(){return new Response("ok")}}',d1Databases:{DB:crypto.randomUUID()}})),db=await mf.getD1Database('DB');t.after(()=>mf.dispose());for(const name of ['0003_create_workflow_runs.sql','0010_add_workflow_run_repository_context.sql','0011_add_langgraph_workflow_runs.sql','0022_add_checkpoint_write_task_paths.sql','0012_add_graph_activation_identity.sql','0014_add_workflow_composition_snapshot.sql','0015_add_workflow_orchestration_diagnostics.sql','0017_add_managed_code_repository_contexts.sql','0018_add_workflow_conversation_lineage.sql','0020_add_workflow_run_mcp_snapshots.sql','0021_add_security_profile_authority.sql','0023_add_agent_tool_journal.sql','0026_add_journaled_agent_failure.sql','0024_add_advisor.sql']){const sql=await readFile(new URL(`../test-fixtures/legacy-operational-migrations/${name}`,import.meta.url),'utf8');await db.batch(sql.split(';').map(v=>v.trim()).filter(Boolean).map(v=>db.prepare(v)))}return new D1WorkflowRunStorage(db)}

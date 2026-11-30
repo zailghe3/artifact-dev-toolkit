@@ -280,7 +280,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         const canMaintain = command.operation === "knowledge.index" && hasToolRole(command.actor, "policy_admin", env);
         if (command.operation === "knowledge.index" && command.action !== "status" && !canMaintain) throw Error("permission_denied");
         const index = knowledgeIndex(db, command.scope, await credential(command.scope));
-        return command.operation === "knowledge.search" ? index.search(command.query) : { ...await index.manage(command.action), canMaintain };
+        return command.operation === "knowledge.search" ? index.search(command.query, true) : { ...await index.manage(command.action), canMaintain };
       }
       case "knowledge": {
         if(command.scope.repositoryId!==command.repositoryId)throw Error("permission_denied");

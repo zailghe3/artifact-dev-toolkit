@@ -20,7 +20,9 @@ import { agentDigest } from "./agent-journal.ts";
 import { guidedImplementationPlan, assertVerificationWorkflow, verificationRunKey } from "./guided-implementation.ts";
 import { canonicalJson, persistedAgentDefinition, persistedAgentDefinitionSchema, workflowDefinitionSchema, type AgentDefinitionV1 } from "./workflow-definitions.ts";
 import { sameRepositoryContext } from "./workflow-execution-policy.ts";
-import { readBoundedJson } from "./bounded-json.ts";
+import { GitHubDefinitionFailure, githubDefinitionJson } from "./github-definition-response.ts";
+import { GitHubRequestTimeoutError, withGitHubDeadline } from "./github-request.ts";
+import { classifyTransportException } from "./safe-transport-exception.ts";
 import { executionFailureCauseSchema, executionFailureEvidenceSchema, type ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
 import { RuntimeManagementError } from "./runtime-service-client.ts";
 import { DefinitionConflictError, DefinitionNotFoundError } from "./workflow-definition-repository.ts";
@@ -169,9 +171,19 @@ export async function reconcileDefinitionProposal(access: RepositoryAccessContex
     } else observation.status = "conflict";
   } catch (error) {
     if (error instanceof Error && error.message === "permission_denied") throw error;
+    // A failed read establishes no current target. Retain any existing durable publication receipt.
+    throw Object.assign(Error("proposal_evidence_unavailable"), {executionEvidence: proposalEvidenceDiagnostic(error)});
   }
   observation.observedAt = new Date().toISOString();
   return proposalOperation<ProposalDetail>(access, { action: "reconcile-definition", id: detail.id, revision, observation });
+}
+
+function proposalEvidenceDiagnostic(error: unknown): ExecutionFailureEvidence {
+  if (error instanceof ArtifactRepositoryContentError || error instanceof ArtifactRepositoryUnavailableError)
+    return artifactReadDiagnostic(error) ?? {cause:"proposal_evidence_unavailable"};
+  const evidence = error instanceof Error && "executionEvidence" in error ?
+    executionFailureEvidenceSchema.safeParse(error.executionEvidence).data : undefined;
+  return evidence ?? {cause: error instanceof z.ZodError ? "response_schema_invalid" : "proposal_evidence_unavailable"};
 }
 
 export async function reconcileArtifactProposal(access: RepositoryAccessContext, detail: ProposalDetail, revision: number) {
@@ -213,11 +225,24 @@ async function managedRead(target: ManagedCodeRepositoryContext, capability: "re
     return mintInstallationToken(target.installationId, target.repositoryId, jwt, "verify-pull-request");
   });
   const base = `https://api.github.com/repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repository)}`;
-  return async (path: string) => {
-    const result = await fetch(base + path, { headers: githubHeaders(credential.token), redirect: "error",
-      signal: AbortSignal.timeout(6_000), cache: "no-store" });
-    if (!result.ok) throw Error("proposal_evidence_unavailable");
-    return readBoundedJson(result, 512_000);
+  return async <T>(path: string, schema: z.ZodType<T>): Promise<T> => {
+    let status: number | undefined;
+    try {
+      return await withGitHubDeadline(async signal => {
+        const response = await fetch(base + path, {headers: githubHeaders(credential.token), redirect: "manual", signal, cache: "no-store"});
+        status = response.status;
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => undefined);
+          throw new GitHubDefinitionFailure("proposal_evidence_unavailable",
+            status >= 300 && status < 400 ? "unexpected_redirect" : "http_rejected", false, status);
+        }
+        return githubDefinitionJson(response, schema, "proposal_evidence_unavailable", false, 512_000);
+      }, 6_000);
+    } catch (error) {
+      if (error instanceof GitHubDefinitionFailure) throw error;
+      throw new GitHubDefinitionFailure("proposal_evidence_unavailable",
+        error instanceof GitHubRequestTimeoutError ? "timeout" : classifyTransportException(error).reason, false, status);
+    }
   };
 }
 
@@ -285,7 +310,7 @@ export async function launchImplementation(
 async function readManagedBaseline(target: ManagedCodeRepositoryContext, approved: string) {
   if (`${target.owner}/${target.repository}`.toLowerCase() !== approved.toLowerCase()) throw Error("permission_denied");
   const read = await managedRead(target, "read");
-  return z.object({ object: z.object({ sha }) }).parse(await read(`/git/ref/heads/${encodeURIComponent(target.baseBranch)}`)).object.sha;
+  return (await read(`/git/ref/heads/${encodeURIComponent(target.baseBranch)}`, z.object({object: z.object({sha})}))).object.sha;
 }
 
 export async function renewProposalBaseline(access: RepositoryAccessContext, detail: ProposalDetail, revision: number, workflowId?: string) {
@@ -338,29 +363,40 @@ async function observeAssociatedImplementation(access: RepositoryAccessContext, 
   const read = await managedRead(target, "verification");
   const path = `/pulls/${attempt.pullRequestNumber}`;
   const readPull = async () => {
-    const result = prSchema.parse(await read(path));
+    const result = await read(path, prSchema);
     if (result.number !== attempt.pullRequestNumber || result.base.repo.id !== target.repositoryId || result.head.repo.id !== target.repositoryId ||
         result.base.ref !== target.baseBranch || result.head.ref !== association.head_branch) throw Error("permission_denied");
     return result;
   };
   const pull = await readPull();
-  const [checkPage, filePage] = includeDetails ? await Promise.all([
-    read(`/commits/${pull.head.sha}/check-runs?per_page=25&filter=latest`).then(value => checkSchema.parse(value)).catch(() => null),
-    read(`${path}/files?per_page=30`).then(value => filesSchema.parse(value)).catch(() => null),
-  ]) : [null, null];
+  const [checkResult, fileResult] = includeDetails ? await Promise.allSettled([
+    read(`/commits/${pull.head.sha}/check-runs?per_page=25&filter=latest`, checkSchema),
+    read(`${path}/files?per_page=30`, filesSchema),
+  ]) : [];
+  const checkPage = checkResult?.status === "fulfilled" ? checkResult.value : undefined;
+  const filePage = fileResult?.status === "fulfilled" ? fileResult.value : undefined;
   const current = includeDetails ? await readPull() : pull;
   if (current.head.sha !== pull.head.sha || current.base.sha !== pull.base.sha) throw Error("proposal_head_changed");
   const checks = checkPage?.check_runs.filter(check => check.head_sha === current.head.sha).map(({ name, status, conclusion }) => ({ name, status, conclusion })) ?? null;
   const changedFiles = filePage?.map(({ filename, ...file }) => ({ path: filename, ...file }));
   const checkCoverage = !checks ? "unavailable" : checkPage?.total_count === checks.length ? "complete" : "truncated";
   const fileCoverage = !changedFiles ? "unavailable" : current.changed_files === changedFiles.length ? "complete" : "truncated";
-  return { target, evidence: { head: current.head.sha, base: current.base.sha, pullRequestNumber: current.number,
+  const diagnostic = {
+    ...(checkResult?.status === "rejected" ? {checks: proposalEvidenceDiagnostic(checkResult.reason)} : {}),
+    ...(fileResult?.status === "rejected" ? {files: proposalEvidenceDiagnostic(fileResult.reason)} : {}),
+  };
+  return { target, diagnostic, evidence: { head: current.head.sha, base: current.base.sha, pullRequestNumber: current.number,
     state: current.state, merged: current.merged, checks, totalChecks: checkPage?.total_count ?? null, checkCoverage, fileCoverage,
     changedFiles, observedAt: new Date().toISOString(), codeRunStatus: "succeeded" } satisfies ImplementationEvidence };
 }
 
 export async function observeImplementation(access: RepositoryAccessContext, detail: ProposalDetail, attempt: ImplementationAttempt, includeDetails = true) {
   return (await observeAssociatedImplementation(access, detail, attempt, includeDetails)).evidence;
+}
+
+export async function inspectImplementationEvidence(access: RepositoryAccessContext, detail: ProposalDetail, attempt: ImplementationAttempt) {
+  const {evidence, diagnostic} = await observeAssociatedImplementation(access, detail, attempt, true);
+  return {...evidence, ...(Object.keys(diagnostic).length ? {observationFailures: diagnostic} : {})};
 }
 
 async function observeAcceptedDefinition(access: RepositoryAccessContext, detail: ProposalDetail, revision: number) {

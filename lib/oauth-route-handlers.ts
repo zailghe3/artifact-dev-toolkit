@@ -2,6 +2,7 @@ import { AuthenticationConfigurationError } from "./auth-configuration.ts";
 import { isOAuthState, isPkceVerifier, noStoreHeaders, safeReturnTo, type OAuthErrorCode } from "./auth-core.ts";
 import type { GitHubUser } from "./auth-core.ts";
 import type { RepositoryAuthorizationStatus } from "./repository-authorization.ts";
+import { executionFailureEvidenceSchema, type ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
 
 type Logger = (message: string) => void;
 type OAuthState = { valid: boolean; returnTo: string; pkceVerifier?: string };
@@ -14,8 +15,9 @@ function redirect(request: Request, pathname: string, parameters: Record<string,
   return new Response(null, { status: 307, headers: { ...oauthHeaders, location: target.toString() } });
 }
 
-function log(logger: Logger, event: string, category: string, error?: AuthenticationConfigurationError) {
-  logger(JSON.stringify({ event, category, ...(error ? { configurationCode: error.code } : {}), ...(error?.missingNames ? { missingNames: error.missingNames } : {}) }));
+function log(logger: Logger, event: string, category: string, error?: AuthenticationConfigurationError, execution?: ExecutionFailureEvidence) {
+  logger(JSON.stringify({ event, category, ...(error ? { configurationCode: error.code } : {}), ...(error?.missingNames ? { missingNames: error.missingNames } : {}),
+    ...(execution ? {cause:execution.cause,upstreamStatus:execution.upstreamStatus} : {}) }));
 }
 
 export function createOAuthStartRouteHandler(dependencies: { createOAuthStart: (returnTo: string) => Promise<URL>; logger?: Logger }) {
@@ -73,8 +75,11 @@ export function createOAuthCallbackRouteHandler(dependencies: {
     } catch (error) {
       if (error instanceof AuthenticationConfigurationError) { log(logger, "github_oauth_callback_failed", "repository_configuration", error); return errorRedirect(request, "configuration"); }
       const category = (error as { category?: string } | undefined)?.category;
-      if (category === "identity_lookup") { log(logger, "github_oauth_callback_failed", category); return errorRedirect(request, "github_identity_failed"); }
-      if (category === "token_exchange") { log(logger, "github_oauth_callback_failed", category); return errorRedirect(request, "github_exchange_failed"); }
+      if (category === "identity_lookup" || category === "token_exchange") {
+        const execution=error instanceof Error&&"executionEvidence" in error?executionFailureEvidenceSchema.safeParse(error.executionEvidence).data:undefined;
+        log(logger,"github_oauth_callback_failed",category,undefined,execution);
+        return errorRedirect(request,category==="identity_lookup"?"github_identity_failed":"github_exchange_failed");
+      }
       log(logger, "github_oauth_callback_failed", "unexpected"); return errorRedirect(request, "github_exchange_failed");
     }
   };

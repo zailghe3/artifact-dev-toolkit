@@ -9,10 +9,24 @@ import {classifyArtifactPath,isSupportedArtifactMutationPath} from '../lib/repos
 import {KnowledgeProposalStore,publishClaimedKnowledge} from '../lib/advisor-knowledge-proposals.ts';
 import {GitHubKnowledgeRepository} from '../lib/advisor-knowledge-repository.ts';
 import {classifyKnowledgeFailure} from '../adt-runtime/src/knowledge-search-contract.ts';
+import {GitHubDefinitionFailure} from '../lib/github-definition-response.ts';
 import {postgresOperationFailure} from '../adt-runtime/src/provider-execution.ts';
 import {context,database} from './support/advisor-fixtures.mjs';
 import {document,knowledgeFixture} from './support/knowledge-fixture.mjs';
 const actor={githubId:123,login:'reviewer',sessionId:'browser-session'};
+
+test('exact knowledge fallback retains the failed relationship read for the authenticated operator',async()=>{
+ const repository=new GitHubKnowledgeRepository(context,async()=>{throw Error('must not call GitHub')});
+ const entry=document();
+ repository.snapshot=async()=>{throw new GitHubDefinitionFailure('knowledge_unavailable','http_rejected',false,429)};
+ repository.read=async id=>{assert.equal(id,entry.metadata.id);return entry};
+ const exact=await repository.search({id:entry.metadata.id},true);
+ assert.equal(exact.available,true);
+ assert.equal(exact.lifecycle.effectiveStatus,'unchecked');
+ assert.equal(exact.relationshipFailure.cause,'http_rejected');
+ assert.equal(exact.relationshipFailure.upstreamStatus,429);
+ assert.equal((await repository.search({id:entry.metadata.id})).relationshipFailure,undefined);
+});
 
 test('knowledge has a separate flat, bounded metadata contract and never becomes an Artifact Library definition',async t=>{
  const doc=document(),path=knowledgePath(doc.metadata.id),raw=serializeKnowledge(doc);assert.deepEqual(parseKnowledge(raw,path),doc);

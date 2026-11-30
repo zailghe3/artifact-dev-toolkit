@@ -7,6 +7,8 @@ import type { ProviderModelResult } from "./runtime-provider-management.ts";
 import type { WorkflowConnectionDefinitionRepository } from "./workflow-connection-definition-repository.ts";
 import type { ConnectionTestResult } from "./workflow-adapter.ts";
 import type { ConnectionDescriptor } from "./workflow-connections.ts";
+import { executionFailureEvidenceSchema, type ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
+import { RuntimeManagementError } from "./runtime-service-client.ts";
 
 type Command = Extract<RuntimeControlCommand, { operation: "provider" }>;
 export type ProviderCommandClient = <T>(command: Command) => Promise<T>;
@@ -54,10 +56,18 @@ export function runtimeProviderConnectionStore(
     const result: ConnectionDescriptor[] = [];
     for (let start = 0; start < connections.length; start += 25) {
       const batch = connections.slice(start, start + 25);
-      const statuses = await client.describe(batch).catch(() => undefined);
+      let statuses: ProviderReadiness[] | undefined;
+      let readinessEvidence: ExecutionFailureEvidence | undefined;
+      try { statuses = await client.describe(batch); }
+      catch(error) {
+        if(error instanceof RuntimeManagementError)readinessEvidence=error.observation.execution ??
+          executionFailureEvidenceSchema.safeParse({component:"adt_runtime",cause:error.observation.cause}).data;
+        if(error instanceof RemoteRuntimeFailure)readinessEvidence=error.executionEvidence;
+      }
       const checked = statuses === undefined ? undefined : providerReadinessSchema.array().length(batch.length).safeParse(statuses).data;
       const unavailable: ProviderReadiness = { enabled: false, configured: undefined,
-        readinessCause: statuses === undefined ? "runtime_unavailable" : "response_invalid" };
+        readinessCause: statuses === undefined ? "runtime_unavailable" : "response_invalid",
+        ...(readinessEvidence?{readinessEvidence}:statuses!==undefined?{readinessEvidence:{cause:"response_schema_invalid"}}:{}) };
       result.push(...batch.map((connection, index) => ({
         ...connection, ...(checked?.[index] ?? unavailable),
       })));

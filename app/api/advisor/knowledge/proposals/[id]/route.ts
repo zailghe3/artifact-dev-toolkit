@@ -5,6 +5,7 @@ import {knowledgeError,knowledgeRuntimeFailure} from "@/lib/advisor-knowledge-ht
 import {readBoundedJson} from "@/lib/bounded-json";
 import {noStoreHeaders} from "@/lib/auth-core";
 import {recheckRetainedVerification} from "@/lib/workflow-proposal-services";
+import {knowledgeExecutionEvidence} from "../../../../../../adt-runtime/src/knowledge-search-contract";
 const input=z.discriminatedUnion("action",[
  z.object({action:z.literal("discard"),revision:z.number().int().positive()}).strict(),
  z.object({action:z.literal("review"),revision:z.number().int().positive()}).strict(),
@@ -27,15 +28,17 @@ export async function POST(request:Request,{params}:{params:Promise<{id:string}>
   if(body.action==="discard")return Response.json(await store.discard(id,body.revision),{headers:noStoreHeaders});
   if(body.action==="review"){
    const reviewed=await store.review(id,body.revision);
-   const overlap=await knowledgeOverlap(auth.access,reviewed.proposal.document).catch(()=>null);
-   return Response.json({...reviewed,overlap},{headers:noStoreHeaders});
+   const comparison=await knowledgeOverlap(auth.access,reviewed.proposal.document).catch(error=>({
+    overlap:null,overlapFailure:knowledgeRuntimeFailure(error),
+   }));
+   return Response.json({...reviewed,...comparison},{headers:noStoreHeaders});
   }
   const proposal=await store.get(id);
   if(proposal.revision!==body.revision)throw Error("knowledge_review_required");
   const retained=z.uuid().safeParse(proposal.document.metadata.id.replace(/^verification-/,""));
   if(proposal.document.metadata.id.startsWith("verification-")&&retained.success&&proposal.document.metadata.stage==="verified"&&proposal.document.metadata.status!=="superseded"){
    try{await recheckRetainedVerification(auth.access,retained.data)}catch(error){
-    const {stage:_,...executionEvidence}=knowledgeRuntimeFailure(error);
+    const executionEvidence=knowledgeExecutionEvidence(knowledgeRuntimeFailure(error));
     throw Object.assign(Error("knowledge_verification_unconfirmed"),{executionEvidence});
    }
   }

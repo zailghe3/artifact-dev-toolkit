@@ -8,9 +8,14 @@ const {connectionKey:key}=await workflowRuntimeCommand<{connectionKey:string}>({
  throw new Error(reason)
 }const redirectUri=(env as unknown as Record<string,string>).WORK_IQ_OAUTH_REDIRECT_URI,current=await createWorkflowConnectionDefinitionRepository(auth.access).getConnection(key);if(!redirectUri||!current||current.definition.runtime!=="work-iq-rest")throw new Error("connection_unavailable");const config=normalizeProviderSafeConfiguration(requireProviderConnectionType("work-iq-rest"),current.definition.configuration)!;await workflowRuntimeCommand({operation:"work-iq",repositoryId,method:"complete",arguments:[{state,code,sessionId,redirectUri,expected:{connectionKey:key,repositoryRevision:current.fileSha,tenantId:config.tenantId,clientId:config.clientId,secretRef:current.definition.credential!.secretRef}}]});return NextResponse.redirect(new URL(`${target}?workIq=connected`,request.url))}catch(error){
  const safe=error instanceof RuntimeManagementError?error.observation.execution?.cause??error.code:error instanceof Error?error.message:undefined;
+ const upstream=error instanceof RuntimeManagementError?error.observation.execution?.upstreamStatus:undefined;
  const status=safe==="work_iq_consent_denied"?"consent-denied":safe==="oauth_binding_changed"||safe==="connection_revision_conflict"?"connection-changed":
   safe==="work_iq_invalid_client"?"client-rejected":safe==="work_iq_invalid_grant"?"grant-rejected":
   safe==="work_iq_consent_required"?"consent-required":safe==="oauth_state_invalid"||safe==="oauth_callback_invalid"?"expired":
+  safe==="timeout"||safe==="request_timeout"?"timed-out":upstream===429||safe==="rate_limited"?"rate-limited":
+  safe==="unexpected_redirect"||safe==="response_json_invalid"||safe==="response_schema_invalid"||safe==="response_body_unreadable"?"response-invalid":
+  upstream===403||safe==="permission_denied"?"access-denied":
+  safe==="dns_failure"||safe==="tls_failure"||safe==="connection_refused"||safe==="network_connection_lost"||safe==="provider_unavailable"?"upstream-unavailable":
   typeof safe==="string"&&(safe.startsWith("vault_")||safe.startsWith("postgres_"))?"storage-unavailable":"failed";
  return NextResponse.redirect(new URL(`${target}?workIq=${status}`,request.url));
 }}

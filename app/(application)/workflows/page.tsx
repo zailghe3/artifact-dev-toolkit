@@ -25,7 +25,7 @@ export default async function WorkflowsPage() {
       <Suspense fallback={<ContentLoading label="Loading active and recent runs" rows={2} />}>
         <AsyncContent data={history} failure="Workflow runs could not be loaded.">
           {history => {
-            if (history.status === "unavailable") return <WorkflowServiceUnavailable retryPath="/workflows" />;
+            if (history.status === "unavailable") return <WorkflowServiceUnavailable retryPath="/workflows" observation={history.observation} />;
             const { runs } = history;
             const active = runs.filter(run => !["succeeded", "failed", "cancelled"].includes(run.status));
             return (

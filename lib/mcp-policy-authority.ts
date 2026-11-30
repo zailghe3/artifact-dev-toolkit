@@ -4,6 +4,7 @@ import {hasToolRole,requireToolRole} from "./agent-tool-roles.ts";
 import type {McpServerDefinition} from "./tool-definitions.ts";
 import type {WorkflowD1Database} from "./workflow-d1-storage.ts";
 import type {D1ProviderCredentialVault} from "./provider-credential-vault.ts";
+import {executionFailureEvidenceSchema,recordedPostgresFailureCause,type ExecutionFailureEvidence} from "../adt-runtime/src/provider-execution.ts";
 
 type PolicyEnvironment=Record<string,string|undefined>;
 export type McpPolicyAuthority=Pick<D1McpPolicyAuthority,"head"|"attestation"|"verify"|"verifyFrozen"|"begin"|"publish"|"settle"|"inspect">;
@@ -64,5 +65,14 @@ export class D1McpPolicyAuthority{
  async settle(repositoryId:number,serverId:string,mutationId:string,old:PolicyHead|undefined,restore:boolean){
   const result=await this.db.prepare("UPDATE mcp_policy_heads SET state=?,authority_id=?,mutation_id=NULL,revision=revision+1 WHERE repository_id=? AND server_id=? AND mutation_id=? AND state='updating'").bind(restore?"ready":"blocked",old?.authority_id??null,repositoryId,serverId,mutationId).run();if(result.meta?.changes!==1)throw Error("mcp_policy_conflict");
  }
- async inspect(repositoryId:number,definition:McpServerDefinition,vault:McpPolicyVault){const head=await this.head(repositoryId,definition.id);try{await this.verify(repositoryId,definition,vault);return{verified:true,revision:head!.revision}}catch{return{verified:false,revision:head?.revision??0}}}
+ async inspect(repositoryId:number,definition:McpServerDefinition,vault:McpPolicyVault):Promise<{verified:boolean;revision:number;failure?:ExecutionFailureEvidence}>{
+  const head=await this.head(repositoryId,definition.id);
+  try{await this.verify(repositoryId,definition,vault);return{verified:true,revision:head!.revision}}
+  catch(error){
+   const postgres=recordedPostgresFailureCause(error);
+   const failure=postgres?{cause:postgres,component:"adt_runtime" as const}:
+    error instanceof Error&&"executionEvidence" in error?executionFailureEvidenceSchema.safeParse(error.executionEvidence).data:undefined;
+   return{verified:false,revision:head?.revision??0,...(failure?{failure}:{})};
+  }
+ }
 }

@@ -8,6 +8,11 @@ const workIqFeedback:Record<string,string>={
  "consent-required":"Microsoft requires additional consent.",
  expired:"The authorization session expired or could not be verified.",
  "storage-unavailable":"ADT could not complete the credential storage operation.",
+ "timed-out":"The authentication request timed out.",
+ "rate-limited":"Microsoft rate limited the authentication request.",
+ "response-invalid":"ADT could not verify the Microsoft authentication response.",
+ "access-denied":"The authentication request was denied.",
+ "upstream-unavailable":"ADT could not reach the authentication service.",
  failed:"Work IQ authorization could not be completed.",
 };
 export default async function Page({params,searchParams}:{params:Promise<{connectionKey:string}>;searchParams:Promise<{workIq?:string|string[]}>}){const {access}=await requireRepositoryAccess("/workflows/connections"),connection=await(await getWorkflowProviderConnectionStore(access)).getSafeDescriptor((await params).connectionKey),type=connection&&getProviderConnectionType(connection.adapter);if(!connection||!type||connection.management!=="git"||!connection.repositoryRevision)notFound();const {workIq}=await searchParams;

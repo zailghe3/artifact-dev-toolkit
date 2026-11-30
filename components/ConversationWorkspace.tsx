@@ -63,6 +63,7 @@ function ConversationHistory({ view, id, refresh }: { view: ConversationView; id
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState<HistoryFilters>({});
   const [targets, setTargets] = useState<ConversationTargetOption[]>([]);
+  const [targetError, setTargetError] = useState("");
   const [list, setList] = useState<ConversationList>();
   const [error, setError] = useState("");
   const [mobileOpen, setMobileOpen] = useState(!id);
@@ -74,7 +75,13 @@ function ConversationHistory({ view, id, refresh }: { view: ConversationView; id
     if (view === "/advisor") return;
     const controller = new AbortController();
     void conversationRequest<{ targets: ConversationTargetOption[] }>("/api/conversations/targets", { signal: controller.signal })
-      .then(result => setTargets(result.targets), () => undefined);
+      .then(result => {
+        if (controller.signal.aborted) return;
+        setTargets(result.targets);
+        setTargetError("");
+      }, failure => {
+        if (!controller.signal.aborted) setTargetError(textError(failure, "Target filters could not be loaded."));
+      });
     return () => controller.abort();
   }, [view]);
 
@@ -137,6 +144,7 @@ function ConversationHistory({ view, id, refresh }: { view: ConversationView; id
             onChange={event => setFilters({ ...filters, target: event.target.value })}>
             <option value="">Any target</option>{targets.map(item => <option key={targetKey(item)} value={targetKey(item)}>{item.name}</option>)}
           </select></label>}
+          {view !== "/advisor" && targetError && <p role="status">{targetError}</p>}
           <label>Category<input className="adt-field" maxLength={48} value={filters.category ?? ""}
             onChange={event => setFilters({ ...filters, category: event.target.value })} /></label>
         </div>

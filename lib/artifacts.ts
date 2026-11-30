@@ -54,15 +54,15 @@ export async function getArtifactWithRevision(access: RepositoryAccessContext, i
   if (getArtifactRepositoryBackend() === "file") { const artifact = await getRepository(access).findById(id); return artifact ? localArtifactDetail(artifact, new Date().toISOString()) : undefined; }
   return (await getService(access)).findByIdWithRevision(id);
 }
-async function invalidate(access: RepositoryAccessContext) {
+async function invalidate(access: RepositoryAccessContext, operationId: string) {
   if (getArtifactRepositoryBackend() !== "github") return;
-  await (await getService(access)).invalidate();
+  await (await getService(access)).invalidate(operationId);
 }
 
 async function writeArtifact<T>(access: RepositoryAccessContext, operation: ArtifactOperationCategory, write: (repository: ArtifactRepository) => Promise<T>): Promise<T> {
   const operationId = crypto.randomUUID();
   const repository = createArtifactRepository(access, { operationId });
-  return completeWriteWithInvalidation(() => write(repository), () => invalidate(access), { ...access, operationId, operation });
+  return completeWriteWithInvalidation(() => write(repository), () => invalidate(access, operationId), { ...access, operationId, operation });
 }
 export async function createVariation(access: RepositoryAccessContext, source: Artifact, body: string, actorLogin: string, title?: string) { return writeArtifact(access, "variation_create", repository => repository.createVariation({ source, body, title, actorLogin })); }
 export async function createArtifact(access: RepositoryAccessContext, input: CreateArtifactInput) { return writeArtifact(access, "artifact_create", repository => repository.create(input)); }

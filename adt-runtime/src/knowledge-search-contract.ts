@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { executionFailureEvidenceSchema, recordedPostgresFailureCause } from "./provider-execution.ts";
+import { executionFailureEvidenceSchema, recordedPostgresFailureCause, type ExecutionFailureEvidence } from "./provider-execution.ts";
 
 const id = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80);
 const revision = z.string().min(1).max(128);
@@ -21,6 +21,12 @@ export const knowledgeFailureSchema=executionFailureEvidenceSchema.extend({
  stage:z.enum(["repository","refresh","embedding_configuration","secret_check","embedding","index_write","query","vector_readiness"]),
 }).strict();
 export type KnowledgeFailure=z.infer<typeof knowledgeFailureSchema>;
+
+export function knowledgeExecutionEvidence(failure:KnowledgeFailure):ExecutionFailureEvidence {
+ const evidence:ExecutionFailureEvidence&{stage?:KnowledgeFailure["stage"]}={...failure};
+ delete evidence.stage;
+ return evidence;
+}
 
 export function classifyKnowledgeFailure(error:unknown,stage:KnowledgeFailure["stage"],fallback:KnowledgeFailure["cause"]):KnowledgeFailure{
  const observed=error instanceof Error&&"evidence" in error?error.evidence:
