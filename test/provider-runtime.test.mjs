@@ -11,6 +11,30 @@ const config={baseUrl:'https://runtime.example',authSecret:'a'.repeat(48),wrappi
 const kinds=['openai-agents','anthropic-messages','work-iq-rest'];
 const ready=(capabilities=['provider-execution',...kinds,'execution-timeout'])=>Response.json({protocolVersion:ADT_RUNTIME_PROTOCOL,credentialWrappingKeyId:keyId,capabilities});
 const completed=()=>Response.json({protocolVersion:ADT_RUNTIME_PROTOCOL,ok:true,result:{state:'completed',outputText:'done'}});
+
+test('failed Runtime readiness keeps decoding evidence before an Agent can dispatch',async()=>{
+ const privateValue='synthetic-private-readiness-response';
+ for(const [response,cause] of [
+  [()=>new Response(privateValue),'response_json_invalid'],
+  [()=>Response.json({protocolVersion:ADT_RUNTIME_PROTOCOL,capabilities:[{privateValue}]}),'response_schema_invalid'],
+ ]){
+  const paths=[];
+  const runtime=new RemoteProviderRuntime(config,async(url,init)=>{
+   paths.push(new URL(url).pathname);assert.equal(init.redirect,'manual');
+   return response();
+  });
+  await assert.rejects(runtime.agentOperation('/v1/agents/progress',{},privateValue),error=>{
+   assert.equal(error.diagnostics.stage,'readiness');
+   assert.equal(error.ambiguous,false);
+   assert.deepEqual(error.diagnostics.execution,{cause,component:'adt_runtime',operation:'runtime_readiness',upstreamStatus:200});
+   assert.doesNotMatch(JSON.stringify(error),new RegExp(privateValue));
+   return true;
+  });
+  assert.equal(paths.length,1);
+  assert.match(paths[0],/readiness$/);
+  assert.equal((await runtime.diagnose()).readinessFailure.cause,cause);
+ }
+});
 const call=kind=>({runId:'run',stepId:'step',iteration:1,attempt:1,providerPollCount:0,idempotencyKey:`run:${kind}:1:1`,agentName:'Agent',masterPrompt:'Prompt',inputText:'Input',connection:{key:'fixture',adapter:kind,enabled:true,endpoint:kind==='anthropic-messages'?'https://api.anthropic.com':kind==='work-iq-rest'?'https://workiq.svc.cloud.microsoft':'https://api.openai.com/v1',...(kind==='work-iq-rest'?{providerConfiguration:{tenantId:'tenant-fixture',clientId:'client-fixture'}}:{defaultModel:'model'}),credential:'only-invocation-secret'},providerOptions:kind==='work-iq-rest'?{timeZone:'Europe/London',webGroundingEnabled:false}:kind==='anthropic-messages'?{maxOutputTokens:32768}:{}});
 async function decrypt(envelope,kind,idempotencyKey){const privateKey=await webcrypto.subtle.importKey('pkcs8',Buffer.from(keys.privateKey.replace(/-----[^-]+-----|\s/g,''),'base64'),{name:'RSA-OAEP',hash:'SHA-256'},false,['decrypt']);const raw=await webcrypto.subtle.decrypt({name:'RSA-OAEP'},privateKey,Buffer.from(envelope.wrappedKey,'base64url')),aes=await webcrypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt']);return new TextDecoder().decode(await webcrypto.subtle.decrypt({name:'AES-GCM',iv:Buffer.from(envelope.nonce,'base64url'),additionalData:new TextEncoder().encode(`${ADT_RUNTIME_PROTOCOL}:${kind}:${idempotencyKey}`)},aes,Buffer.from(envelope.ciphertext,'base64url')))}
 

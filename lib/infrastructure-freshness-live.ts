@@ -17,6 +17,7 @@ async function collectLiveInfrastructureFreshness(){
    const diagnostic=await diagnoseADTRuntime(),freshness=resolveRuntimeReleaseFreshness(diagnostic);
    const reason:InfrastructureFreshnessUnknownReason|undefined=diagnostic.configured===false?"configuration_missing":
     diagnostic.authenticationAccepted===false?"authentication_rejected":diagnostic.reachable===false?"service_unreachable":
+    diagnostic.readinessFailure&&["response_body_unreadable","response_json_invalid","response_schema_invalid","response_too_large"].includes(diagnostic.readinessFailure.cause)?"response_invalid":
     diagnostic.protocolCompatible===false?"protocol_incompatible":undefined;
    return {...freshness,...(freshness.state==="unknown"&&reason?{unknownReason:reason}:{}),
     redeployTargets:diagnostic.protocolCompatible?diagnostic.redeployTargets??[]:[]};

@@ -29,7 +29,7 @@ export type LangGraphAdvanceRequest={runId:string;initialInput:string;plan:Gener
 export type LangGraphAdvanceResult={state:"admission_required"|"approval_required"|"advanced"|"completed"|"pending"|"failed"|"cancelled"|"execution_limit"|"graph_failure";outputText?:string;frontier?:Array<{nodeId:string;activationId:string}>;interruptId?:string;nodeId?:string;activationId?:string;message?:string;text?:string;safeMessage?:string;failureCode?:"output_too_large"|"configuration_invalid";retryAfterMs?:number;agentFailure?:AgentFailureEvidence};
 type RuntimeFetcher=(input:string,init:RequestInit)=>Promise<Response>;
 export type RedeployTarget="runtime"|"runner";
-export type ADTRuntimeDiagnostic={configured:boolean;reachable:boolean;authenticationAccepted:boolean|null;protocolCompatible:boolean;capabilityAvailable:boolean;graphCapabilityAvailable:boolean;adrianSecurityCapabilityAvailable:boolean;adrianSecurityTestCapabilityAvailable:boolean;wrappingKeyMatches:boolean;redeployTargets?:RedeployTarget[];runtimeFreshness?:"current"|"superseded"|"unknown";runtimeRevision?:string;runtimeReleaseRevision?:number;expectedRuntimeReleaseRevision?:number;httpStatus?:number;elapsedMs:number; readinessAccepted?: boolean};
+export type ADTRuntimeDiagnostic={configured:boolean;reachable:boolean;authenticationAccepted:boolean|null;protocolCompatible:boolean;capabilityAvailable:boolean;graphCapabilityAvailable:boolean;adrianSecurityCapabilityAvailable:boolean;adrianSecurityTestCapabilityAvailable:boolean;wrappingKeyMatches:boolean;redeployTargets?:RedeployTarget[];runtimeFreshness?:"current"|"superseded"|"unknown";runtimeRevision?:string;runtimeReleaseRevision?:number;expectedRuntimeReleaseRevision?:number;httpStatus?:number;elapsedMs:number; readinessAccepted?: boolean; readinessFailure?:ExecutionFailureEvidence};
 export type ExecutionPathTarget="checkpoint"|"graph-node"|"artifact-search";
 export type ExecutionPathDiagnosticResult={target:ExecutionPathTarget;configured:boolean;endpoint?:string;responseReceived:boolean;authorityAccepted:boolean|null;backendAvailable:boolean|null;httpStatus?:number;elapsedMs:number;failureCode?:"timeout"|"network_error"|"http_401"|"http_403"|"http_409"|"http_503"|"malformed_response"|"backend_unavailable"|"authority_rejected"|"unsupported"|"not_configured"};
 export type ExecutionPathDiagnosticState="available"|"unsupported"|"not_configured"|"unreachable"|"authentication_rejected"|"protocol_incompatible"|"malformed_response"|"runtime_unavailable"|"configuration_invalid";
@@ -277,7 +277,47 @@ export class RemoteProviderRuntime implements AgentRuntime{
   if(safe)throw failure(safe.category,safe.safeMessage,diagnostics,safe.code,undefined,undefined,undefined,safe.evidence);
   throw failure("malformed_response","MCP discovery returned an invalid response format.",diagnostics,undefined,undefined,undefined,undefined,{cause:"response_schema_invalid"});
  }
- private async readiness(expectedKeyId:string,clientRequestId:string,options:{requireAgentCapability?:boolean;requireWrappingKey?:boolean}={}){const started=Date.now(),headers=await signedHeaders(this.config.authSecret!,"GET",ADT_RUNTIME_READINESS_PATH,"",clientRequestId);let response:Response;try{this.config.requestObserver?.("readiness");response=await this.fetcher()(this.base()+ADT_RUNTIME_READINESS_PATH,{method:"GET",headers,signal:AbortSignal.timeout(5_000)})}catch(error){throw failure("connection_unavailable","ADT Runtime is unreachable.",{clientRequestId,elapsedMs:Date.now()-started,...transportError(error)})}const diagnostics={clientRequestId,httpStatus:response.status,elapsedMs:Date.now()-started,outcome:"response_received" as const};let value;try{value=await boundedJson(response)}catch{throw failure("malformed_response","ADT Runtime readiness response is malformed.",diagnostics)}if(!response.ok){const safe=parseSafeError(value);if(safe)throw failure(safe.category,safe.safeMessage,diagnostics,safe.code,undefined,undefined,undefined,safe.evidence);throw failure("malformed_response","ADT Runtime readiness error response is malformed.",diagnostics,"malformed_response")}if(record(value).protocolVersion!==ADT_RUNTIME_PROTOCOL)throw failure("configuration_invalid","ADT Runtime protocol is incompatible.",diagnostics,"protocol_incompatible");if(!Array.isArray(record(value).capabilities)||(record(value).capabilities as unknown[]).length>64||!(record(value).capabilities as unknown[]).every(item=>typeof item==="string"&&item.length>0&&item.length<=128)||(options.requireAgentCapability!==false&&!(record(value).capabilities as unknown[]).includes(this.kind)))throw failure("connection_unavailable","ADT Runtime capability is unavailable.",diagnostics,"capability_unavailable");if(options.requireWrappingKey!==false&&record(value).credentialWrappingKeyId!==expectedKeyId)throw failure("configuration_invalid","ADT Runtime credential wrapping key does not match.",diagnostics,"credential_invalid");return {value,diagnostics}}
+ private async readiness(expectedKeyId:string,clientRequestId:string,options:{requireAgentCapability?:boolean;requireWrappingKey?:boolean}={}){
+  const started=Date.now(),url=this.base()+ADT_RUNTIME_READINESS_PATH,signal=AbortSignal.timeout(5_000);
+  const headers=await signedHeaders(this.config.authSecret!,"GET",ADT_RUNTIME_READINESS_PATH,"",clientRequestId);
+  const observed=(cause:ExecutionFailureEvidence["cause"],status?:number):ExecutionFailureEvidence=>({
+   cause,operation:"runtime_readiness",component:status===undefined?"worker":"adt_runtime",...(status!==undefined?{upstreamStatus:status}:{}),
+  });
+  let response:Response;
+  try{
+   this.config.requestObserver?.("readiness");
+   response=await this.fetcher()(url,{method:"GET",headers,signal,redirect:"manual"});
+  }catch(error){
+   const transport=transportError(error,signal);
+   throw failure("connection_unavailable","ADT Runtime is unreachable.",{clientRequestId,elapsedMs:elapsed(started),...transport},
+    undefined,undefined,undefined,undefined,observed(transport.reason??"unknown"));
+  }
+  const diagnostics={clientRequestId,httpStatus:response.status,elapsedMs:elapsed(started),outcome:"response_received" as const};
+  let value:unknown;
+  try{value=await boundedJson(response)}
+  catch(error){
+   throw failure("malformed_response","ADT Runtime readiness response could not be decoded.",diagnostics,"malformed_response",
+    undefined,undefined,undefined,observed(error instanceof ResponseJsonError?error.causeCode:"response_body_unreadable",response.status));
+  }
+  const wire=record(value);
+  if(!response.ok){
+   const safe=parseSafeError(value);
+   if(safe)throw failure(safe.category,safe.safeMessage,diagnostics,safe.code,undefined,undefined,undefined,
+    safe.evidence??observed("http_rejected",response.status));
+   throw failure("malformed_response","ADT Runtime readiness error response is malformed.",diagnostics,"malformed_response",
+    undefined,undefined,undefined,observed("response_schema_invalid",response.status));
+  }
+  if(wire.protocolVersion!==ADT_RUNTIME_PROTOCOL)throw failure("configuration_invalid","ADT Runtime protocol is incompatible.",diagnostics,"protocol_incompatible");
+  const capabilities=wire.capabilities;
+  if(!Array.isArray(capabilities)||capabilities.length>64||!capabilities.every(item=>typeof item==="string"&&item.length>0&&item.length<=128))
+   throw failure("connection_unavailable","ADT Runtime readiness capabilities are invalid.",diagnostics,"capability_unavailable",
+    undefined,undefined,undefined,observed("response_schema_invalid",response.status));
+  if(options.requireAgentCapability!==false&&!capabilities.includes(this.kind))
+   throw failure("connection_unavailable","ADT Runtime capability is unavailable.",diagnostics,"capability_unavailable");
+  if(options.requireWrappingKey!==false&&wire.credentialWrappingKeyId!==expectedKeyId)
+   throw failure("configuration_invalid","ADT Runtime credential wrapping key does not match.",diagnostics,"credential_invalid");
+  return {value,diagnostics};
+ }
  async validateLangGraph(plan:LangGraphAdvanceRequest["plan"]):Promise<void>{let wrapping;try{wrapping=await this.wrappingKey()}catch{throw failure("configuration_invalid","ADT Runtime wrapping key is invalid.")}const readiness=await this.readiness(wrapping.keyId,nonce()),capabilities=record(readiness.value).capabilities as unknown[];if(!capabilities.includes("langgraph:graph"))throw failure("connection_unavailable","ADT Runtime LangGraph capability is unavailable.",readiness.diagnostics,"capability_unavailable");if(plan.nodes.some(node=>node.blockType==="approval")&&!capabilities.includes("langgraph:approval-interrupt"))throw failure("connection_unavailable","ADT Runtime Approval capability is unavailable.",readiness.diagnostics,"capability_unavailable");if(plan.nodes.some(node=>node.blockType==="agent"&&node.blockVersion===2)&&!capabilities.includes("langgraph:context-selection"))throw failure("connection_unavailable","ADT Runtime Workflow context capability is unavailable.",readiness.diagnostics,"capability_unavailable")}
  async advanceLangGraph(input:LangGraphAdvanceRequest,validation:{validated?:boolean}={}):Promise<LangGraphAdvanceResult>{const graphCapability="langgraph:graph";if(!validation.validated)await this.validateLangGraph(input.plan);const requestId=(await digest(`${input.runId}:langgraph`)).slice(0,43),body=JSON.stringify({protocolVersion:ADT_RUNTIME_PROTOCOL,capability:graphCapability,requestId,...input}),headers=await signedHeaders(this.config.authSecret!,"POST",ADT_RUNTIME_LANGGRAPH_PATH,body,nonce()),started=Date.now();let response:Response;try{this.config.requestObserver?.("langgraph_execution");response=await this.fetcher()(this.base()+ADT_RUNTIME_LANGGRAPH_PATH,{method:"POST",headers,body,signal:AbortSignal.timeout(ADT_RUNTIME_LANGGRAPH_TIMEOUT_MS)})}catch(error){throw failure("provider_unavailable","ADT Runtime LangGraph execution is temporarily unavailable.",{clientRequestId:requestId,elapsedMs:Date.now()-started,...transportError(error)})}const diagnostics={clientRequestId:requestId,httpStatus:response.status,elapsedMs:Date.now()-started,outcome:"response_received" as const};let value;try{value=await boundedJson(response)}catch(error){throw failure("malformed_response","ADT Runtime LangGraph response is malformed.",diagnostics,
  undefined,undefined,undefined,undefined,{cause:error instanceof ResponseJsonError?error.causeCode:"response_body_unreadable",upstreamStatus:response.status})}const wire=record(value),result=record(wire.result),states=["admission_required","approval_required","advanced","completed","pending","failed","cancelled","execution_limit","graph_failure"];if(response.ok&&wire.protocolVersion===ADT_RUNTIME_PROTOCOL&&wire.ok===true&&states.includes(String(result.state))&&(result.state!=="approval_required"||validApprovalResult(result))&&(result.outputText===undefined||typeof result.outputText==="string")&&(result.frontier===undefined||(Array.isArray(result.frontier)&&result.frontier.length<=3&&result.frontier.every(value=>value&&typeof value.nodeId==="string"&&typeof value.activationId==="string")))&&(result.safeMessage===undefined||typeof result.safeMessage==="string")&&(result.retryAfterMs===undefined||(typeof result.retryAfterMs==="number"&&Number.isFinite(result.retryAfterMs)&&result.retryAfterMs>=1000&&result.retryAfterMs<=900000)))return result as LangGraphAdvanceResult;const safe=parseSafeError(value);if(safe)throw failure(safe.category,safe.safeMessage,diagnostics,safe.code,safe.orchestration,undefined,undefined,safe.evidence);
@@ -308,10 +348,11 @@ export class RemoteProviderRuntime implements AgentRuntime{
     httpStatus: diagnostics.httpStatus, elapsedMs: Date.now() - started,
    };
   } catch (error) {
-   const failure = error as RemoteRuntimeFailure, httpStatus = failure.transportDiagnostics?.httpStatus;
-   const code = failure.runtimeCode;
+   const failure = error instanceof RemoteRuntimeFailure?error:undefined, httpStatus = failure?.transportDiagnostics?.httpStatus;
+   const code = failure?.runtimeCode;
    return {
     ...empty, configured: true, reachable: httpStatus !== undefined, httpStatus, elapsedMs: Date.now() - started, readinessAccepted: false,
+    ...(failure?.executionEvidence?{readinessFailure:failure.executionEvidence}:{}),
     authenticationAccepted: code === "runtime_authentication_failed" ? false :
      code === "runtime_unavailable" || code === "capability_unavailable" ||
      (code === "protocol_incompatible" && httpStatus === 409) ? true : null,
@@ -434,6 +475,7 @@ export class RemoteProviderRuntime implements AgentRuntime{
    const runtimeCode=agentOperationDiagnosticsSchema.shape.runtimeCode.safeParse(remote?.runtimeCode).data;
    throw new AgentOperationFailure(remote?.category??"internal_error",remote?.safeMessage||"ADT Runtime readiness could not be established.",{
     ...prepared(),...diagnostics,operation,stage:"readiness",clientRequestId:readinessId,elapsedMs:diagnostics?Math.min(3_600_000,Math.max(0,diagnostics.elapsedMs)):elapsed(started),runtimeCode,
+    ...(remote?.executionEvidence?{execution:remote.executionEvidence}:{}),
    },false);
   }
   let init:RequestInit,signal:AbortSignal;

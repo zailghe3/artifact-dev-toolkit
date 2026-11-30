@@ -36,7 +36,7 @@ export const executionFailureEvidenceSchema = z.object({
  secondaryCause: executionFailureCauseSchema.optional(),
  upstreamStatus: z.number().int().min(100).max(599).optional(),
  component: z.enum(["adt_runtime","worker","codex_runner","repository_manager","github"]).optional(),
- operation: z.enum(["managed_publication","work_iq_conversation_create","work_iq_chat","execution_path_probe","provider_discovery","workflow_node_callback","workflow_checkpoint_callback","repository_definition_read","repository_definition_write"]).optional(),
+ operation: z.enum(["managed_publication","work_iq_conversation_create","work_iq_chat","execution_path_probe","provider_discovery","workflow_node_callback","workflow_checkpoint_callback","repository_definition_read","repository_definition_write","runtime_readiness"]).optional(),
  upstreamCode: z.enum(["rate_limit_error","overloaded_error","api_error","authentication_error","permission_error","invalid_request_error"]).optional(),
  outcome: z.enum(["not_started","failed","unconfirmed","completed"]).optional(),
 }).strict();
