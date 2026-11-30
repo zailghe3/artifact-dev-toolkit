@@ -391,7 +391,11 @@ test("Worker review, managed publication and continuation, grounded read-only ve
     assert.equal(pending.publicationFailure.outcome, "unconfirmed");
     const reconcile = { action: "reconcile", id, revision: 1 };
     unavailableDefinitions = true;
-    assert.equal((await action(reconcile)).definitionObservations[0].status, "unavailable");
+    const unobserved = (await action(reconcile)).definitionObservations[0];
+    assert.equal(unobserved.status, "unavailable");
+    assert.equal(unobserved.failure.cause, "http_rejected");
+    assert.equal(unobserved.failure.upstreamStatus, 503);
+    assert.deepEqual((await read({ id })).definitionObservations[0].failure, unobserved.failure);
     unavailableDefinitions = false;
     const observed = await action(reconcile);
     assert.equal(observed.definitionObservations[0].status, kind === "agent" ? "matching" : "unchanged");

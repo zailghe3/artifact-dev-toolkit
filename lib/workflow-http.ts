@@ -141,7 +141,7 @@ export function workflowError(error:unknown){
   return json({code:error.code,error:mapped.error,executionDiagnostic:error.executionEvidence},mapped.status);
  }
  if(error instanceof GitHubDefinitionFailure){
-  if(error.code==="conversation_reference_lookup_unavailable")
+  if(error.code==="conversation_historical_reference_unavailable")
    return json({code:error.code,error:"ADT could not verify the historical references in this repository.",executionDiagnostic:error.executionEvidence},503);
   const mapped=knownMapping(error.code)??knownMapping("definition_repository_unavailable")!;
   return json({code:error.code,error:mapped.error,executionDiagnostic:error.executionEvidence},mapped.status);

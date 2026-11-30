@@ -321,6 +321,7 @@ export function AdvisorImprovements({ initial }: { initial?: string }) {
               unchanged: "The target still matches the expected baseline.", conflict: "Git shows a different target definition.",
               unavailable: "The current target could not be confirmed." })[definitionRecovery.status]}</p>
             <p className="break-all">Expected {definitionRecovery.expectedRevision} · Observed {definitionRecovery.observedRevision ?? "unavailable"}</p>
+            <ProposalFailure value={definitionRecovery.failure}/>
             <p>Checked {new Date(definitionRecovery.observedAt).toLocaleString()}</p>
           </div>}
           <div className="flex flex-wrap gap-2">

@@ -74,6 +74,12 @@ function proposalReceiptFailure(error: unknown, execution: ExecutionFailureEvide
     : Object.assign(Error("proposal_unavailable"), {executionEvidence: evidence});
 }
 
+function rejectedProposalDiagnosticField(error: unknown) {
+  const observed = error instanceof RuntimeManagementError ? error.observation : undefined;
+  return observed?.authenticated === true && observed.dispatched === false && observed.stage === "validation" &&
+    observed.result === "request_rejected" && observed.httpStatus === 400;
+}
+
 async function recordProposalWriteFailure(access: RepositoryAccessContext, id: string, requestId: string, error: unknown) {
   const failure = proposalWriteFailure(error);
   const state = failure.outcome === "not_started" || failure.outcome === "failed" ? "conflict" : "uncertain";
@@ -83,9 +89,7 @@ async function recordProposalWriteFailure(access: RepositoryAccessContext, id: s
   } catch (writeError) {
     // Older Runtime versions can reject the new field while validating the command.
     // Fall back only when the authenticated response confirms the state write was never dispatched.
-    const observed = writeError instanceof RuntimeManagementError ? writeError.observation : undefined;
-    if (observed?.authenticated === true && observed.dispatched === false && observed.stage === "validation" &&
-        observed.result === "request_rejected" && observed.httpStatus === 400) {
+    if (rejectedProposalDiagnosticField(writeError)) {
       try { return {...await proposalOperation<ProposalDetail>(access, command), publicationFailure: failure}; }
       catch (fallback) { throw proposalReceiptFailure(fallback, failure); }
     }
@@ -171,11 +175,28 @@ export async function reconcileDefinitionProposal(access: RepositoryAccessContex
     } else observation.status = "conflict";
   } catch (error) {
     if (error instanceof Error && error.message === "permission_denied") throw error;
-    // A failed read establishes no current target. Retain any existing durable publication receipt.
-    throw Object.assign(Error("proposal_evidence_unavailable"), {executionEvidence: proposalEvidenceDiagnostic(error)});
+    observation.status = "unavailable";
+    observation.observedRevision = null;
+    observation.failure = proposalEvidenceDiagnostic(error);
   }
   observation.observedAt = new Date().toISOString();
-  return proposalOperation<ProposalDetail>(access, { action: "reconcile-definition", id: detail.id, revision, observation });
+  const command = {action: "reconcile-definition", id: detail.id, revision, observation} as const;
+  const failure = observation.failure;
+  if (!failure) return proposalOperation<ProposalDetail>(access, command);
+  try {
+    return await proposalOperation<ProposalDetail>(access, command);
+  } catch (error) {
+    if (!rejectedProposalDiagnosticField(error)) throw proposalReceiptFailure(error, failure);
+    const legacy = { ...observation };
+    delete legacy.failure;
+    try {
+      const result = await proposalOperation<ProposalDetail>(access, {...command, observation: legacy});
+      return {...result, definitionObservations: result.definitionObservations.map(item =>
+        item.proposalRevision === revision && item.status === "unavailable" && item.observedAt === legacy.observedAt ? {...item, failure} : item)};
+    } catch (fallback) {
+      throw proposalReceiptFailure(fallback, failure);
+    }
+  }
 }
 
 function proposalEvidenceDiagnostic(error: unknown): ExecutionFailureEvidence {

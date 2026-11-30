@@ -115,7 +115,8 @@ export const definitionObservationSchema = z.object({
   status: z.enum(["matching", "unchanged", "conflict", "unavailable"]),
   definitionKind: z.enum(["agent","workflow"]), definitionId: slug,
   expectedRevision: revision, observedRevision: revision.nullable(), observedAt: z.iso.datetime(),
-}).strict();
+  failure: executionFailureEvidenceSchema.optional(),
+}).strict().refine(value => !value.failure || value.status === "unavailable" && value.observedRevision === null);
 export type DefinitionObservation = z.infer<typeof definitionObservationSchema>;
 
 const proposalStateSchema = z.enum(["generated","under-review","accepted","rejected","superseded","publishing","published","conflict","uncertain"]);

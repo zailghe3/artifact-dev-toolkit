@@ -23,17 +23,20 @@ async function currentArtifacts(access: RepositoryAccessContext, references: Git
     return createArtifactRepository(access).loadCatalogue();
 }
 
+function historicalReferenceReadFailure(error: unknown) {
+  const evidence = error instanceof GitHubDefinitionFailure ? error.executionEvidence :
+    error instanceof ArtifactRepositoryContentError || error instanceof ArtifactRepositoryUnavailableError ? artifactReadDiagnostic(error) : undefined;
+  const code = "conversation_historical_reference_unavailable";
+  if (!evidence || evidence.upstreamStatus === 401 || evidence.upstreamStatus === 403 || evidence.upstreamStatus === 404)
+    return new Error(code);
+  return new GitHubDefinitionFailure(code, evidence.cause, false, evidence.upstreamStatus);
+}
+
 /** Check the resource in the currently authorised repository. Its historical body stays in Runtime. */
 export async function authorizeHistoricalGitReferences(access: RepositoryAccessContext, references: GitReference[]) {
   if (!references.length) return;
   const definitions = createWorkflowDefinitionRepository(access);
-  const artifacts = await currentArtifacts(access, references).catch(error => {
-    if (error instanceof ArtifactRepositoryContentError || error instanceof ArtifactRepositoryUnavailableError) {
-      const evidence = artifactReadDiagnostic(error);
-      throw new GitHubDefinitionFailure("conversation_reference_lookup_unavailable", evidence?.cause??"github_unavailable", false, evidence?.upstreamStatus);
-    }
-    throw error;
-  });
+  const artifacts = await currentArtifacts(access, references).catch(error => { throw historicalReferenceReadFailure(error); });
   const unique = new Map(references.map(reference => [`${reference.kind}:${reference.id}`, reference]));
   await Promise.all(Array.from(unique.values(), async ({ kind, id }) => {
     const resource = await (async () => {
@@ -43,7 +46,7 @@ export async function authorizeHistoricalGitReferences(access: RepositoryAccessC
         case "agent": return definitions.getAgent(id);
         case "workflow": return definitions.getWorkflow(id);
       }
-    })();
+    })().catch(error => { throw historicalReferenceReadFailure(error); });
     if (!resource) throw new Error("conversation_historical_reference_unavailable");
   }));
 }
