@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useRef, useState } from "react";
 import { runtimeManagementDiagnosticSchema, type RuntimeManagementDiagnostic } from "@/adt-runtime/src/runtime-control-contract";
+import { apiErrorMessage, apiRequest } from "@/lib/api-request";
 import type { ADTRuntimeDiagnostic } from "@/lib/adt-runtime-client";
 import type { Observation as PassiveObservation } from "@/lib/diagnostic-observations";
 import type { SafeDiagnosticReportInput } from "@/lib/diagnostic-reports";
@@ -75,14 +76,12 @@ export function ADTRuntimeExecutionPathDiagnostic({ domain, report, scope }: {
     setError("");
     context.setObservation(undefined);
     try {
-      const response = await fetch("/api/workflow-connections/adt-runtime/execution-path", {
+      const diagnostic = await apiRequest("/api/workflow-connections/adt-runtime/execution-path", {
         method: "POST", signal: AbortSignal.timeout(40_000), headers: { "content-type": "application/json" }, body: "{}",
-      });
-      if (!response.ok) throw new Error();
-      const diagnostic = runtimeManagementDiagnosticSchema.parse(await response.json());
+      }, undefined, { readOnly: true, schema: runtimeManagementDiagnosticSchema, maxBytes: 32_768 });
       context.setObservation({ diagnostic, observedAt: new Date().toISOString(), scope });
-    } catch {
-      setError("The execution path diagnostic could not be completed.");
+    } catch (failure) {
+      setError(apiErrorMessage(failure, "The execution path diagnostic could not be completed."));
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -108,6 +107,7 @@ export function ADTRuntimeExecutionPathDiagnostic({ domain, report, scope }: {
         <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
           <dt>Correlation ID</dt><dd className="break-all font-mono">{management.requestId}</dd>
           <dt>Stage</dt><dd>{management.stage}</dd>
+          {management.cause && <><dt>Cause</dt><dd>{management.cause.replaceAll("_", " ")}</dd></>}
           <dt>HTTP response</dt><dd>{management.httpStatus ?? "Not verified"}</dd>
           <dt>Management endpoint</dt><dd>{management.accepted !== null ? "Reached" :
             management.result === "unreachable" ? "Unreachable" : "Not verified"}</dd>
@@ -124,7 +124,8 @@ export function ADTRuntimeExecutionPathDiagnostic({ domain, report, scope }: {
                 : check.result === "storage_data_invalid" ? " · Stored data could not be read" : check.result ? " · Query unavailable" : ""}</dd></div>;
           })}
           {history && <><dt>History request correlation ID</dt><dd className="break-all font-mono">{history.requestId}</dd>
-            <dt>History HTTP response</dt><dd>{history.httpStatus ?? "Not verified"}</dd></>}
+            <dt>History HTTP response</dt><dd>{history.httpStatus ?? "Not verified"}</dd>
+            {history.cause && <><dt>History cause</dt><dd>{history.cause.replaceAll("_", " ")}</dd></>}</>}
         </dl>
       </details>
     </div>}

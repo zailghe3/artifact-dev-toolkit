@@ -13,7 +13,9 @@ import { recordManagementNonce } from "../adt-runtime/src/operational-settings.t
 import { AUTH_WINDOW_MS } from "../adt-runtime/src/protocol.ts";
 import type { Pool } from "../adt-runtime/src/postgres.ts";
 import type { RuntimeRootKey } from "../adt-runtime/src/runtime-key.ts";
-import { managedContextSchema, repositoryContextSchema, type RuntimeControlCommand } from "../adt-runtime/src/runtime-control-contract.ts";
+import { isRepositoryBrokerError, managedContextSchema, repositoryContextSchema, type RuntimeControlCommand } from "../adt-runtime/src/runtime-control-contract.ts";
+import { postgresFailureCause } from "../adt-runtime/src/postgres.ts";
+import { classifyTransportException } from "../adt-runtime/src/transport-diagnostics.ts";
 import { CONVERSATION_RUN_KEY_PREFIX, conversationRunKey } from "../adt-runtime/src/conversation-contract.ts";
 import { ConversationStore } from "./conversation-store.ts";
 import { writingRunKey } from "../adt-runtime/src/writing-contract.ts";
@@ -38,7 +40,7 @@ import { isLegacyRunReadOnly } from "./workflow-run-legacy.ts";
 import { manualRetryEligibility, type RunRepositoryContext, type WorkflowRun } from "./workflow-storage.ts";
 import { assertPublicationPolicy, assertRunExecutionPolicy, assertWorkflowPolicyCommissioned, sameRepositoryContext } from "./workflow-execution-policy.ts";
 import { requestRepositoryCredential } from "./runtime-service-client.ts";
-import { createWorkflowCoordinator } from "./runtime-workflow-execution.ts";
+import { createWorkflowCoordinator, type WorkflowExecutionOptions } from "./runtime-workflow-execution.ts";
 import { mcpServerDefinitionSchema } from "./tool-definitions.ts";
 import type { PolicyHead } from "./mcp-policy-authority.ts";
 import { beginWorkIqOAuth, completeWorkIqOAuth, WorkIqOAuthStateStore } from "./work-iq-oauth.ts";
@@ -47,7 +49,8 @@ import { createRuntimeKnowledgeIndex } from "./runtime-knowledge.ts";
 import { createNativeAdtDataAccess } from "./adt-data-services.ts";
 import { KnowledgeProposalStore } from "./advisor-knowledge-proposals.ts";
 import { CodexRunnerError, getCodexRunnerClient } from "./codex-runner-client.ts";
-import { managedPublicationTaskId, publishManagedPullRequest } from "./managed-pull-request-publication.ts";
+import { ManagedPublicationFailure, managedPublicationFailure, managedPublicationTaskId, publishManagedPullRequest } from "./managed-pull-request-publication.ts";
+import { parseStoredOperationDiagnostics, workflowOperationDiagnosticSchema } from "./workflow-operation-diagnostics.ts";
 
 import { manageProviderConnection, providerDiagnosticFailure } from "./runtime-provider-management.ts";
 import { RemoteOpenAIAgentsRuntime, RemoteRuntimeFailure } from "./adt-runtime-client.ts";
@@ -59,12 +62,14 @@ import { securityProfileDefinitionSchema } from "./security-profile-definitions.
 import { assertWorkIqConfigurationMutable, parseWorkIqPrivateBundle, serializeWorkIqPrivateBundle, createWorkIqPrivateBundle } from "./work-iq-auth.ts";
 import { z } from "zod";
 
+export { createWorkflowCoordinator };
+
 export type RuntimeApplicationOptions = {
   pool: Pool;
   rootKey: RuntimeRootKey;
   activeKeyVersion: number;
   env: Record<string, string | undefined>;
-  onError?(stage: string): void;
+  onError?: WorkflowExecutionOptions["onError"];
   providerFetcher?: typeof fetch;
 };
 
@@ -264,7 +269,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
           case "renew-baseline": return proposals.renewBaseline(request.id, request.revision, request.observedRevision, command.actorId);
           case "verification-draft": return proposals.verificationDraft(request.id, request.verificationId);
           case "accept-verification": return proposals.acceptVerification(request.id, request.verificationId, request.evidence, command.actorId);
-          case "finish-artifact": return proposals.finishArtifact(request.id, request.requestId, command.actorId, request.state, request.publication);
+          case "finish-artifact": return proposals.finishArtifact(request.id, request.requestId, command.actorId, request.state, request.publication, request.failure);
           case "verify": return proposals.verify(request.id, request.recordId, request.requestId,
             request.implementationRevision, request.results, request.evidence, command.actorId, request.proposalRevision);
           default: return proposals.update(request.id, request.revision, request.action, command.actorId,
@@ -277,7 +282,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         const canMaintain = command.operation === "knowledge.index" && hasToolRole(command.actor, "policy_admin", env);
         if (command.operation === "knowledge.index" && command.action !== "status" && !canMaintain) throw Error("permission_denied");
         const index = knowledgeIndex(db, command.scope, await credential(command.scope));
-        return command.operation === "knowledge.search" ? index.search(command.query) : { ...await index.manage(command.action), canMaintain };
+        return command.operation === "knowledge.search" ? index.search(command.query, true) : { ...await index.manage(command.action), canMaintain };
       }
       case "knowledge": {
         if(command.scope.repositoryId!==command.repositoryId)throw Error("permission_denied");
@@ -301,9 +306,15 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
           try {
             await read();
             return { status: "available", elapsedMs: Date.now() - started };
-          } catch {
+          } catch (error) {
+            const transport = classifyTransportException(error).reason;
+            const cause = storage ? postgresFailureCause(error) ?? (transport === "timeout" ? "postgres_timeout" :
+              ["dns_failure", "tls_failure", "connection_refused", "network_connection_lost"].includes(transport)
+                ? "postgres_connection_failed" : "postgres_query_failed") :
+              isRepositoryBrokerError(error) ? error.causeCode : "broker_dispatch_failed";
             return { status: "unavailable", elapsedMs: Date.now() - started,
-              ...(storage ? { result: "storage_query_unavailable" } : {}) };
+              ...(storage ? { result: "storage_query_unavailable" } : {}),
+              ...(command.includeFailureCauses ? { cause } : {}) };
           }
         };
         const [postgres, checkpoints, broker] = await Promise.all([
@@ -547,13 +558,20 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         const key=[run.id,command.stepId,taskId];
         const requestDigest=Buffer.from(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(
           JSON.stringify([command.title,command.body,command.draft])))).toString("hex");
-        const existing=await pool.query<{request_digest:string;result:unknown}>(
-          "SELECT request_digest,result FROM manual_workflow_publications WHERE run_id=$1 AND step_id=$2 AND repository_task_id=$3",key);
+        const existing=await pool.query<{request_digest:string;result:unknown;failure:string|null}>(
+          "SELECT request_digest,result,failure_diagnostics_json::text AS failure FROM manual_workflow_publications WHERE run_id=$1 AND step_id=$2 AND repository_task_id=$3",key);
         if(existing.rows[0]){
           if(existing.rows[0].request_digest!==requestDigest)throw new Error("managed_publication_conflict");
-          if(!existing.rows[0].result)throw new Error("provider_publish_ambiguous");
+          if(!existing.rows[0].result){
+            const failure=parseStoredOperationDiagnostics(existing.rows[0].failure,workflowOperationDiagnosticSchema);
+            if(failure?.execution)throw new ManagedPublicationFailure(
+              failure.outcome==="failed"?"managed_publication_failed":"provider_publish_ambiguous",failure,failure.execution);
+            throw new Error("provider_publish_ambiguous");
+          }
           return existing.rows[0].result;
         }
+        let claimed=false,stage:"preparation"|"persistence"="preparation";
+        try{
         const result=await publishManagedPullRequest({
           ...command, detail, database: db, runner, credentialProvider: capability => managedCredential(run, command.stepId, capability),
           beforeDispatch:async()=>{
@@ -561,14 +579,26 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
               SELECT id,$2,$3,$4 FROM workflow_runs WHERE id=$1 AND cancel_requested_at IS NULL
               ON CONFLICT DO NOTHING`,[...key,requestDigest]);
             if(claim.rowCount!==1)throw new Error("managed_publication_conflict");
+            claimed=true;
           },
           access: { ok: true, owner: context.owner, repo: context.repository, repositoryId: context.repositoryId,
             installationId: context.installationId, githubId: 0, login: "runtime", checkedAt: Date.now(),
             installationCredentialProvider: () => credential(context) },
         });
+        stage="persistence";
         await pool.query(`UPDATE manual_workflow_publications SET result=$4
           WHERE run_id=$1 AND step_id=$2 AND repository_task_id=$3`,[...key,JSON.stringify(result)]);
         return result;
+        }catch(error){
+          const failure=managedPublicationFailure(error,stage);
+          if(claimed){
+            try{await pool.query(`UPDATE manual_workflow_publications SET failure_diagnostics_json=$4
+              WHERE run_id=$1 AND step_id=$2 AND repository_task_id=$3 AND result IS NULL`,[...key,JSON.stringify(failure.diagnostic)]);}
+            catch{console.info(JSON.stringify({event:"manual_publication_diagnostic_write_failed",runId:run.id,code:failure.code,
+              executionCause:failure.executionEvidence.cause}));}
+          }
+          throw failure;
+        }
       }
     }
   }

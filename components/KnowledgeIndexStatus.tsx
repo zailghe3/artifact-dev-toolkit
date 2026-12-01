@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import type { KnowledgeIndexStatus } from "../adt-runtime/src/knowledge-search-contract";
+import { knowledgeIndexStatusSchema, type KnowledgeIndexStatus } from "../adt-runtime/src/knowledge-search-contract";
+import {failureCauseLabel} from "@/lib/failure-cause-label";
+import {apiRequest,apiErrorMessage,ApiRequestError} from "@/lib/api-request";
 import { buttonStyles } from "@/components/Ui";
 
 const guidance: Record<KnowledgeIndexStatus["semantic"], { title: string; detail: string }> = {
@@ -25,14 +27,12 @@ async function readIndexStatus(action?: "refresh" | "rebuild", signal?: AbortSig
 > {
   const unavailable = "Knowledge index status is unavailable.";
   try {
-    const response = await fetch("/api/advisor/knowledge/index", {
-      cache: "no-store", signal, ...(action ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action }) } : {}),
-    });
-    if (response.ok) return { status: await response.json() as KnowledgeIndexStatus };
-    const failure = await response.json().catch(() => undefined) as { error?: string } | undefined;
-    return { error: failure?.error ?? unavailable, forbidden: response.status === 403 };
-  } catch {
-    return { error: unavailable };
+    const status=await apiRequest("/api/advisor/knowledge/index",{
+      signal,...(action?{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action})}:{}),
+    },undefined,{maxBytes:16_384,schema:knowledgeIndexStatusSchema});
+    return {status};
+  }catch(error){
+    return {error:apiErrorMessage(error,unavailable),forbidden:error instanceof ApiRequestError&&error.status===403};
   }
 }
 
@@ -83,6 +83,9 @@ export function KnowledgeIndexStatusPanel() {
       {status.indexedRevision && <p className="break-all text-sm">Indexed Git revision {status.indexedRevision}</p>}
       {status.revision !== status.indexedRevision && <p>{status.revision ? "The index is behind the current Git revision." : "The current Git revision could not be checked."}</p>}
     </>}
+    {status?.failure&&<p>{failureCauseLabel(status.failure.cause)}
+      {status.failure.upstreamStatus!==undefined&&` (HTTP ${status.failure.upstreamStatus})`}.</p>}
+    {status?.lastIndexFailure&&!status.failure&&<p>Last indexing failure · {failureCauseLabel(status.lastIndexFailure.cause)}</p>}
     <div className="flex flex-wrap gap-2">
       <button type="button" className={buttonStyles.secondary} disabled={pending} onClick={() => requestStatus()}>Check readiness</button>
       {status?.canMaintain && <>

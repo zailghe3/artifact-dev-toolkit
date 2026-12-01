@@ -10,6 +10,6 @@ export async function POST(request:Request,{params}:{params:Promise<{connectionK
  // Deliberately do not read the request body: every diagnostic input is server controlled.
  try {
  const result=await (await getWorkflowProviderConnectionStore(auth.access)).testConnection(connectionKey);
- return NextResponse.json(result.ok?{ok:true,message:"Connection successful.",output:result.outputText}:{ok:false,category:result.category,message:result.safeMessage},{headers:noStoreHeaders});
+ return NextResponse.json(result.ok?{ok:true,message:"Connection successful.",output:result.outputText}:{ok:false,category:result.category,message:result.safeMessage,executionDiagnostic:result.executionEvidence},{headers:noStoreHeaders});
  } catch(error) { return workflowError(error); }
 }

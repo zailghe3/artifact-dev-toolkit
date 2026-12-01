@@ -2,6 +2,7 @@ import { z } from "zod";
 import { noStoreHeaders, type SessionRecord } from "./auth-core.ts";
 import { prepareVariation, type Artifact } from "./artifact-repository.ts";
 import { markdownToHtml } from "./markdown.ts";
+import { artifactPreviewFailure } from "./operational-errors.ts";
 import type { RepositoryAccessContext } from "./repository-authorization.ts";
 
 const payloadSchema = z.object({ title: z.string().trim().optional(), body: z.string().trim().min(1) });
@@ -21,5 +22,5 @@ export async function handleVariationPreview(request: Request, id: string, depen
     if (!source) return json({ error: "Artifact not found", code: "artifact_not_found" }, 404);
     const { metadata } = prepareVariation(source, payload.data.title);
     return json({ metadata, bodyHtml: await markdownToHtml(payload.data.body), sourceTitle: source.title }, 200);
-  } catch { return json({ error: "Preview could not be generated", code: "internal_error" }, 500); }
+  } catch (error) { return artifactPreviewFailure(error); }
 }

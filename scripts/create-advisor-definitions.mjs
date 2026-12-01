@@ -2,12 +2,21 @@ import {mkdir,writeFile,access,unlink} from "node:fs/promises";
 import {resolve,join} from "node:path";
 import {defaultAdvisorDefinitions} from "../lib/advisor-default.ts";
 import {persistedAgentDefinition} from "../lib/workflow-definitions.ts";
+const fileFailure = error => ["EEXIST", "ENOENT", "EACCES", "EPERM", "ENOSPC", "EROFS", "EISDIR"].includes(error?.code)
+  ? error.code : "filesystem failure";
 export async function createAdvisorDefinitions(directory,connectionKey){
   const {agent,workflow}=defaultAdvisorDefinitions(connectionKey),root=resolve(directory),agentPath=join(root,"agents/advisor.agent.json"),workflowPath=join(root,"workflows/advisor.workflow.json");
   for(const path of [agentPath,workflowPath]){try{await access(path)}catch(error){if(error.code==="ENOENT")continue;throw error}throw new Error(`Refusing to overwrite ${path}`)}
   await mkdir(join(root,"agents"),{recursive:true});await mkdir(join(root,"workflows"),{recursive:true});
   await writeFile(agentPath,JSON.stringify(persistedAgentDefinition(agent),null,2)+"\n",{flag:"wx"});
-  try{await writeFile(workflowPath,JSON.stringify(workflow,null,2)+"\n",{flag:"wx"})}catch(error){await unlink(agentPath);throw error}
+  try{await writeFile(workflowPath,JSON.stringify(workflow,null,2)+"\n",{flag:"wx"})}
+  catch(error){
+    try{await unlink(agentPath)}catch(rollback){
+      if(rollback?.code!=="ENOENT")throw new AggregateError([error,rollback],
+        `The Workflow definition could not be saved (${fileFailure(error)}). Agent rollback could not be confirmed (${fileFailure(rollback)}).`);
+    }
+    throw error;
+  }
   return {agentPath,workflowPath};
 }
 if(process.argv[1]&&resolve(process.argv[1])===new URL(import.meta.url).pathname){

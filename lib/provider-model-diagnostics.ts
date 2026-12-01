@@ -10,10 +10,12 @@ export function providerModelSource(connectionType:string) {
 }
 
 export function providerModelDiscoveryFailure(error:unknown,started:number) {
-  if(error instanceof RemoteRuntimeFailure)return NextResponse.json({source:"ollama",safeCode:error.runtimeCode??error.category,error:error.safeMessage,elapsedMs:Date.now()-started},{status:502,headers:noStoreHeaders});
+  if(error instanceof RemoteRuntimeFailure)return NextResponse.json({source:"ollama",safeCode:error.runtimeCode??error.category,
+   code:error.runtimeCode??error.category,error:error.safeMessage,requestId:error.transportDiagnostics?.clientRequestId,
+   executionDiagnostic:error.executionEvidence,elapsedMs:Date.now()-started},{status:502,headers:noStoreHeaders});
   if(!(error instanceof OpenAIModelError))return undefined;
   const diagnostic=openAIModelDiagnostic(error.code,error.httpStatus),response=workflowError(error);
-  return NextResponse.json({...diagnostic.body,elapsedMs:Date.now()-started},{status:response.status,headers:noStoreHeaders});
+  return NextResponse.json({...diagnostic.body,code:error.code,executionDiagnostic:error.executionEvidence,elapsedMs:Date.now()-started},{status:response.status,headers:noStoreHeaders});
 }
 
 export function providerModelDiscoverySuccess(connectionType:string,models:string[],started:number) {

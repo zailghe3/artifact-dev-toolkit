@@ -14,6 +14,17 @@ export type ResponseStream = {
 };
 export type ResponseStreamBatch = { revision: number; entries: ResponseStream[]; snapshot?: true };
 
+export const responseStreamBatchSchema = z.object({
+  revision: z.int().min(0),
+  entries: z.array(z.object({
+    activationId: z.string().min(1).max(128), nodeId: z.string().min(1).max(256),
+    generation: z.int().positive(), iteration: z.int().positive(), attempt: z.int().positive(),
+    turn: z.int().positive(), revision: z.int().positive(), text: z.string().max(65_536),
+    state: z.enum(["provisional", "settled", "discarded", "interrupted", "committed"]),
+  }).strict()).max(16),
+  snapshot: z.literal(true).optional(),
+}).strict();
+
 
 export function mergeResponseStreams(previous: Record<string, ResponseStream>, entries: ResponseStream[], generation: number) {
   let next = previous;

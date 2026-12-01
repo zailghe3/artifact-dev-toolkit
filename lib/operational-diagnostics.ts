@@ -1,9 +1,11 @@
 import type { ADTRuntimeDiagnostic } from "./adt-runtime-client.ts";
 import type { RuntimeManagementDiagnostic } from "../adt-runtime/src/runtime-control-contract.ts";
 import type { RunnerAuthEnvironmentDiagnostics } from "./codex-runner-client.ts";
-import type { RunnerObservation, SafeRunnerDiagnostics } from "./codex-runner-diagnostics.ts";
+import type { RunnerObservation, RunnerReadFailure, SafeRunnerDiagnostics } from "./codex-runner-diagnostics.ts";
 import { authorizationStatusPresentation, configurationStatusPresentation, installationStatusPresentation, permissionStatusPresentation, repositoryMatchPresentation, revisionStatusPresentation, cacheStatusPresentation, validationStatusPresentation, type DiagnosticStatusPresentation } from "./diagnostics-presentation.ts";
 import type { RepositoryAuthenticationDiagnostics, RepositoryDiagnostics } from "./repository-diagnostics.ts";
+import { failureCauseLabel } from "./failure-cause-label.ts";
+import { catalogueDiagnosticMessage } from "./catalogue-presentation.ts";
 
 export type DomainKey = "authentication-access" | "artifact-library" | "application-control-plane" | "adt-runtime" | "codex-runner";
 export type DomainState = "healthy" | "degraded" | "failed" | "not-configured";
@@ -36,7 +38,8 @@ export function artifactLibraryDiagnosticChecks(d: RepositoryDiagnostics): Diagn
     { id: "artifact-repository", label: "Artifact repository", status: d.configuration.backend === "invalid" || (d.configuration.backend === "github" && (!d.configuration.owner || !d.configuration.repository)) ? status("Invalid", "negative") : status("Configured", "positive") },
     { id: "repository-revision", label: "Repository revision", status: revisionStatusPresentation(d.repositoryRevision.state), value: d.repositoryRevision.value?.slice(0, 12) },
     { id: "cache-binding", label: "Cache binding", status: configurationStatusPresentation(d.configuration.cacheBinding) },
-    { id: "catalogue-cache", label: "Catalogue/cache", status: cacheStatusPresentation(d.cache.state) },
+    { id: "catalogue-cache", label: "Catalogue/cache", status: cacheStatusPresentation(d.cache.state),
+      ...(d.cache.cacheDiagnostic ? { value: catalogueDiagnosticMessage(d.cache.cacheDiagnostic) } : {}) },
     { id: "artifact-validation", label: "Content validation", status: validationStatusPresentation(d.validation.state), ...(d.validation.state === "not_run" ? { contributes: false } : {}) },
   ];
 }
@@ -46,6 +49,12 @@ export function runtimeDiagnosticChecks(runtime: ADTRuntimeDiagnostic): Diagnost
   const unknown = (id: string, label: string): DiagnosticCheck => ({ id, label, status: status("Not verified", "warning", "A prerequisite check did not complete successfully.") });
   const checks: DiagnosticCheck[] = [{ id: "runtime-configuration", label: "Configuration", status: status("Configured", "positive") }];
   checks.push({ id: "runtime-reachability", label: "Reachability", status: runtime.reachable ? status("Available", "positive") : status("Unavailable", "negative", "The Runtime readiness endpoint could not be reached."), ...(runtime.httpStatus ? { value: `HTTP ${runtime.httpStatus}` } : {}) });
+  if (runtime.readinessAccepted === false) {
+    const detail = runtime.readinessFailure && failureCauseLabel(runtime.readinessFailure.cause);
+    const reference = runtime.readinessRequestId ? `Reference ${runtime.readinessRequestId}` : undefined;
+    checks.push({ id: "runtime-readiness", label: "Signed readiness", status: status("Unavailable", "negative", detail),
+      value: [runtime.elapsedMs+" ms", reference].filter(Boolean).join(" · ") });
+  }
   if (!runtime.reachable) return [...checks, unknown("runtime-authentication", "Request authentication"), unknown("runtime-protocol", "Protocol compatibility"), unknown("runtime-capability", "openai-agents capability"), unknown("runtime-graph-capability", "langgraph:graph capability"), unknown("runtime-wrapping-key", "Wrapping-key compatibility")];
   checks.push({ id: "runtime-authentication", label: "Readiness authentication", status: runtime.authenticationAccepted === null
     ? status("Not verified", "warning")
@@ -54,7 +63,6 @@ export function runtimeDiagnosticChecks(runtime: ADTRuntimeDiagnostic): Diagnost
   checks.push({ id: "runtime-protocol", label: "Protocol compatibility", status: runtime.protocolCompatible ? status("Compatible", "positive") : status("Incompatible", "negative", "Deploy a Runtime version compatible with this application.") });
   if (!runtime.protocolCompatible) return [...checks, unknown("runtime-capability", "openai-agents capability"), unknown("runtime-graph-capability", "langgraph:graph capability"), unknown("runtime-wrapping-key", "Wrapping-key compatibility")];
   if (runtime.readinessAccepted === false) return [...checks,
-    { id: "runtime-readiness", label: "Signed readiness", status: status("Unavailable", "negative"), value: `${runtime.elapsedMs} ms` },
     unknown("runtime-capability", "openai-agents capability"), unknown("runtime-graph-capability", "langgraph:graph capability"),
     unknown("runtime-wrapping-key", "Wrapping-key compatibility")];
   checks.push({ id: "runtime-capability", label: "openai-agents capability", status: runtime.capabilityAvailable ? status("Available", "positive") : status("Unavailable", "negative", "The deployed Runtime does not advertise openai-agents.") });
@@ -72,15 +80,21 @@ export function runtimeManagementChecks(diagnostic?: RuntimeManagementDiagnostic
   const unknown = status("Not verified", "warning");
   const management = diagnostic?.management;
   const managementStatus = !management || management.result === "not_configured" ? unknown
-    : management.result === "ok" ? status("Available", "positive") : status("Unavailable", "negative");
+    : management.result === "ok" ? status("Available", "positive") : status("Unavailable", "negative",
+      management.cause ? `${failureCauseLabel(management.cause)}. Reference ${management.requestId}.` : undefined);
   const dependencies = diagnostic?.dependencies;
   const required = dependencies && [dependencies.postgres.status, dependencies.checkpoints.status, dependencies.workflow.status];
-  const workflowStatus = required?.includes("unavailable") ? status("Unavailable", "negative")
+  const failedStorage = dependencies && [["PostgreSQL",dependencies.postgres],["Checkpoints",dependencies.checkpoints],
+    ["Workflow history",dependencies.workflow]].flatMap(([label,observation])=>typeof observation!=="string"&&observation.status==="unavailable"&&observation.cause?
+      [`${label} · ${failureCauseLabel(observation.cause)}.`]:[]).join(" ");
+  const workflowStatus = required?.includes("unavailable") ? status("Unavailable", "negative", failedStorage || undefined)
     : management?.result === "ok" && diagnostic?.workflowHistory?.result === "ok" && required?.every(value => value === "available")
       ? status("Verified", "positive") : unknown;
   return [
     { id: "runtime-management", label: "Management API readiness", status: managementStatus },
     { id: "runtime-workflow-storage", label: "Workflow storage readiness", status: workflowStatus },
+    ...(dependencies?.broker.status === "unavailable" && dependencies.broker.cause ? [{ id: "runtime-repository-broker",
+      label: "Repository credential broker", status: status("Unavailable", "warning", `${failureCauseLabel(dependencies.broker.cause)}.`), contributes: false }] : []),
   ];
 }
 
@@ -101,15 +115,27 @@ export function authEnvironmentStatusPresentation(auth: RunnerAuthEnvironmentDia
   return ready ? status("Ready", "positive") : status("Needs attention", "negative", "One or more bounded Codex authentication, CA, DNS, or TLS-path prerequisites are unavailable.");
 }
 
+function runnerReadDetail(failure?: Partial<RunnerReadFailure>): string | undefined {
+  const cause = failure?.failureCause ?? failure?.transport ?? failure?.category;
+  if (!cause) return;
+  const origin = failure?.origin ? `${failureCauseLabel(failure.origin)}. ` : "";
+  const reference = failure?.incidentId ? ` Reference ${failure.incidentId}.` : "";
+  return `${origin}${failureCauseLabel(cause)}.${reference}`;
+}
+
+function unavailableRunnerRead(value: RunnerObservation<unknown>, fallback?: string) {
+  return value.state === "unavailable" ? runnerReadDetail(value.failure) ?? fallback : fallback;
+}
+
 function workspaceStatus(value: RunnerObservation<import("./codex-runner-client.ts").RunnerWorkspaceDiagnostics>): DiagnosticStatusPresentation {
   if (value.state === "not-observed") return status("Not observed", "neutral");
-  if (value.state === "unavailable") return status("Unavailable", "negative");
+  if (value.state === "unavailable") return status("Unavailable", "negative", runnerReadDetail(value.failure));
   return value.value.filesystemReady ? status("Ready", "positive") : status("Unavailable", "negative");
 }
 
 function sandboxStatus(value: RunnerObservation<import("./codex-runner-client.ts").RunnerSandboxDiagnostics | null>): DiagnosticStatusPresentation {
   if (value.state === "not-observed") return status("Not observed", "neutral", "Passive diagnostics do not run the split execution-boundary probe.");
-  if (value.state === "unavailable") return status("Unknown", "warning");
+  if (value.state === "unavailable") return status("Unknown", "warning", runnerReadDetail(value.failure));
   if (value.value === null) return status("Unsupported", "warning");
   if (value.value.status === "available") return status("Available", "positive");
   return value.value.status === "unavailable" ? status("Unavailable", "negative", `Safe reason: ${value.value.reason}.`) : status("Unknown", "warning");
@@ -120,8 +146,9 @@ export function runnerDiagnosticChecks(runner: SafeRunnerDiagnostics): Diagnosti
   const checks: DiagnosticCheck[] = [{ id: "runner-configuration", label: "Configuration", status: status("Configured", "positive") }];
   if (runner.capabilities.state === "unavailable") {
     const responded = ["update-required", "access-denied", "invalid-response"].includes(runner.capabilities.reason);
-    checks.push({ id: "runner-reachability", label: "Reachability", status: responded ? status("Available", "positive") : runner.capabilities.reason === "unreachable" ? status("Unavailable", "negative", "Runner capabilities could not be reached.") : status("Unknown", "warning") });
-    checks.push({ id: "runner-protocol", label: "Protocol compatibility", status: runner.capabilities.reason === "update-required" ? status("Update required", "negative") : status("Unknown", "warning") });
+    const detail = runnerReadDetail(runner.capabilities.failure);
+    checks.push({ id: "runner-reachability", label: "Reachability", status: responded ? status("Available", "positive") : runner.capabilities.reason === "unreachable" ? status("Unavailable", "negative", detail ?? "Runner capabilities could not be reached.") : status("Unknown", "warning", detail) });
+    checks.push({ id: "runner-protocol", label: "Protocol compatibility", status: runner.capabilities.reason === "update-required" ? status("Update required", "negative", detail) : status("Unknown", "warning", responded ? detail : undefined) });
     checks.push({ id: "runner-revision", label: "Runner revision", status: status("Not verified", "warning") });
     checks.push({ id: "runner-codex-cli", label: "Codex CLI / App Server", status: status("Not verified", "warning") });
     checks.push({ id: "runner-device-auth", label: "Device authentication", status: status("Not verified", "warning") });
@@ -139,8 +166,8 @@ export function runnerDiagnosticChecks(runner: SafeRunnerDiagnostics): Diagnosti
     checks.push({ id: "runner-device-auth", label: "Device authentication", status: capabilities.deviceAuth ? status("Available", "positive") : status("Unavailable", "negative") });
     checks.push({ id: "runner-job-execution", label: "Job execution support", status: capabilities.jobExecution ? status("Available", "positive") : status("Unavailable", "negative") });
   }
-  checks.push({ id: "runner-authentication", label: "Codex authentication", status: runner.authentication.state !== "available" ? status("Unknown", "warning") : runner.authentication.value.connected ? status("Connected", "positive") : status("Disconnected", "warning", "Connect the Runner to ChatGPT from the existing connection interface.") });
-  if (runner.control.state !== "available") checks.push({ id: "runner-control", label: "Execution boundary", status: status("Unknown", "warning") });
+  checks.push({ id: "runner-authentication", label: "Codex authentication", status: runner.authentication.state !== "available" ? status("Unknown", "warning", unavailableRunnerRead(runner.authentication)) : runner.authentication.value.connected ? status("Connected", "positive") : status("Disconnected", "warning", "Connect the Runner to ChatGPT from the existing connection interface.") });
+  if (runner.control.state !== "available") checks.push({ id: "runner-control", label: "Execution boundary", status: status("Unknown", "warning", unavailableRunnerRead(runner.control)) });
   else {
     const control = runner.control.value;
     checks.push({ id: "runner-emergency-stop", label: "Emergency-stop latch", status: control.emergencyStopped ? status("Active", "negative") : status("Clear", "positive") });
@@ -166,19 +193,19 @@ export function runnerDiagnosticChecks(runner: SafeRunnerDiagnostics): Diagnosti
   checks.push({ id: "runner-job-readiness", label: "Job execution readiness", contributes: false,
     status: prerequisites.includes(false) ? status("Unavailable", "negative")
       : prerequisites.every(value => value === true) ? status("Available", "positive") : status("Not verified", "warning") });
-  if (runner.environments.state !== "available") checks.push({ id: "runner-environments", label: "Environment catalogue", status: status("Unknown", "warning") });
+  if (runner.environments.state !== "available") checks.push({ id: "runner-environments", label: "Environment catalogue", status: status("Unknown", "warning", unavailableRunnerRead(runner.environments)) });
   else {
     const enabled = runner.environments.value.filter(item => item.environment.enabled), ready = enabled.filter(item => item.environment.ready);
     checks.push({ id: "runner-environments", label: "Environment catalogue", status: ready.length ? status("Ready", "positive") : status(enabled.length ? "No ready environments" : "No enabled environments", "negative"), value: `${ready.length} ready · ${enabled.length} enabled` });
     for (const item of enabled) {
       const prefix = `runner-environment-${item.environment.key}`;
-      checks.push({ id: prefix, label: item.environment.name, status: item.environment.ready ? status("Ready", "positive") : status("Unavailable", "negative"), value: item.environment.key });
+      checks.push({ id: prefix, label: item.environment.name, status: item.environment.ready ? status("Ready", "positive") : status("Unavailable", "negative", runnerReadDetail(item.environment.readinessFailure)), value: item.environment.key });
       checks.push({ id: `${prefix}-workspace`, label: `${item.environment.name} workspace`, status: workspaceStatus(item.workspace), ...(item.workspace.state === "not-observed" ? { contributes: false } : {}), ...(item.workspace.state === "available" && item.workspace.value.headCommit ? { value: `${item.workspace.value.headCommit.slice(0, 12)} · ${item.workspace.value.dirty === true ? "Modified" : item.workspace.value.dirty === false ? "Clean" : "State unknown"}` } : {}) });
       checks.push({ id: `${prefix}-sandbox`, label: `${item.environment.name} sandbox`, status: sandboxStatus(item.sandbox),...(item.sandbox.state==="not-observed"?{contributes:false}:{}), ...(item.sandbox.state === "available" && item.sandbox.value ? { value: item.sandbox.value.backend } : {}) });
     }
   }
   if (runner.jobs.state === "not-observed") checks.push({ id: "runner-operations", label: "Current operations", status: status("Not queried", "neutral", "Query recent jobs before making a retry decision."), contributes: false });
-  else if (runner.jobs.state !== "available") checks.push({ id: "runner-operations", label: "Current operations", status: status("Unknown", "warning", "The latest job observation failed; idle cannot be inferred.") });
+  else if (runner.jobs.state !== "available") checks.push({ id: "runner-operations", label: "Current operations", status: status("Unknown", "warning", unavailableRunnerRead(runner.jobs, "The latest job observation failed; idle cannot be inferred.")) });
   else {
     const activeId = runner.jobs.value.capacity.activeJobId, active = activeId ? runner.jobs.value.jobs.find(job => job.jobId === activeId) : undefined;
     checks.push({ id: "runner-operations", label: "Current operations", status: status(active ? "Active" : "Idle", "positive"), value: active ? `${active.state} · ${active.environmentKey}` : `${runner.jobs.value.jobs.length} recent job(s)` });

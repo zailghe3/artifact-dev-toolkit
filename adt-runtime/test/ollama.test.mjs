@@ -36,7 +36,7 @@ test('exact operator endpoint match is required before either network operation'
 test('native chat preserves prompt and empty input, positive generation bound and bearer policy',async()=>{
  for(const authMode of ['none','bearer']){let calls=0;const credential=authMode==='bearer'?'secret-sentinel':'',safe={...configuration,authMode};
   const output=await executeOllama({...identity,configuration:safe},credential,allowed,{fetcher:async(url,init)=>{
-   calls++;assert.equal(url,configuration.baseUrl+'/api/chat');assert.equal(init.method,'POST');assert.equal(init.redirect,'error');assert.equal(init.headers.authorization,credential?'Bearer '+credential:undefined);
+   calls++;assert.equal(url,configuration.baseUrl+'/api/chat');assert.equal(init.method,'POST');assert.equal(init.redirect,'manual');assert.equal(init.headers.authorization,credential?'Bearer '+credential:undefined);
    assert.deepEqual(JSON.parse(init.body),{model:'model:tag',messages:[{role:'system',content:identity.instructions},{role:'user',content:''}],stream:false,options:{num_predict:21}});
    return Response.json({message:{content:'only output',thinking:'private thinking'},total_duration:10});
   }});assert.equal(output,'only output');assert.equal(calls,1);

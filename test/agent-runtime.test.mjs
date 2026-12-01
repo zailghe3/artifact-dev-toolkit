@@ -128,8 +128,33 @@ test('journaled preflight failures keep readiness and request preparation distin
   error.category==='configuration_invalid'&&!error.ambiguous&&error.diagnostics.stage==='preparation'&&error.diagnostics.outcome==='not_dispatched'&&error.runtimeCode==='wrapping_key_invalid');
 });
 
+test('the advertised key preflight retains signed readiness evidence and a safe correlation reference',async()=>{
+ const signed=[];
+ const runtime=new RemoteOpenAIAgentsRuntime({...config,wrappingPublicKey:undefined},async(url,init)=>{
+  assert.ok(url.endsWith('/readiness'));
+  signed.push(init.headers['x-adt-nonce']);
+  return Response.json({protocolVersion:ADT_RUNTIME_PROTOCOL,ok:false,error:{code:'runtime_unavailable',category:'connection_unavailable',
+   safeMessage:'Runtime PostgreSQL is unavailable.',retryable:false,providerExecutionEntered:false,
+   evidence:{component:'adt_runtime',operation:'runtime_readiness',cause:'postgres_permission_denied',outcome:'not_started'}}},{status:503});
+ });
+ await assert.rejects(runtime.agentOperation('/v1/agents/progress',{}),error=>{
+  assert.equal(error.category,'connection_unavailable');
+  assert.equal(error.ambiguous,false);
+  assert.equal(error.diagnostics.stage,'readiness');
+  assert.equal(error.diagnostics.execution.cause,'postgres_permission_denied');
+  assert.equal(error.diagnostics.clientRequestId,createHash('sha256').update(signed[0]).digest('base64url').slice(0,32));
+  assert.ok(!JSON.stringify(error).includes(signed[0]));
+  return true;
+ });
+ await assert.rejects(runtime.start(invocation),error=>error.category==='connection_unavailable'&&error.executionEvidence.cause==='postgres_permission_denied');
+ const diagnostic=await runtime.diagnose();
+ assert.equal(diagnostic.readinessFailure.cause,'postgres_permission_denied');
+ assert.equal(diagnostic.readinessRequestId,createHash('sha256').update(signed[2]).digest('base64url').slice(0,32));
+ assert.equal(signed.length,3);
+});
+
 test('journaled malformed or untrusted Runtime responses retain HTTP evidence without asserting provider entry',async()=>{
- for(const response of [new Response('private upstream body',{status:502}),Response.json({protocolVersion:'other',ok:false,error:{code:'invalid_request',category:'configuration_invalid',safeMessage:'private forged error',retryable:false,providerExecutionEntered:false}},{status:400}),Response.json({protocolVersion:ADT_RUNTIME_PROTOCOL,ok:true,result:{text:'private invalid output'}})]){
+ for(const [response,cause] of [[new Response('private upstream body',{status:502}),'response_json_invalid'],[Response.json({protocolVersion:'other',ok:false,error:{code:'invalid_request',category:'configuration_invalid',safeMessage:'private forged error',retryable:false,providerExecutionEntered:false}},{status:400}),'response_schema_invalid'],[Response.json({protocolVersion:ADT_RUNTIME_PROTOCOL,ok:true,result:{text:'private invalid output'}}),'response_schema_invalid']]){
   const runtime=new RemoteOpenAIAgentsRuntime(config,async url=>url.endsWith('/readiness')?readiness({capabilities:['agent:progress-v1']}):response);
   await assert.rejects(runtime.agentOperation('/v1/agents/progress',{request:{timeoutMs:30000}}),error=>{
    assert.equal(error.ambiguous,true);
@@ -138,6 +163,7 @@ test('journaled malformed or untrusted Runtime responses retain HTTP evidence wi
    assert.equal(error.diagnostics.outcome,'response_received');
    assert.equal(error.diagnostics.stage,'response');
    assert.equal(error.diagnostics.runtimeCode,'malformed_response');
+   assert.equal(error.diagnostics.execution.cause,cause);
    assert.equal(error.diagnostics.providerExecutionEntered,undefined);
    assert.doesNotMatch(JSON.stringify(error),/private/);
    return true;

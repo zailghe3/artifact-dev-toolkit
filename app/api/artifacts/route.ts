@@ -35,6 +35,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ artifacts }, { headers: noStoreHeaders });
   } catch (error) {
     const state = mapOperationalError(error);
-    return NextResponse.json({ error: state.title, code: state.category, guidance: state.guidance, retry: state.retry }, { status: state.status, headers: noStoreHeaders });
+    return NextResponse.json({ error: state.title, code: state.category, guidance: state.guidance, retry: state.retry,
+      executionDiagnostic: state.executionDiagnostic }, { status: state.status, headers: noStoreHeaders });
   }
 }

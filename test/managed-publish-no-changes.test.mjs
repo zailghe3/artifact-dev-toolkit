@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {publishManagedPullRequest,resolvePriorManagedPublication} from '../lib/managed-pull-request-publication.ts';
 import {GitHubPullRequestClient} from '../lib/github-pull-requests.ts';
+import {RepositoryBrokerError} from '../adt-runtime/src/runtime-control-contract.ts';
 
 const runId='123e4567-e89b-42d3-a456-426614174000',artifactContext={repositoryId:1,installationId:2,owner:'zailghe3',repository:'fpo-artifacts',branch:'main'},context={environmentKey:'managed',managed:true,repositoryId:42,installationId:7,owner:'example',repository:'project',baseBranch:'main'},access={owner:'zailghe3',repo:'fpo-artifacts',repositoryId:1,installationId:2};
 function detail(continuation){return{run:{id:runId,repositoryContext:artifactContext,managedCodeRepositoryContexts:{agent:context},agentSnapshots:{agent:{adapterOptions:{environmentKey:'managed',managedGit:true,...(continuation?{continueFrom:continuation}:{})}}},connectionSnapshots:{connection:{adapter:'codex-runner'}}},attempts:[{stepId:'source',status:'succeeded',iteration:1,providerTaskId:'runner-job',agentId:'agent',connectionKey:'connection'}]}}
@@ -17,6 +18,24 @@ test('a changed continuation advances the same branch and updates the same PR',a
 
 test('managed publication validates the returned Contents grant before Runner publication',async()=>{
  for(const contents of ['read',undefined]){const h=harness({changed:true,contents}),marker='credential-private-marker',logs=[],original=console.info;h.input.credentialProvider=async capability=>({token:marker,permissions:capability==='write'?(contents?{contents}:{}):{pullRequests:'write'}});console.info=value=>logs.push(String(value));try{await assert.rejects(publishManagedPullRequest(h.input),/managed_publication_write_permission_missing/)}finally{console.info=original}assert.equal(h.runnerCalls.length,0);assert.deepEqual(logs.map(JSON.parse),[{event:'managed_publication_write_credential',grantedContentsPermission:contents??'missing'}]);assert.doesNotMatch(logs.join('\n'),new RegExp(marker))}
+});
+
+test('credential failure after a verified branch push requires publication reconciliation',async()=>{
+ const h=harness({changed:true});
+ const credentialProvider=h.input.credentialProvider;
+ h.input.credentialProvider=async kind=>{
+  if(kind==='pull_requests')throw new RepositoryBrokerError('github_broker_unavailable','github_dns_failure','r'.repeat(32));
+  return credentialProvider(kind);
+ };
+ await assert.rejects(publishManagedPullRequest(h.input),error=>{
+  assert.equal(error.code,'provider_publish_ambiguous');
+  assert.equal(error.diagnostic.outcome,'unconfirmed');
+  assert.equal(error.executionEvidence.cause,'github_dns_failure');
+  return true;
+ });
+ assert.equal(h.runnerCalls.length,1);
+ assert.equal(h.prCalls.length,0);
+ assert.equal(h.db.writes.length,0);
 });
 
 function blockContinuationHarness(targetJob,sourceJob,sourceStep='a',targetStep='b',commit='d'.repeat(40)){const h=harness({changed:true}),sourceIdentity={runId,stepId:sourceStep,activationId:`visit-${sourceStep}`,iteration:1,attempt:1},source={runId,stepId:sourceStep,graphActivationId:`visit-${sourceStep}`,status:'succeeded',iteration:1,attempt:1,providerTaskId:sourceJob,agentId:'agent',connectionKey:'connection',providerPollCount:0},target={runId,stepId:targetStep,graphActivationId:`visit-${targetStep}`,status:'succeeded',iteration:1,attempt:1,providerTaskId:targetJob,agentId:'agent',connectionKey:'connection',providerPollCount:0,conversationSource:sourceIdentity},row={...prior,runner_job_id:sourceJob,repository_task_id:'prior-task',publication_created:0};h.input.detail={...h.input.detail,attempts:[source,target]};h.input.stepId=targetStep;h.input.database=database(row);h.db=h.input.database;h.input.runnerGateway={publish:async input=>{h.runnerCalls.push(input);return{changed:true,repository:{owner:'example',repo:'project'},baseBranch:'main',branch:prior.head_branch,commitSha:commit}}};return h}
@@ -59,13 +78,19 @@ test('managed publish propagates only the classified GitHub pull request error',
  for(const [status,category] of [[403,'permission_denied'],[404,'not_found'],[409,'conflict'],[429,'rate_limited'],[503,'temporarily_unavailable'],[200,'malformed_response']]){
   const h=harness({changed:true});
   h.input.pullRequestClient=new GitHubPullRequestClient(async()=>new Response('private upstream pull request response',{status}));
-  await assert.rejects(publishManagedPullRequest(h.input),{message:`github_pull_request_${category}`});
+  await assert.rejects(publishManagedPullRequest(h.input),error=>{
+   assert.equal(error.code,'provider_publish_ambiguous');
+   assert.equal(error.executionEvidence.cause,status===200?'response_json_invalid':`github_pull_request_${category}`);
+   assert.equal(error.executionEvidence.upstreamStatus,status);
+   assert.doesNotMatch(JSON.stringify(error),/private upstream pull request response/);
+   return true;
+  });
   assert.equal(h.db.writes.length,0);
  }
 });
 
-test('managed publish preserves Runner service access failures without consulting the response body',async()=>{
- for(const [status,code] of [[401,'runner_unauthorized'],[403,'access_denied']]){
+test('managed publish keeps unverified Runner service access failures uncertain',async()=>{
+ for(const status of [401,403]){
   const h=harness({changed:true});
   delete h.input.runnerGateway;
   h.input.fetcher=async url=>{
@@ -73,7 +98,8 @@ test('managed publish preserves Runner service access failures without consultin
    return new Response('private Runner response',{status});
   };
   await assert.rejects(publishManagedPullRequest(h.input),error=>
-   error.code===code&&error.transportDiagnostics.httpStatus===status&&!error.ambiguous);
+   error.code==="provider_publish_ambiguous"&&error.diagnostic.transport.httpStatus===status&&
+   error.diagnostic.outcome==="unconfirmed"&&!JSON.stringify(error).includes("private Runner response"));
   assert.deepEqual(h.capabilities,['write']);
   assert.equal(h.prCalls.length,0);
   assert.equal(h.db.writes.length,0);

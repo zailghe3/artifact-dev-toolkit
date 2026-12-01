@@ -1,3 +1,35 @@
-import {NextResponse} from "next/server";import {requireApiRepositoryAccess} from "@/lib/auth";import {noStoreHeaders} from "@/lib/auth-core";import {getRuntimeCodexRunnerClient} from "@/lib/workflow-services";
-export async function GET(request:Request){const auth=await requireApiRepositoryAccess(request);if(auth instanceof Response)return auth;try{return NextResponse.json(await (await getRuntimeCodexRunnerClient(auth.access.repositoryId)).controlStatus(),{headers:noStoreHeaders})}catch{return NextResponse.json({error:"runner_control_unavailable"},{status:503,headers:noStoreHeaders})}}
-export async function POST(request:Request){const auth=await requireApiRepositoryAccess(request);if(auth instanceof Response)return auth;let value:unknown;try{value=await request.json()}catch{return NextResponse.json({error:"invalid_request"},{status:400,headers:noStoreHeaders})}if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==1||!['emergency-stop','resume'].includes(String((value as {action?:unknown}).action)))return NextResponse.json({error:"invalid_request"},{status:400,headers:noStoreHeaders});try{const client=(await getRuntimeCodexRunnerClient(auth.access.repositoryId)),result=(value as {action:string}).action==="emergency-stop"?await client.emergencyStop():await client.resume();return NextResponse.json(result,{headers:noStoreHeaders})}catch{return NextResponse.json({error:"runner_control_failed"},{status:503,headers:noStoreHeaders})}}
+import { requireApiRepositoryAccess } from "@/lib/auth";
+import { noStoreHeaders } from "@/lib/auth-core";
+import { readBoundedJson } from "@/lib/bounded-json";
+import { runnerOperationalFailure } from "@/lib/codex-runner-actions";
+import { runnerControlActionSchema } from "@/lib/codex-runner-operational-contract";
+import { withApiMutationOutcome } from "@/lib/api-request";
+import { getRuntimeCodexRunnerClient } from "@/lib/workflow-services";
+
+export async function GET(request: Request) {
+  const auth = await requireApiRepositoryAccess(request);
+  if (auth instanceof Response) return auth;
+  try {
+    const client = await getRuntimeCodexRunnerClient(auth.access.repositoryId);
+    return Response.json(await client.controlStatus(), { headers: noStoreHeaders });
+  } catch (error) {
+    return runnerOperationalFailure(error, "Runner execution controls are unavailable.");
+  }
+}
+
+export async function POST(request: Request) {
+  const auth = await requireApiRepositoryAccess(request);
+  if (auth instanceof Response) return auth;
+  const input = runnerControlActionSchema.safeParse(await readBoundedJson(request, 512).catch(() => undefined));
+  if (!input.success) {
+    return withApiMutationOutcome(Response.json({ error: "invalid_request" }, { status: 400, headers: noStoreHeaders }), "rejected");
+  }
+
+  try {
+    const client = await getRuntimeCodexRunnerClient(auth.access.repositoryId);
+    const result = input.data.action === "emergency-stop" ? await client.emergencyStop() : await client.resume();
+    return Response.json(result, { headers: noStoreHeaders });
+  } catch (error) {
+    return runnerOperationalFailure(error, "The Runner control operation could not be verified.");
+  }
+}

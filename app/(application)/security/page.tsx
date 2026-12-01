@@ -1,3 +1,4 @@
+import {failureCauseLabel} from "@/lib/failure-cause-label";
 import { Suspense } from "react";
 import { AsyncContent } from "@/components/AsyncContent";
 import { ContentLoading } from "@/components/ContentLoading";
@@ -21,6 +22,7 @@ export default async function Page() {
                   <h2 className="font-semibold"><Link className="underline-offset-4 hover:underline" href={`/security/${definition.id}`}>{definition.name}</Link></h2>
                   <p className="mt-1 text-sm">{definition.description}</p>
                   <p className="mt-2 text-sm text-muted-foreground">Adrian · {definition.credentialConfigured ? "Credential configured" : "Credential unavailable"}</p>
+                  {definition.credentialFailure&&<p className="text-sm">{failureCauseLabel(definition.credentialFailure.cause)}</p>}
                 </article>
               ))}
             </div>

@@ -185,15 +185,22 @@ export function processRequests(paths, { dryRun = false, ghExec = gh } = {}) {
 }
 
 function main() {
-  const paths = requestPaths();
-  if (paths.length === 0) {
-    console.log('No changed feature request JSON files found.');
-    return;
-  }
+  let stage = 'select_requests';
   try {
+    const paths = requestPaths();
+    if (paths.length === 0) {
+      console.log('No changed feature request JSON files found.');
+      return;
+    }
+    stage = 'process_requests';
     processRequests(paths, { dryRun: process.env.FEATURE_REQUEST_DRY_RUN === 'true' });
   } catch (error) {
-    console.error(`Failed to process feature requests: ${error.message}`);
+    const code = error?.code;
+    const cause = code === 'ENOENT' ? 'file_or_command_missing' : code === 'EACCES' ? 'access_denied' :
+      code === 'ETIMEDOUT' ? 'timeout' : Number.isInteger(error?.status) ? 'command_failed' :
+      error instanceof SyntaxError ? 'invalid_json' : 'request_processing_failed';
+    console.error(JSON.stringify({event: 'feature_request_processing_failed', stage, cause,
+      ...(Number.isInteger(error?.status) ? {exitCode:error.status} : {})}));
     process.exit(1);
   }
 }

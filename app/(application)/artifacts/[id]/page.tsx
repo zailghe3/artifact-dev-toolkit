@@ -26,7 +26,9 @@ export default async function ArtifactPage({ params }: { params: Promise<{ id: s
       <div className="mb-4">
         <Link href="/" className="rounded-lg text-sm font-semibold text-sky-700 transition hover:text-sky-900 focus:outline-none focus:ring-4 focus:ring-sky-200 dark:text-orange-300 dark:hover:text-orange-200 dark:focus:ring-orange-500/35">← Back to artifacts</Link>
       </div>
-      <CatalogueStatus refreshedAt={catalogue.refreshedAt} cacheState={catalogue.cacheState} />
+      <CatalogueStatus refreshedAt={catalogue.refreshedAt} cacheState={catalogue.cacheState}
+        staleDiagnostic={"staleDiagnostic" in catalogue ? catalogue.staleDiagnostic : undefined}
+        cacheDiagnostic={"cacheDiagnostic" in catalogue ? catalogue.cacheDiagnostic : undefined} />
       <Panel className="my-6">
         <PageHeader title={artifact.title} description={artifact.description} meta={artifact.type} action={<div className="flex gap-2"><CopyButton text={artifact.body} /><Link href={`/artifacts/${encodeURIComponent(artifact.id)}/edit`} className={buttonStyles.secondary}>Edit</Link></div>} />
         <div className="mt-4 flex flex-wrap gap-2">

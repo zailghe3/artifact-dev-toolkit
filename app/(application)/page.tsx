@@ -6,6 +6,7 @@ import { OperationalState } from "@/components/OperationalState";
 import { PageHeader } from "@/components/Ui";
 import { getArtifactCatalogue } from "@/lib/artifacts";
 import { requireRepositoryAccess } from "@/lib/auth";
+import { catalogueDiagnosticMessage } from "@/lib/catalogue-presentation";
 import { isExpectedOperationalError, mapOperationalError } from "@/lib/operational-errors";
 
 export const dynamic = "force-dynamic";
@@ -18,13 +19,15 @@ async function Catalogue({ data }: { data: ReturnType<typeof getArtifactCatalogu
     if (!isExpectedOperationalError(error)) throw error;
     return <OperationalState state={mapOperationalError(error)} />;
   }
+  const diagnostic = catalogue.staleDiagnostic ?? catalogue.cacheDiagnostic;
   const warning = catalogue.cacheState === "stale" ? "Catalogue data may be stale."
     : catalogue.cacheState === "degraded" ? "Catalogue caching is temporarily unavailable." : null;
   return (
     <>
       {warning && (
         <p role={catalogue.cacheState === "stale" ? "alert" : "status"} className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-500/50 dark:bg-amber-500/10 dark:text-amber-200">
-          {warning} <Link href="/diagnostics" className="underline underline-offset-4">View Diagnostics</Link>
+          {warning} {diagnostic && <>{catalogueDiagnosticMessage(diagnostic)} </>}
+          <Link href="/diagnostics" className="underline underline-offset-4">View Diagnostics</Link>
         </p>
       )}
       <ArtifactSearch artifacts={catalogue.artifacts} />

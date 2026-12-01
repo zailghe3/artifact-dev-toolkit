@@ -1,5 +1,6 @@
 "use client";
 
+import { apiErrorMessage } from "@/lib/api-request";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { writingChangeSchema, writingProposalSchema, type WritingBlock, type WritingChange, type WritingProposal,
@@ -63,7 +64,7 @@ export function WritingBlockView({ id, raw, render, onQuote }: {
         } catch { /* The draft can still be edited with in-memory state. */ }
       }
     }
-    catch (failure) { setError(failure instanceof Error ? failure.message : "The writing block could not be loaded."); }
+    catch (failure) { setError(apiErrorMessage(failure, "The writing block could not be loaded.")); }
   }, [id, url]);
   useEffect(() => {
     if (!active) return;
@@ -92,7 +93,7 @@ export function WritingBlockView({ id, raw, render, onQuote }: {
       await conversationRequest<WritingRevision>(url, jsonTurnRequest(parsed.data, "PATCH"));
       setHistoric(undefined); setDraft(undefined); setBase(undefined); setSelection(undefined); setInspectedBase(undefined);
       await refresh();
-    } catch (failure) { setError(failure instanceof Error ? failure.message : "The change could not be saved."); }
+    } catch (failure) { setError(apiErrorMessage(failure, "The change could not be saved.")); }
     finally { request.current = false; setBusy(false); }
   }
 
@@ -107,7 +108,7 @@ export function WritingBlockView({ id, raw, render, onQuote }: {
       const value = await readRevision(revision);
       if (use === "historic") setHistoric(value);
       else setInspectedBase(value);
-    } catch (failure) { setError(failure instanceof Error ? failure.message : "The revision could not be loaded."); }
+    } catch (failure) { setError(apiErrorMessage(failure, "The revision could not be loaded.")); }
   }
 
   function selectText() {
@@ -135,7 +136,7 @@ export function WritingBlockView({ id, raw, render, onQuote }: {
       setProposal(undefined);
       await refresh();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "The revision Run could not be confirmed.");
+      setError(apiErrorMessage(failure, "The revision Run could not be confirmed."));
     } finally { request.current = false; setBusy(false); }
   }
 
@@ -187,12 +188,12 @@ export function WritingBlockView({ id, raw, render, onQuote }: {
       {block.earlier && <button type="button" className={buttonStyles.subtle} onClick={() => {
         void conversationRequest<WritingBlock>(`${url}?before=${block.earlier}`).then(older =>
           setBlock(current => current && { ...current, earlier: older.earlier, history: [...current.history, ...older.history] }),
-        failure => setError(failure.message));
+        failure => setError(apiErrorMessage(failure, "Older revisions could not be loaded.")));
       }}>Older revisions</button>}
     </details>
     <details onToggle={event => {
       if (event.currentTarget.open && !targets.length) void conversationRequest<{ targets: ConversationTargetOption[] }>("/api/conversations/targets")
-        .then(result => setTargets(result.targets), () => undefined);
+        .then(result => setTargets(result.targets), failure => setError(apiErrorMessage(failure, "Execution targets could not be loaded.")));
     }}>
       <summary className="cursor-pointer text-sm font-medium">Request an AI revision</summary>
       <div className="mt-2 grid gap-2">

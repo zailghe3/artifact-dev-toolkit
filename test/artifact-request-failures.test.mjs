@@ -115,3 +115,40 @@ test('ambiguous DELETE is bounded, never retried and returns reconciliation guid
  await assert.rejects(runtime.repo.delete({id:'existing',currentFileSha:blob,actorLogin:'octocat'}),ArtifactMutationUncertainError);
  assert.equal(writes,1);
 });
+
+test('DELETE preserves an unreadable receipt without repeating the mutation',async()=>{
+ let writes=0;
+ const privateValue='synthetic-private-delete-response';
+ const runtime=repository({fetch:async(url,init)=>{
+  if(init.method!=='DELETE')return String(url).includes('/trees/')?tree():content();
+  writes++;
+  return new Response(privateValue);
+ }});
+ let failure;
+ await assert.rejects(runtime.repo.delete({id:'existing',currentFileSha:blob,actorLogin:'octocat'}),error=>{
+  failure=error;
+  return error instanceof ArtifactMutationUncertainError;
+ });
+ const detail=await artifactWriteErrorResponse(failure).json();
+ assert.equal(detail.executionDiagnostic.cause,'response_json_invalid');
+ assert.equal(detail.executionDiagnostic.outcome,'unconfirmed');
+ assert.doesNotMatch(JSON.stringify(detail),new RegExp(privateValue));
+ assert.equal(writes,1);
+});
+
+test('active Artifact validation retains known content causes and the scoped request reference', async () => {
+ const {ArtifactRepositoryContentError}=await import('../lib/artifact-repository.ts');
+ const {apiErrorMessage,apiRequest}=await import('../lib/api-request.ts');
+ const error=new ArtifactRepositoryContentError('invalid_body');
+ Object.defineProperty(error,'cause',{value:new Error('private-artifact-content')});
+ await assert.rejects(apiRequest('/api/diagnostics/repository/validation',undefined,async()=>{
+  return artifactValidationRequest(new Request('https://app.test/validate'),async()=>({login:'fixture'}),async()=>{throw error});
+ }),failure=>{
+  assert.equal(failure.execution.cause,'invalid_body');
+  assert.equal(failure.outcome,'read_failed');
+  assert.match(failure.requestId,/^[a-f0-9-]{36}$/);
+  assert.match(apiErrorMessage(failure,'fallback'),/invalid body/i);
+  assert.doesNotMatch(JSON.stringify(failure),/private-artifact-content/);
+  return true;
+ });
+});

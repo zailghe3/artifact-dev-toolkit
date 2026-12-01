@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useId, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, useId, useRef, useState, useSyncExternalStore } from "react";
 import { applicationIdentity, primaryNavigationState, sidebarPreference } from "@/lib/app-navigation";
 import { workflowSectionState } from "@/lib/workflow-navigation";
 import { SidebarLink } from "@/components/ui/sidebar";
@@ -132,6 +132,8 @@ function SidebarNavigation({ pathname, login, rail = false, onNavigate }: {
   );
 }
 
+export const AuthorizedApplicationContext = createContext(false);
+
 export function ApplicationShell({ login, initialExpanded, children }: {
   login: string;
   initialExpanded: boolean | undefined;
@@ -178,7 +180,7 @@ export function ApplicationShell({ login, initialExpanded, children }: {
             </div>
             <ExecutionNotifications />
           </header>
-          <main id="main-content" tabIndex={-1} className="adt-page min-w-0">{children}</main>
+          <main id="main-content" tabIndex={-1} className="adt-page min-w-0"><AuthorizedApplicationContext.Provider value>{children}</AuthorizedApplicationContext.Provider></main>
         </div>
       </div>
     </TooltipProvider>

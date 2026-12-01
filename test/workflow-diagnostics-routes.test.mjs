@@ -61,9 +61,11 @@ try {
 
 test('Workflow pages render the retryable outage state and show an empty history only after successful reads', async () => {
   for (const [index, page] of pages.entries()) {
-    history = { status: 'unavailable' };
+    history = { status: 'unavailable', observation: {cause:'postgres_timeout',requestId:'fixture-history-reference'} };
     const html = await renderPage(page);
     assert.match(html, /Workflow service unavailable/);
+    assert.match(html, /PostgreSQL query timed out/);
+    assert.match(html, /fixture-history-reference/);
     assert.match(html, /Retry loading history/);
     assert.match(html, new RegExp(`action="/workflows${index === 0 ? '' : '/runs'}"`));
     assert.doesNotMatch(html, /no (?:active|workflow) runs/i);
@@ -122,13 +124,21 @@ test('Workflow API and page loader keep Runtime service failures separate from r
         error.observation.result === reply.result && error.observation.requestId === lastRequest.requestId);
       const response = await workflowRuns(request);
       const body = await response.json();
-      assert.equal(response.status, reply.status === 403 ? 403 : 503);
+      assert.equal(response.status, reply.status === 403 ? 403 : 502);
       assert.equal(body.code, reply.code);
-      assert.doesNotMatch(JSON.stringify(body), /private response content|requestId|workflow-route-test-secret/);
+      assert.equal(body.requestId, lastRequest.requestId);
+      assert.equal(body.diagnostic.stage, reply.stage);
+      assert.equal(body.diagnostic.httpStatus, reply.status);
+      assert.doesNotMatch(JSON.stringify(body), /private response content|workflow-route-test-secret/);
       assert.deepEqual(lastRequest.command, command);
       assert.equal(lastRequest.validSignature, true);
       if (reply.status === 403) await assert.rejects(realWorkflowServices.readWorkflowRunHistory(42, 50), { code: 'permission_denied' });
-      else assert.deepEqual(await realWorkflowServices.readWorkflowRunHistory(42, 50), { status: 'unavailable' });
+      else {
+        const page = await realWorkflowServices.readWorkflowRunHistory(42, 50);
+        assert.equal(page.status, 'unavailable');
+        assert.equal(page.observation.requestId, lastRequest.requestId);
+        assert.equal(page.observation.result, reply.result);
+      }
     }
   } finally {
     allowed = false;

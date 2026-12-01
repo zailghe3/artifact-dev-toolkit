@@ -7,12 +7,15 @@ import { noStoreHeaders } from "@/lib/auth-core";
 import { readBoundedJson } from "@/lib/bounded-json";
 import { createKnowledgeProposalStore } from "@/lib/advisor-knowledge-services";
 import { artifactPreview, definitionPreview, publishDefinitionProposal, reconcileArtifactProposal, reconcileDefinitionProposal,
-  renewProposalBaseline, launchImplementation, observeDefinition, observeImplementation, observeRecordedVerification,
+  renewProposalBaseline, launchImplementation, observeDefinition, inspectImplementationEvidence, observeRecordedVerification,
   proposalOperation, publishArtifactProposal, verifyImplementation, launchVerification, acceptVerification, findVerificationRecord,
   findImplementationAttempt } from "@/lib/workflow-proposal-services";
 import type { WorkflowProposal } from "../../../../adt-runtime/src/advisor-proposal-contract";
 import type { ProposalDetail } from "@/lib/workflow-proposals";
-import { assertNoSecrets } from "@/lib/artifact-repository";
+import { ArtifactRepositoryContentError, ArtifactRepositoryUnavailableError, artifactReadDiagnostic, assertNoSecrets } from "@/lib/artifact-repository";
+import { executionFailureEvidenceSchema } from "../../../../adt-runtime/src/provider-execution";
+import { managementObservationSchema } from "../../../../adt-runtime/src/runtime-control-contract";
+import { RuntimeManagementError } from "@/lib/runtime-service-client";
 
 const workflowId = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80);
 const revisionSha = z.string().regex(/^[a-f0-9]{40,64}$/i);
@@ -36,23 +39,34 @@ const safeEdit = proposalOperationSchema.options.filter(option => ["edit","revie
   .some(action => option.shape.action.safeParse(action).success));
 
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers: noStoreHeaders });
+function proposalObservation(error: unknown) {
+  if (error instanceof ArtifactRepositoryUnavailableError || error instanceof ArtifactRepositoryContentError) return artifactReadDiagnostic(error);
+  return error instanceof Error && "executionEvidence" in error ? executionFailureEvidenceSchema.safeParse(error.executionEvidence).data : undefined;
+}
+
 function failure(error: unknown) {
   const code = error instanceof z.ZodError ? "proposal_invalid" : error && typeof error === "object" && "code" in error
     ? String(error.code) : error instanceof Error ? error.message : "proposal_unavailable";
+  const runtime = error instanceof RuntimeManagementError ? error : undefined;
+  const diagnostic = runtime ? managementObservationSchema.safeParse(runtime.observation).data : undefined;
+  const execution = diagnostic?.execution ?? proposalObservation(error);
+  const reply = (message: string, status: number, publicCode = code) => json({error: message, code: publicCode,
+    requestId: diagnostic?.requestId, diagnostic, operation: runtime?.operation, executionDiagnostic: execution}, status);
   switch (code) {
-    case "permission_denied": return json({ error: "Current repository authority is required." }, 403);
-    case "proposal_not_found": return json({ error: "Proposal or implementation attempt is unavailable." }, 404);
-    case "proposal_invalid": return json({ error: "Check the proposal fields and their size limits." }, 400);
-    case "proposal_conflict": return json({ error: "The proposal state changed or another attempt already holds this operation. Refresh before continuing." }, 409);
-    case "proposal_baseline_changed": return json({ error: "The managed base branch changed. Prepare a new baseline and review it before launching." }, 409);
-    case "proposal_head_changed": return json({ error: "The implementation revision changed. Inspect the current head and review new evidence before continuing." }, 409);
-    case "proposal_evidence_changed": return json({ error: "The recorded checks or repository state changed. Refresh the evidence and review the findings again." }, 409);
-    case "proposal_continuation_unavailable": return json({ error: "The Workflow or Runner cannot carry out this managed attempt. Continuation requires a supported Runner and the original open managed pull request. An authorised replacement can start a new attempt." }, 409);
+    case "permission_denied": return reply("Current repository authority is required.", 403);
+    case "proposal_not_found": return reply("Proposal or implementation attempt is unavailable.", 404);
+    case "proposal_invalid": return reply("Check the proposal fields and their size limits.", 400);
+    case "proposal_conflict": return reply("The proposal state changed or another attempt already holds this operation. Refresh before continuing.", 409);
+    case "proposal_baseline_changed": return reply("The managed base branch changed. Prepare a new baseline and review it before launching.", 409);
+    case "proposal_head_changed": return reply("The implementation revision changed. Inspect the current head and review new evidence before continuing.", 409);
+    case "proposal_evidence_changed": return reply("The recorded checks or repository state changed. Refresh the evidence and review the findings again.", 409);
+    case "proposal_continuation_unavailable": return reply("The Workflow or Runner cannot carry out this managed attempt. Continuation requires a supported Runner and the original open managed pull request. An authorised replacement can start a new attempt.", 409);
     case "execution_read_only_required":
     case "execution_read_only_provider":
-    case "proposal_verifier_incompatible": return json({ error: "Select a read-only Workflow with one verifier Agent. The Workflow must use an approved evidence-capable Connection." }, 409);
-    case "proposal_verification_invalid": return json({ error: "The verification Run did not return a complete assessment with valid evidence references." }, 409);
-    default: return json({ error: "The proposal operation or its evidence is temporarily unavailable." }, 503);
+    case "proposal_verifier_incompatible": return reply("Select a read-only Workflow with one verifier Agent. The Workflow must use an approved evidence-capable Connection.", 409);
+    case "proposal_verification_invalid": return reply("The verification Run did not return a complete assessment with valid evidence references.", 409);
+    default: return reply(execution?.outcome === "completed" ? "Git accepted the publication. ADT could not verify the saved proposal state." :
+      "The proposal operation or its evidence is temporarily unavailable.", 503, "proposal_unavailable");
   }
 }
 
@@ -77,15 +91,17 @@ export async function GET(request: Request) {
     if (params.has("definitionEvidence")) return json(await observeDefinition(auth.access, detail));
     if (params.has("attempt")) {
       const attempt = await findImplementationAttempt(auth.access, detail, z.uuid().parse(params.get("attempt")));
-      return json(await observeImplementation(auth.access, detail, attempt));
+      return json(await inspectImplementationEvidence(auth.access, detail, attempt));
     }
     if (params.has("verificationHead")) {
       const record = await findVerificationRecord(auth.access, detail, z.uuid().parse(params.get("verificationHead")));
       return json(await observeRecordedVerification(auth.access, detail, record.requestId, record.proposalRevision));
     }
-    const artifact = await artifactPreview(auth.access, detail).catch(() => undefined);
-    const definition = await definitionPreview(auth.access, detail).catch(() => undefined);
-    return json({ ...detail, artifact, definition });
+    const [artifact, definition] = await Promise.allSettled([artifactPreview(auth.access, detail), definitionPreview(auth.access, detail)]);
+    const preview = artifact.status === "rejected" ? artifact : definition.status === "rejected" ? definition : undefined;
+    return json({ ...detail, artifact: artifact.status === "fulfilled" ? artifact.value : undefined,
+      definition: definition.status === "fulfilled" ? definition.value : undefined,
+      previewFailure: preview ? proposalObservation(preview.reason) ?? {cause: "proposal_evidence_unavailable"} : undefined });
   } catch (error) { return failure(error); }
 }
 

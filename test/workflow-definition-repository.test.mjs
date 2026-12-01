@@ -14,9 +14,9 @@ const normalized=agent=>({schemaVersion:2,id:agent.id,name:agent.name,descriptio
 function gitFixture(){
  const files=new Map(),mutations=[];
  const request=async(path,init)=>{
-  if((path==='/contents/_adt/agents'||path==='/contents/_adt/workflows'||path==='/contents/agents'||path==='/contents/workflows')&&!init){const root=path.slice('/contents/'.length);return Response.json([...files].filter(([name])=>name.startsWith(`${root}/`)).map(([name])=>({name:name.split('/').at(-1),path:name})));}
+  if((path==='/contents/_adt/agents'||path==='/contents/_adt/workflows'||path==='/contents/agents'||path==='/contents/workflows')&&!init?.method){const root=path.slice('/contents/'.length);return Response.json([...files].filter(([name])=>name.startsWith(`${root}/`)).map(([name])=>({name:name.split('/').at(-1),path:name})));}
   const name=path.replace('/contents/','');
-  if(!init){const file=files.get(name);return file?Response.json(file):new Response(null,{status:404});}
+  if(!init?.method){const file=files.get(name);return file?Response.json(file):new Response(null,{status:404});}
   mutations.push({name,method:init.method,body:JSON.parse(init.body)});
   if(init.method==='DELETE'){const body=JSON.parse(init.body),file=files.get(name);if(!file)return new Response(null,{status:404});if(file.sha!==body.sha)return new Response(null,{status:409});files.delete(name);return Response.json({});}
   const body=JSON.parse(init.body),existing=files.get(name);if((existing&&body.sha!==existing.sha)||(!existing&&body.sha))return new Response(null,{status:409});const file={content:body.content,sha:`sha-${mutations.length}`};files.set(name,file);return Response.json({content:{sha:file.sha}});
@@ -78,4 +78,37 @@ test('referenced Agents cannot be deleted and definitions remain unchanged',asyn
   assert.deepEqual((await repository.getAgent(agents[0].id)).definition,normalized(agents[0]));
   assert.deepEqual(await repository.getWorkflow(workflow.id),createdWorkflow);
  }
+});
+
+
+test("GitHub definition failures distinguish provider rejection, decoding and an uncertain write receipt", async () => {
+ const privateValue="synthetic-private-github-definition";
+ const served=(fixture)=>new GitHubWorkflowDefinitionRepository(async(_path,init)=>{
+  assert.equal(init.redirect,"manual");
+  return fixture(init.method);
+ });
+ for(const [respond,cause,status] of [
+  [()=>new Response(privateValue,{status:429}),"http_rejected",429],
+  [()=>new Response(privateValue),"response_json_invalid",200],
+  [()=>Response.json({data:privateValue}),"response_schema_invalid",200],
+ ]){
+  await assert.rejects(served(respond).listAgents(),error=>{
+   assert.equal(error.code,"definition_repository_unavailable");
+   assert.deepEqual(error.executionEvidence,{component:"github",operation:"repository_definition_read",cause,upstreamStatus:status});
+   assert.doesNotMatch(JSON.stringify(error),new RegExp(privateValue));
+   return true;
+  });
+ }
+ let writes=0;
+ const repository=served(method=>{
+  if(method==="PUT"){writes++;return Response.json({unexpected:privateValue});}
+  return Response.json([]);
+ });
+ await assert.rejects(repository.createAgent(agents[0]),error=>{
+  assert.deepEqual(error.executionEvidence,{component:"github",operation:"repository_definition_write",
+   cause:"response_schema_invalid",upstreamStatus:200,outcome:"unconfirmed"});
+  assert.doesNotMatch(JSON.stringify(error),new RegExp(privateValue));
+  return true;
+ });
+ assert.equal(writes,1);
 });

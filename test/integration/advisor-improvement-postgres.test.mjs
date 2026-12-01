@@ -66,6 +66,17 @@ test("ordinary PostgreSQL starts with lexical search and excludes another reposi
   const other = new KnowledgeSearchIndex(db, { ...context, repositoryId: 52 }, unrelated, async () => undefined);
   assert.deepEqual((await other.search({ query: "timeout" })).results, []);
   assert.equal((await index.manage("status")).documents, 2);
+
+  const privateFailure = "private knowledge revision response";
+  const failedRevision = new KnowledgeSearchIndex(db, context, { ...source, async revision() {
+    throw Object.assign(Error(privateFailure), { evidence: { cause: "http_rejected", upstreamStatus: 403, component: "github" } });
+  } }, async () => assert.fail("Unavailable pgvector must not call the provider"));
+  const degraded = await failedRevision.manage("status");
+  assert.equal(degraded.revision, null);
+  assert.equal(degraded.documents, 2);
+  assert.equal(degraded.lexical, "available");
+  assert.deepEqual(degraded.failure, { cause: "http_rejected", upstreamStatus: 403, component: "github", stage: "repository" });
+  assert.doesNotMatch(JSON.stringify(degraded), new RegExp(privateFailure));
 });
 
 for (const [variable, expected] of [["ADT_TEST_ADVISOR_PGVECTOR_DISABLED_URL", "pgvector_disabled"],
@@ -86,12 +97,15 @@ test("pgvector uses published chunks, reuses unchanged embeddings, rebuilds by c
   const source = knowledgeSource();
   let key = "fixture-v1";
   let fail = false;
+  const privateFailure = "synthetic-private-provider-reply";
   const calls = [];
   const index = new KnowledgeSearchIndex(db, context, source, async () => ({
     key, provider: "openai", model: "fixture", dimensions: 3, batchSize: 1,
     async embed(inputs) {
       calls.push(inputs);
-      if (fail) throw Error("fixture unavailable");
+      if (fail) throw Object.assign(Error(privateFailure), { evidence: {
+        cause: "http_rejected", upstreamStatus: 429,
+      } });
       return inputs.map(input => /credentials|latency|Runtime/i.test(input) ? [1, 0, 0] : [0, 1, 0]);
     },
   }), () => ({ connectionId: "fixtures", model: "fixture", dimensions: 3, batchSize: 1, protocol: "native" }));
@@ -119,9 +133,13 @@ test("pgvector uses published chunks, reuses unchanged embeddings, rebuilds by c
   const failure = await index.manage("refresh");
   assert.equal(failure.failed, 1);
   assert.ok(failure.retryAt);
+  assert.deepEqual(failure.failure, { cause: "http_rejected", upstreamStatus: 429, stage: "embedding" });
+  assert.deepEqual((await index.manage("status")).lastIndexFailure, failure.failure);
   const fallback = await index.search({ query: "timeout" });
   assert.equal(fallback.retrieval.mode, "lexical");
   assert.equal(fallback.retrieval.semantic, "embedding_unavailable");
+  assert.deepEqual(fallback.retrieval.failure, failure.failure);
+  assert.doesNotMatch(JSON.stringify(fallback), new RegExp(privateFailure));
   assert.equal(fallback.results[0].metadata.id, "time-budget");
   fail = false;
   await index.manage("rebuild");

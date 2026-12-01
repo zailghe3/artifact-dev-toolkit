@@ -1,5 +1,10 @@
 "use client";
 
+import { z } from "zod";
+import {readResponseJson} from "@/lib/bounded-json";
+import {ApiRequestError,apiErrorMessage,readApiResponse} from "@/lib/api-request";
+import {failureCauseLabel} from "@/lib/failure-cause-label";
+import {executionFailureCauseSchema} from "@/adt-runtime/src/provider-execution";
 import { useEffect, useRef, useState } from "react";
 import {PendingButtonContent} from "@/components/PendingButtonContent";
 import {
@@ -17,7 +22,12 @@ export type InfrastructureFreshnessQueryState =
   | { status: "hidden" }
   | { status: "loaded"; snapshot: InfrastructureFreshnessSnapshot }
   | { status: "superseded" }
-  | { status: "unavailable" };
+  | { status: "unavailable"; failure?: string };
+
+const freshnessPage={maxBytes:32_768,schema:{safeParse(value:unknown){
+ const snapshot=parseInfrastructureFreshnessSnapshot(value);
+ return snapshot?{success:true as const,data:snapshot}:{success:false as const};
+}}};
 
 type CachedValue = { expiresAt: number; snapshot: InfrastructureFreshnessSnapshot };
 type FreshnessObservation = { sequence: number; refresh: boolean; result: InfrastructureFreshnessQueryState };
@@ -57,12 +67,12 @@ export async function queryInfrastructureFreshness(refresh = false): Promise<Inf
       const path = refresh ? "/api/infrastructure-freshness?refresh=1" : "/api/infrastructure-freshness";
       const response = await fetch(path, { cache: "no-store", signal: controller.signal });
       if (response.status === 401 || response.status === 403) return { status: "hidden" };
-      if (!response.ok) return { status: "unavailable" };
-      const snapshot = parseInfrastructureFreshnessSnapshot(await response.json());
-      if (!snapshot) return { status: "unavailable" };
+      const snapshot = await readApiResponse<InfrastructureFreshnessSnapshot>(response, freshnessPage);
       return { status: "loaded", snapshot };
-    } catch {
-      return { status: "unavailable" };
+    } catch (error) {
+      const failure = error instanceof ApiRequestError ? apiErrorMessage(error,"Infrastructure status is unavailable.") :
+        controller.signal.aborted ? "The infrastructure status request timed out." : "The browser could not reach ADT.";
+      return { status: "unavailable", failure };
     } finally {
       window.clearTimeout(timer);
     }
@@ -154,7 +164,7 @@ export function InfrastructureFreshnessIndicator() {
       if(response.status===401||response.status===403){
         let message="Sign in again to request this update.";
         if(response.status===403){
-          const denial=await response.json().catch(()=>null) as {error?:unknown;code?:unknown;state?:unknown;message?:unknown}|null;
+          const denial=await readResponseJson(response,8192).catch(()=>null) as {error?:unknown;code?:unknown;state?:unknown;message?:unknown}|null;
           if(denial?.error==="Repository authorisation required"||denial?.code==="repository_authorization_denied"){
             message="Repository access is required to request this update. Check your GitHub access or contact an administrator.";
           }else if(denial?.state==="rejected"&&denial.message==="Request origin is invalid."){
@@ -167,7 +177,15 @@ export function InfrastructureFreshnessIndicator() {
         setActions(current=>({...current,[target]:"idle"}));
         return;
       }
-      const value=await response.json() as {state?:unknown;message?:unknown},message=typeof value.message==="string"?value.message:"Webhook request rejected.";
+      const raw=await readResponseJson(response,8192);
+      const result=z.object({state:z.enum(["accepted","unsupported","rejected","ambiguous"]),message:z.string().min(1).max(512),
+        diagnostic:z.object({stage:z.enum(["readiness","dispatch","response","webhook"]),requestId:z.string().regex(/^[A-Za-z0-9_-]{16,128}$/),
+          cause:executionFailureCauseSchema,role:z.enum(["runtime","executor","repository-manager","controller"]).optional(),
+          httpStatus:z.number().int().min(100).max(599).optional(),elapsedMs:z.number().int().min(0).max(60_000).optional()}).strict().optional()})
+        .safeParse(raw);
+      if(!result.success)throw new Error("redeploy_response_invalid");
+      const value=result.data,diagnostic=value.diagnostic;
+      const message=value.message+(diagnostic?` ${failureCauseLabel(diagnostic.cause)}. Reference ${diagnostic.requestId}.`:"");
       setFeedback(current=>({...current,[target]:message}));
       if(response.status===202&&value.state==="accepted"){setActions(current=>({...current,[target]:"rollout"}));void pollRedeploy(target);return}
       if(value.state==="ambiguous"){setActions(current=>({...current,[target]:"uncertain"}));void pollRedeploy(target);return}
@@ -192,6 +210,7 @@ export function InfrastructureFreshnessIndicator() {
         {state.snapshot.components.worker.state==="superseded"?<span>App update available</span>:null}
         {(["runtime","runner"] as const).map(target=>state.snapshot.components[target].state==="superseded"?<span key={target}><span aria-hidden="true">{state.snapshot.components.worker.state==="superseded"||target==="runner"&&state.snapshot.components.runtime.state==="superseded"?" · ":""}</span>{state.snapshot.redeployTargets?.includes(target)?<button type="button" disabled={actions[target]!=="idle"} onClick={()=>void redeploy(target)} className="underline-offset-2 hover:text-amber-900 hover:underline disabled:cursor-wait disabled:opacity-70 dark:hover:text-amber-100">{actions[target]==="submitting"||actions[target]==="rollout"||actions[target]==="uncertain"?<PendingButtonContent pending>{actions[target]==="submitting"?`Requesting ${target} update…`:`${target==="runtime"?"Runtime":"Runner"} update requested`}</PendingButtonContent>:`${target==="runtime"?"Runtime":"Runner"} update available`}</button>:<span>{`${target==="runtime"?"Runtime":"Runner"} update available`}</span>}</span>:null)}
       </>:label}
+      {state.status==="unavailable"&&state.failure&&<span className="block text-slate-600 dark:text-slate-300">{state.failure}</span>}
       {revisions ? <span className="text-slate-500 dark:text-slate-400"> · {revisions}</span> : null}
       {(["runtime","runner"] as const).map(target=>feedback[target]?<span key={`${target}-feedback`} className="block text-slate-600 dark:text-slate-300">{feedback[target]}</span>:null)}
     </span>

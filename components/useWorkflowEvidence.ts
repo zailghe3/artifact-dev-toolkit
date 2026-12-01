@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { apiErrorMessage } from "@/lib/api-request";
 import {
   EvidenceChanged, initialEvidenceWindow, reconcileEvidenceWindow,
   type EvidencePage, type EvidencePosition, type EvidenceWindow,
@@ -36,7 +37,12 @@ export function useWorkflowEvidence<Entry, Cursor extends EvidencePosition, Page
         await operation(signal);
         if (!signal.aborted) setError("");
       } catch (failure) {
-        if (!signal.aborted) setError(failure instanceof Error ? failure.message : "Run history is unavailable.");
+        if (!signal.aborted) {
+          const message = failure instanceof Error && ["Run history changed while loading. Refresh to try again.",
+            "The Run history cursor did not advance."].includes(failure.message) ? failure.message :
+            apiErrorMessage(failure, "Run history is unavailable.");
+          setError(message);
+        }
       }
     });
     queue.current = task;

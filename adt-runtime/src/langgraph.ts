@@ -1,3 +1,6 @@
+import {readProviderJson,record} from "./provider-http.js";
+import {RuntimeFailure,type CheckpointGatewayOperation,type ExecutionFailureEvidence} from "./provider-execution.js";
+import {classifyTransportException} from "./transport-diagnostics.js";
 import { isProposalBlock, proposalPlanNodes, proposalsFromOutput } from "./advisor-proposal-contract.ts";
 import { FORM_INTERACTION_VERSION } from "./workflow-form-contract.js";
 import { Annotation, Command, END, START, StateGraph, interrupt } from "@langchain/langgraph";
@@ -17,22 +20,98 @@ const bounded=z.string().min(1).max(256);
 
 class NodePending extends Error{readonly state:"pending"|"failed"|"cancelled";readonly safeMessage?:string;readonly retryAfterMs?:number;constructor(state:"pending"|"failed"|"cancelled",safeMessage?:string,retryAfterMs?:number){super("langgraph_node_pending");this.state=state;this.safeMessage=safeMessage;this.retryAfterMs=retryAfterMs}}
 export type RuntimeOrchestrationEvidence={stage:"checkpoint_gateway"|"graph_node_gateway";code:string;httpStatus?:number;transportOutcome?:"response_received"|"timeout"|"network_error"};
-export class GraphNodeGatewayFailure extends Error{readonly retryable:boolean;readonly orchestration:RuntimeOrchestrationEvidence;constructor(kind:"unavailable"|"invalid"|"backend",httpStatus?:number,transportOutcome?:RuntimeOrchestrationEvidence["transportOutcome"]){super(kind==="invalid"?"graph_node_gateway_invalid":"graph_node_gateway_unavailable");this.retryable=kind!=="invalid";this.orchestration={stage:"graph_node_gateway",code:kind==="invalid"?"graph_node_authority_invalid":kind==="backend"?"graph_node_backend_unavailable":"graph_node_unavailable",...(httpStatus?{httpStatus}:{}),...(transportOutcome?{transportOutcome}:{})}}}
-export class CheckpointGatewayFailure extends Error{readonly orchestration:RuntimeOrchestrationEvidence;constructor(code:RuntimeOrchestrationEvidence["code"],httpStatus?:number,transportOutcome?:RuntimeOrchestrationEvidence["transportOutcome"]){super("checkpoint_gateway_failure");this.orchestration={stage:"checkpoint_gateway",code,...(httpStatus?{httpStatus}:{}),...(transportOutcome?{transportOutcome}:{})}}}
-function callbackTransportOutcome(error:unknown){return error instanceof DOMException&&["AbortError","TimeoutError"].includes(error.name)?"timeout" as const:"network_error" as const}
+export class GraphNodeGatewayFailure extends Error{
+ readonly retryable:boolean;
+ readonly orchestration:RuntimeOrchestrationEvidence;
+ readonly evidence?:ExecutionFailureEvidence;
+ constructor(kind:"unavailable"|"invalid"|"backend",httpStatus?:number,transportOutcome?:RuntimeOrchestrationEvidence["transportOutcome"],evidence?:ExecutionFailureEvidence){
+  super(kind==="invalid"?"graph_node_gateway_invalid":"graph_node_gateway_unavailable");
+  this.retryable=kind!=="invalid";
+  this.orchestration={stage:"graph_node_gateway",code:kind==="invalid"?"graph_node_authority_invalid":kind==="backend"?"graph_node_backend_unavailable":"graph_node_unavailable",
+   ...(httpStatus?{httpStatus}:{}),...(transportOutcome?{transportOutcome}:{})};
+  const specific=evidence??(kind==="invalid"?{cause:"graph_node_authority_invalid" as const}:undefined);
+  if(specific)this.evidence={...specific,operation:"workflow_node_callback",...(httpStatus?{upstreamStatus:httpStatus}:{})};
+ }
+}
+export class CheckpointGatewayFailure extends Error{
+ readonly orchestration:RuntimeOrchestrationEvidence;
+ readonly evidence:ExecutionFailureEvidence;
+ constructor(code:RuntimeOrchestrationEvidence["code"],readonly checkpointOperation:CheckpointGatewayOperation|undefined,
+   evidence:ExecutionFailureEvidence,httpStatus?:number,transportOutcome?:RuntimeOrchestrationEvidence["transportOutcome"]){
+  super(code==="checkpoint_authority_invalid"&&!transportOutcome?code:"checkpoint_gateway_failure");
+  this.orchestration={stage:"checkpoint_gateway",code,...(httpStatus?{httpStatus}:{}),...(transportOutcome?{transportOutcome}:{})};
+  this.evidence={...evidence,operation:"workflow_checkpoint_callback",...(httpStatus?{upstreamStatus:httpStatus}:{})};
+ }
+}
+type GatewayFetcher = typeof fetch | { inProcess: typeof fetch };
+async function fetchGateway(fetcher:GatewayFetcher,url:string,init:RequestInit,onTransportFailure:(error:unknown)=>Error){
+ if(typeof fetcher!=="function")return fetcher.inProcess(url,init);
+ try{return await fetcher(url,init)}catch(error){throw onTransportFailure(error)}
+}
+function callbackTransportFailure(error:unknown,signal:AbortSignal){
+ const cause=signal.aborted?"timeout":classifyTransportException(error).reason;
+ return {cause,outcome:cause==="timeout"?"timeout" as const:"network_error" as const};
+}
 function safeGatewayUrl(raw:string){const url=new URL(raw);if(url.protocol!=="https:"&&!(["localhost","127.0.0.1","::1"].includes(url.hostname)))throw new Error("langgraph_gateway_invalid");return url.toString()}
-async function graphNodeResponse(response:Response){const malformed=()=>new GraphNodeGatewayFailure([401,403,409].includes(response.status)?"invalid":"unavailable",response.status,"response_received");if(response.status>=500)throw new GraphNodeGatewayFailure("backend",response.status,"response_received");let raw:string;try{raw=await response.text()}catch{throw new GraphNodeGatewayFailure("unavailable",response.status,"response_received")}if(Buffer.byteLength(raw)>300_000)throw malformed();let value:unknown;try{value=JSON.parse(raw)}catch{throw malformed()}const wire=value&&typeof value==="object"?value as Record<string,unknown>:{};if(response.ok&&wire.state==="completed"&&typeof wire.outputText==="string"&&Buffer.byteLength(wire.outputText)<=262_144)return wire.outputText;if(response.ok&&wire.state==="pending")throw new NodePending("pending",undefined,typeof wire.retryAfterMs==="number"&&Number.isFinite(wire.retryAfterMs)?Math.max(1000,Math.min(900000,Math.round(wire.retryAfterMs))):undefined);if(response.ok&&wire.state==="cancelled")throw new NodePending("cancelled",typeof wire.safeMessage==="string"?wire.safeMessage.slice(0,512):undefined);if(response.status===422&&wire.state==="failed"&&typeof wire.safeMessage==="string")throw new NodePending("failed",wire.safeMessage.slice(0,512));throw malformed()}
-type GatewayRequest={operation:"get"|"list"|"put"|"putWrites"|"deleteThread";threadId:string;payload?:unknown};
+async function graphNodeResponse(response:Response){
+ const {status}=response;
+ if(!response.ok&&status!==422){
+  void response.body?.cancel().catch(()=>undefined);
+  const kind=status>=500?"backend":[401,403,409].includes(status)?"invalid":"unavailable";
+  throw new GraphNodeGatewayFailure(kind,status,"response_received",{cause:"http_rejected"});
+ }
+ let value:unknown;
+ try{value=await readProviderJson(response,300_000,false)}
+ catch(error){
+  const cause=(error instanceof RuntimeFailure?error.evidence?.cause:undefined)??"response_body_unreadable";
+  throw new GraphNodeGatewayFailure("unavailable",status,"response_received",{cause});
+ }
+ const wire=record(value)?value:{};
+ if(response.ok&&wire.state==="completed"&&typeof wire.outputText==="string"&&Buffer.byteLength(wire.outputText)<=262_144)return wire.outputText;
+ if(response.ok&&wire.state==="pending")throw new NodePending("pending",undefined,typeof wire.retryAfterMs==="number"&&Number.isFinite(wire.retryAfterMs)?
+  Math.max(1000,Math.min(900000,Math.round(wire.retryAfterMs))):undefined);
+ if(response.ok&&wire.state==="cancelled")throw new NodePending("cancelled",typeof wire.safeMessage==="string"?wire.safeMessage.slice(0,512):undefined);
+ if(status===422&&wire.state==="failed"&&typeof wire.safeMessage==="string")throw new NodePending("failed",wire.safeMessage.slice(0,512));
+ throw new GraphNodeGatewayFailure("unavailable",status,"response_received",{cause:"response_schema_invalid"});
+}
 export class RemoteCheckpointSaver extends BaseCheckpointSaver {
- private readonly gatewayUrl:string;private readonly authority:string;private readonly threadId:string;private readonly fetcher:typeof fetch;
- constructor(gatewayUrl:string,authority:string,threadId:string,fetcher:typeof fetch=fetch){super();this.gatewayUrl=gatewayUrl;this.authority=authority;this.threadId=threadId;this.fetcher=fetcher;if(!threadId||!gatewayUrl||!authority)throw new Error("checkpoint_configuration_invalid")}
- private async request<T>(operation:GatewayRequest["operation"],payload?:unknown):Promise<T>{const body=JSON.stringify({operation,threadId:this.threadId,...(payload===undefined?{}:{payload})});let response:Response;try{response=await this.fetcher(this.gatewayUrl,{method:"POST",headers:{"content-type":"application/json","authorization":`Bearer ${this.authority}`},body,signal:AbortSignal.timeout(10_000)})}catch(error){throw new CheckpointGatewayFailure("checkpoint_unavailable",undefined,callbackTransportOutcome(error))}let text:string;try{text=await response.text()}catch{throw new CheckpointGatewayFailure("checkpoint_unavailable",response.status,"response_received")}if(Buffer.byteLength(text)>MAX_CHECKPOINT_RESPONSE_BYTES)throw new CheckpointGatewayFailure("checkpoint_state_invalid",response.status,"response_received");let value;try{value=JSON.parse(text)}catch{throw new CheckpointGatewayFailure("checkpoint_state_invalid",response.status,"response_received")}if(!response.ok||!value||value.ok!==true)throw new CheckpointGatewayFailure(response.status===401||response.status===403?"checkpoint_authority_invalid":response.status===409?"checkpoint_state_conflicting":response.status>=500?"checkpoint_backend_unavailable":"checkpoint_unavailable",response.status,"response_received");return value.result as T}
- private exact(config:RunnableConfig){if(config.configurable?.thread_id!==this.threadId)throw new Error("checkpoint_authority_invalid")}
- async getTuple(config:RunnableConfig){this.exact(config);return (await this.request<CheckpointTuple|null>("get",{config}))??undefined}
- async *list(config:RunnableConfig,options?:CheckpointListOptions){this.exact(config);for(const item of await this.request<CheckpointTuple[]>("list",{config,options}))yield item}
- async put(config:RunnableConfig,checkpoint:Checkpoint,metadata:CheckpointMetadata,newVersions:ChannelVersions){this.exact(config);return this.request<RunnableConfig>("put",{config,checkpoint,metadata,newVersions})}
- async putWrites(config:RunnableConfig,writes:PendingWrite[],taskId:string,taskPath?:string){this.exact(config);await this.request("putWrites",{config,writes,taskId,...(taskPath===undefined?{}:{taskPath})})}
- async deleteThread(threadId:string){if(threadId!==this.threadId)throw new Error("checkpoint_authority_invalid");await this.request("deleteThread")}
+ private readonly gatewayUrl:string;private readonly authority:string;private readonly threadId:string;private readonly fetcher:GatewayFetcher;
+ constructor(gatewayUrl:string,authority:string,threadId:string,fetcher:GatewayFetcher=fetch){super();this.gatewayUrl=gatewayUrl;this.authority=authority;this.threadId=threadId;this.fetcher=fetcher;if(!threadId||!gatewayUrl||!authority)throw new Error("checkpoint_configuration_invalid")}
+ private async request<T>(operation:CheckpointGatewayOperation,payload?:unknown):Promise<T>{
+  const body=JSON.stringify({operation,threadId:this.threadId,...(payload===undefined?{}:{payload})});
+  const signal=AbortSignal.timeout(10_000);
+  const response=await fetchGateway(this.fetcher,this.gatewayUrl,{method:"POST",headers:{"content-type":"application/json","authorization":`Bearer ${this.authority}`},
+   body,signal,redirect:"manual"},error=>{
+    const {cause,outcome}=callbackTransportFailure(error,signal);
+    return new CheckpointGatewayFailure("checkpoint_unavailable",operation,{cause},undefined,outcome);
+   });
+  const {status}=response;
+  if(!response.ok){
+   void response.body?.cancel().catch(()=>undefined);
+   const code=status===401||status===403?"checkpoint_authority_invalid":status===409?"checkpoint_state_conflicting":
+    status>=500?"checkpoint_backend_unavailable":"checkpoint_unavailable";
+   throw new CheckpointGatewayFailure(code,operation,{cause:"http_rejected"},status,"response_received");
+  }
+  let value:unknown;
+  try{value=await readProviderJson(response,MAX_CHECKPOINT_RESPONSE_BYTES,false)}
+  catch(error){
+   const cause=(error instanceof RuntimeFailure?error.evidence?.cause:undefined)??"response_body_unreadable";
+   throw new CheckpointGatewayFailure(cause==="response_body_unreadable"?"checkpoint_unavailable":"checkpoint_state_invalid",operation,{cause},status,"response_received");
+  }
+  if(!record(value)||value.ok!==true||operation==="list"&&!Array.isArray(value.result)||
+      operation==="get"&&value.result!==null&&!record(value.result)||operation==="put"&&!record(value.result)){
+   throw new CheckpointGatewayFailure("checkpoint_state_invalid",operation,{cause:"response_schema_invalid"},status,"response_received");
+  }
+  return value.result as T;
+ }
+ private exact(threadId:unknown,operation:CheckpointGatewayOperation){
+  if(threadId!==this.threadId)throw new CheckpointGatewayFailure("checkpoint_authority_invalid",operation,{cause:"checkpoint_authority_invalid"});
+ }
+ async getTuple(config:RunnableConfig){this.exact(config.configurable?.thread_id,"get");return (await this.request<CheckpointTuple|null>("get",{config}))??undefined}
+ async *list(config:RunnableConfig,options?:CheckpointListOptions){this.exact(config.configurable?.thread_id,"list");for(const item of await this.request<CheckpointTuple[]>("list",{config,options}))yield item}
+ async put(config:RunnableConfig,checkpoint:Checkpoint,metadata:CheckpointMetadata,newVersions:ChannelVersions){this.exact(config.configurable?.thread_id,"put");return this.request<RunnableConfig>("put",{config,checkpoint,metadata,newVersions})}
+ async putWrites(config:RunnableConfig,writes:PendingWrite[],taskId:string,taskPath?:string){this.exact(config.configurable?.thread_id,"putWrites");await this.request("putWrites",{config,writes,taskId,...(taskPath===undefined?{}:{taskPath})})}
+ async deleteThread(threadId:string){this.exact(threadId,"deleteThread");await this.request("deleteThread")}
 }
 
 export const LANGGRAPH_GRAPH_CAPABILITY="langgraph:graph";
@@ -295,7 +374,7 @@ function graphErrorIncludes(error: unknown, message: string): boolean {
     (error instanceof AggregateError && error.errors.some(value => graphErrorIncludes(value, message))));
 }
 
-export async function advanceGenericGraph(request: GraphExecutionRequest, fetcher: typeof fetch = fetch, recordKnowledge?: RecordKnowledge) {
+export async function advanceGenericGraph(request: GraphExecutionRequest, fetcher: GatewayFetcher = fetch, recordKnowledge?: RecordKnowledge) {
   const parsed = graphExecutionSchema.parse(request);
   const config = { configurable: { thread_id: parsed.runId }, recursionLimit: parsed.plan.maxStepExecutions + 2 };
   const saver = new RemoteCheckpointSaver(safeGatewayUrl(parsed.checkpointGateway.url), parsed.checkpointGateway.authority, parsed.runId, fetcher);
@@ -304,15 +383,14 @@ export async function advanceGenericGraph(request: GraphExecutionRequest, fetche
   const execute = async (node: { id: string }, input: string, activationId: string) => {
     const exact = authorities?.get(`${node.id}:${activationId}`);
     if (!exact) throw new GraphNodeGatewayFailure("invalid");
-    let response: Response;
-    try {
-      response = await fetcher(safeGatewayUrl(parsed.nodeGateway.url), { method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${exact.authority}` },
-        body: JSON.stringify({ runId: parsed.runId, nodeId: node.id, activationId, workflowGeneration: exact.workflowGeneration,
-          iteration: exact.iteration, attempt: exact.attempt, inputText: input }), signal: AbortSignal.timeout(GRAPH_NODE_GATEWAY_TIMEOUT_MS) });
-    } catch (error) {
-      throw new GraphNodeGatewayFailure("unavailable", undefined, callbackTransportOutcome(error));
-    }
+    const signal=AbortSignal.timeout(GRAPH_NODE_GATEWAY_TIMEOUT_MS);
+    const response = await fetchGateway(fetcher, safeGatewayUrl(parsed.nodeGateway.url), { method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${exact.authority}` },
+      body: JSON.stringify({ runId: parsed.runId, nodeId: node.id, activationId, workflowGeneration: exact.workflowGeneration,
+        iteration: exact.iteration, attempt: exact.attempt, inputText: input }), signal, redirect: "manual" }, error => {
+      const { cause, outcome } = callbackTransportFailure(error, signal);
+      return new GraphNodeGatewayFailure("unavailable", undefined, outcome, { cause });
+    });
     return graphNodeResponse(response);
   };
   const graph = compileGenericStateGraph(parsed.plan, execute, saver, recordKnowledge);

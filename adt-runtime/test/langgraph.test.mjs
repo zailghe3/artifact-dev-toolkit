@@ -2,6 +2,46 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {MemorySaver} from '@langchain/langgraph';
 import {advanceGenericGraph,compileGenericStateGraph,evaluateCondition,RemoteCheckpointSaver} from '../dist/langgraph.js';
+
+test('remote graph callbacks distinguish a failed transport from an invalid received response', async () => {
+  for (const [respond, cause, transportOutcome, httpStatus] of [
+    [() => { throw new TypeError('fixture-private-transport-details', { cause: { code: 'ENOTFOUND' } }); }, 'dns_failure', 'network_error', undefined],
+    [() => Response.json({ state: 'completed', payload: 'fixture-private-response-body' }), 'response_schema_invalid', 'response_received', 200],
+  ]) {
+    const fixture = gatewayFixture();
+    const runId = crypto.randomUUID();
+    const request = { protocolVersion: 'adt-runtime-v1', capability: 'langgraph:graph', requestId: 'remote-callback-test',
+      runId, initialInput: 'initial', plan: sequentialPlan, checkpointGateway: { url: 'https://adt.example/checkpoints', authority: 'c'.repeat(32) },
+      nodeGateway: { url: 'https://adt.example/nodes' } };
+    const { frontier } = await advanceGenericGraph(request, fixture.fetcher);
+    const authorities = frontier.map(node => ({ ...node, authority: 'n'.repeat(32), workflowGeneration: 1, iteration: 1, attempt: 1 }));
+    await assert.rejects(advanceGenericGraph({ ...request, nodeGateway: { ...request.nodeGateway, authorities } },
+      (url, init) => String(url).endsWith('/nodes') ? respond() : fixture.fetcher(url, init)), error => {
+      assert.equal(error.evidence.cause, cause);
+      assert.equal(error.evidence.operation, 'workflow_node_callback');
+      assert.equal(error.evidence.upstreamStatus, httpStatus);
+      assert.equal(error.orchestration.transportOutcome, transportOutcome);
+      assert.doesNotMatch(JSON.stringify(error), /fixture-private-/);
+      return true;
+    });
+  }
+});
+
+test('remote checkpoint reads require a checkpoint result or an explicit empty result', async () => {
+  const runId = crypto.randomUUID();
+  const request = { protocolVersion: 'adt-runtime-v1', capability: 'langgraph:graph', requestId: 'checkpoint-envelope-test',
+    runId, initialInput: 'initial', plan: sequentialPlan, checkpointGateway: { url: 'https://adt.example/checkpoints', authority: 'c'.repeat(32) },
+    nodeGateway: { url: 'https://adt.example/nodes' } };
+  await assert.rejects(advanceGenericGraph(request, async () => Response.json({ ok: true, unexpected: 'fixture-private-result' })), error => {
+    assert.equal(error.evidence.cause, 'response_schema_invalid');
+    assert.equal(error.orchestration.code, 'checkpoint_state_invalid');
+    assert.equal(error.checkpointOperation, 'get');
+    assert.equal(error.evidence.upstreamStatus, 200);
+    assert.doesNotMatch(JSON.stringify(error), /fixture-private-result/);
+    return true;
+  });
+});
+
 test('remote saver preserves task paths and legacy writes without broadening thread authority',async()=>{
  const requests=[],saver=new RemoteCheckpointSaver('https://adt.example/checkpoints','authority','run-a',async(_url,init)=>{requests.push(JSON.parse(init.body));return Response.json({ok:true,result:null})}),config={configurable:{thread_id:'run-a',checkpoint_id:'cp'}};
  await saver.putWrites(config,[['output','new']],'task-new','~node-z');
@@ -53,7 +93,7 @@ test('Runtime replacement recovers checkpoints without replaying durable node su
 test('generic node gateway network and HTTP 503 failures escape as orchestration failures',async()=>{
  for(const failure of ['network','timeout','503']){const runId=crypto.randomUUID(),fixture=gatewayFixture(),inspection=await advanceGenericGraph(genericRequest(runId),fixture.fetcher),fetcher=async(url,init)=>{if(String(url).includes('nodes')){if(failure==='network')throw new TypeError('offline');if(failure==='timeout')throw new DOMException('timed out','TimeoutError');return Response.json({state:'failed',safeMessage:'temporary'},{status:503})}return fixture.fetcher(url,init)};await assert.rejects(admittedGenericAdvance(runId,fetcher,inspection.frontier.map(item=>({...item,authority:'n'.repeat(32),workflowGeneration:1,iteration:1,attempt:1}))),value=>{assert.equal(value.message,'graph_node_gateway_unavailable');assert.equal(value.orchestration.transportOutcome,failure==='503'?'response_received':failure==='network'?'network_error':'timeout');if(failure==='503')assert.equal(value.orchestration.httpStatus,503);else assert.ok(!('httpStatus' in value.orchestration));return true})}
 });
-test('graph-node body read failure preserves received response evidence without raw error text',async()=>{const runId=crypto.randomUUID(),fixture=gatewayFixture(),inspection=await advanceGenericGraph(genericRequest(runId),fixture.fetcher),fetcher=async(url,init)=>String(url).includes('nodes')?{status:418,ok:false,text:async()=>{throw new Error('private body read failure')}}:fixture.fetcher(url,init);await assert.rejects(admittedGenericAdvance(runId,fetcher,inspection.frontier.map(item=>({...item,authority:'n'.repeat(32),workflowGeneration:1,iteration:1,attempt:1}))),value=>{assert.equal(value.message,'graph_node_gateway_unavailable');assert.deepEqual(value.orchestration,{stage:'graph_node_gateway',code:'graph_node_unavailable',httpStatus:418,transportOutcome:'response_received'});assert.doesNotMatch(JSON.stringify(value),/private body read failure/);return true})});
+test('graph-node body read failure preserves received response evidence without raw error text',async()=>{const runId=crypto.randomUUID(),fixture=gatewayFixture(),inspection=await advanceGenericGraph(genericRequest(runId),fixture.fetcher),fetcher=async(url,init)=>String(url).includes('nodes')?new Response(new ReadableStream({start(controller){controller.error(new Error('private body read failure'))}})):fixture.fetcher(url,init);await assert.rejects(admittedGenericAdvance(runId,fetcher,inspection.frontier.map(item=>({...item,authority:'n'.repeat(32),workflowGeneration:1,iteration:1,attempt:1}))),value=>{assert.equal(value.message,'graph_node_gateway_unavailable');assert.deepEqual(value.orchestration,{stage:'graph_node_gateway',code:'graph_node_unavailable',httpStatus:200,transportOutcome:'response_received'});assert.deepEqual(value.evidence,{cause:'response_body_unreadable',operation:'workflow_node_callback',upstreamStatus:200});assert.doesNotMatch(JSON.stringify(value),/private body read failure/);return true})});
 
 test('generic durable node failure remains a lifecycle failure',async()=>{
  const runId=crypto.randomUUID(),fixture=gatewayFixture(),inspection=await advanceGenericGraph(genericRequest(runId),fixture.fetcher),failed=await admittedGenericAdvance(runId,async(url,init)=>String(url).includes('nodes')?Response.json({state:'failed',safeMessage:'Persisted provider failure.'},{status:422}):fixture.fetcher(url,init),inspection.frontier.map(item=>({...item,authority:'n'.repeat(32),workflowGeneration:1,iteration:1,attempt:1})));

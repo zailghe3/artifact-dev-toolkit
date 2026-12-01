@@ -7,9 +7,10 @@ import {approvedOllamaConfiguration,ollamaChatRejection,ollamaToolCapability} fr
 import {anthropicMessagesRejection} from "./anthropic-messages.js";
 import {parseOllamaConfiguration} from "./ollama-configuration.js";
 import {RuntimeFailure} from "./provider-execution.js";
+import {classifyTransportException} from "./transport-diagnostics.js";
 import {openAIModelCompatibilityIssue,openAIRequestRejection,openAIReasoningEfforts,openAIVerbosities} from "./openai-model-policy.js";
 import {z} from "zod";
-const invalid=()=>new RuntimeFailure("malformed_response","The provider returned an unsupported or uncorrelatable response.");
+const invalid=()=>new RuntimeFailure("malformed_response","The provider returned an unsupported or uncorrelatable response.",{cause:"response_schema_invalid"});
 export function validateConversation(conversation:Conversation){const pending=new Map<string,string>();for(const turn of conversation){if(turn.role==="tool"){if(pending.get(turn.callId)!==turn.name)throw invalid();pending.delete(turn.callId)}else{if(pending.size)throw invalid();if(turn.role==="assistant")for(const call of turn.calls){if(pending.has(call.id))throw invalid();pending.set(call.id,call.name)}}}if(pending.size)throw invalid()}
 export async function progressAgentModel(input:ModelProgress,credential:string,allowed:ReadonlySet<string>,dependencies:ProviderHttpDependencies={}):Promise<ModelProgressResult>{
  const request=modelProgressSchema.parse(input);validateConversation(request.conversation);for(const tool of request.tools){if(tool.schema.type!=="object")throw new RuntimeFailure("configuration_invalid","Tools require object argument schemas.");compileToolSchema(tool.schema)}
@@ -79,9 +80,14 @@ export async function progressAgentModel(input:ModelProgress,credential:string,a
    if(error instanceof SyntaxError||error instanceof UserError)throw invalid();
    if(error instanceof OpenAI.APIError&&error.status!==undefined&&[400,401,403,404,422,429].includes(error.status)){
     const issue=openAIRequestRejection(error.status,error.error,"chat-completions");
-    throw issue?new RuntimeFailure(issue.category,issue.safeMessage):providerHttpFailure(error.status);
+    throw issue?new RuntimeFailure(issue.category,issue.safeMessage,{cause:"http_rejected",upstreamStatus:error.status}):providerHttpFailure(error.status);
    }
-   throw new RuntimeFailure("provider_start_ambiguous","The model request outcome is uncertain; ADT will not repeat it automatically.")}finally{await provider.close().catch(()=>undefined)}
+   const {reason}=classifyTransportException(error);
+   const upstreamStatus=error instanceof OpenAI.APIError?error.status:undefined;
+   throw new RuntimeFailure("provider_start_ambiguous","The model request outcome is uncertain.",{
+    cause:upstreamStatus===undefined?reason:"http_rejected",upstreamStatus,outcome:"unconfirmed",
+   });
+  }finally{await provider.close().catch(()=>undefined)}
  }else if(request.provider==="anthropic-messages"){
   const messages:Array<{role:string;content:unknown[]}>=[];
   for(const turn of request.conversation){if(turn.role==="tool"){const content={type:"tool_result",tool_use_id:turn.callId,content:turn.text,...(turn.denied?{is_error:true}:{})};if(messages.at(-1)?.role==="user")messages.at(-1)!.content.push(content);else messages.push({role:"user",content:[content]})}else if(turn.role==="user")messages.push({role:"user",content:[{type:"text",text:turn.text}]});else messages.push({role:"assistant",content:[...(turn.text?[{type:"text",text:turn.text}]:[]),...turn.calls.map(call=>({type:"tool_use",id:call.id,name:call.name,input:call.arguments}))]})}
@@ -98,5 +104,5 @@ export async function progressAgentModel(input:ModelProgress,credential:string,a
   const response=await providerPost(config.baseUrl+"/api/chat",headers,{model:request.model,messages:[{role:"system",content:request.instructions},...messages],stream:Boolean(dependencies.responseSink),options:{num_predict:request.options.maxOutputTokens??4096},...(request.tools.length?{tools:request.tools.map(t=>({type:"function",function:{name:t.name,description:t.description,parameters:t.schema}}))}:{})},remainingMs,200,{...dependencies,uncertainBodyFailure:true,classifyRejection:ollamaChatRejection},dependencies.responseSink ? ollamaTextStream(dependencies.responseSink) : undefined);
   if(!record(response)||!record(response.message)||typeof response.message.content!=="string"||response.done!==true)throw invalid();const proposed=response.message.tool_calls??[];if(!Array.isArray(proposed)||proposed.length>16)throw invalid();const calls=proposed.map((call,index)=>{if(!record(call)||!record(call.function))throw invalid();return{id:`ollama-${request.turn}-${index}`,name:call.function.name,arguments:call.function.arguments}});result={version:1,text:response.message.content,calls,...(typeof response.prompt_eval_count==="number"&&typeof response.eval_count==="number"?{usage:{inputTokens:response.prompt_eval_count,outputTokens:response.eval_count}}:{})};
  }
- const parsed=modelProgressResultSchema.parse(result);if(parsed.calls.some(call=>!request.tools.some(tool=>tool.name===call.name)))throw new RuntimeFailure("permission_denied","The model proposed an ungranted tool.");return parsed;
+ const checked=modelProgressResultSchema.safeParse(result);if(!checked.success)throw invalid();const parsed=checked.data;if(parsed.calls.some(call=>!request.tools.some(tool=>tool.name===call.name)))throw new RuntimeFailure("permission_denied","The model proposed an ungranted tool.");return parsed;
 }

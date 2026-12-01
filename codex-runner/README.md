@@ -65,6 +65,7 @@ The Controller owns the persistent emergency-stop latch.
 - A configured hard-restart webhook is best-effort infrastructure recovery; failure never clears the latch or reports success.
 - The split-stack local `executor_redeploy_webhook` mount maps to the external `Codex_Runner_Executor_Redeploy_Webhook`. ADT Runtime may independently mount that same external secret for footer maintenance; Controller continues to use it only for emergency hard restart.
 - Safe resume requires the recovery conditions enforced by the current Controller/Executor generation contract.
+- A capable client can see the cause of an unavailable latch or executor observation. Resume remains gated on confirmed readiness and the applicable generation.
 - Normal cancellation remains cooperative, but uncertain side-effecting Codex work is never recreated merely because observation failed.
 - Executor replacement makes prior-generation execution terminal rather than replaying it.
 
@@ -124,6 +125,7 @@ For ordinary environments omit `repository`. Exact schema validation and path ru
 - Connection reachability, protocol compatibility, Codex authentication, environment readiness, model discovery, execution-boundary readiness, Repository Manager readiness, and job readiness are distinct conditions.
 - Controller revalidates environment readiness against the live Executor; managed environments additionally require Repository Manager readiness.
 - **Test Codex** performs a bounded authenticated model-turn health check and is separate from normal Workflow execution.
+- The test reports an allowlisted App Server rejection, timeout, or invalid result when it has that evidence. Clients opt in to the diagnostic fields on the authenticated Runner API.
 - Health and diagnostics expose bounded safe status only and must not return prompts, model output, reasoning, credentials, private paths, arbitrary protocol payloads, or unsafe upstream errors.
 - Certificate/hostname verification and container security controls must not be weakened for troubleshooting.
 
@@ -168,7 +170,9 @@ Current Codex uses live SQLite state that must remain on local filesystem storag
 - Backups use SQLite-consistent online backup into staging, verify completed databases, and store cold backup sets under durable Codex home storage.
 - The status interface can create backups and perform confirmed SQLite-only restore.
 - Restore refuses active work, confirms App Server shutdown before mutating live SQLite, validates the backup, keeps a pre-restore safety copy, verifies readiness, and rolls back on failure where safe.
+- Backup diagnostics preserve the primary failure and any temporary-file cleanup failure. A verified backup remains available when retention cannot be applied.
 - If shutdown or rollback cannot be confirmed, execution remains fail-closed for operator recovery.
+- Recovery diagnostics retain the primary restore failure and any rollback failure. The browser verifies the selected backup receipt and refreshes storage status before enabling another change.
 
 The reference split stack keeps Executor and Repository Manager co-located when their shared task workspace uses node-local Docker storage. Operators remain responsible for node placement, durable backup storage, and recovery after node loss.
 
@@ -209,6 +213,10 @@ CI is impact-selected rather than one fixed Runner pipeline.
 - `codexVersion` — packaged Codex version.
 
 ADT and Runner Git commits do not need to match. Compatibility is determined by protocol and required capabilities; revision differences provide rollout/freshness information.
+
+Job details and the operations catalogue expose bounded diagnostic evidence to clients that request it. The current Runner reads historical job records and stores new failure evidence with the corresponding job revision. A failed durable write is reported as a live observation, with the observed execution outcome shown separately.
+
+Use a Runner build that understands version 2 job records when reopening a volume with persisted failure evidence. Preserve the Runner state volume as part of the recovery set. It also contains the emergency latch and its latest restart observation. Restore the corresponding volume backup if an operator rolls back to an older state reader.
 
 `release.json` is also a shared application/Runner production input because ADT embeds the expected Runner release. When it changes, the Worker carrying the new expectation must deploy successfully before publication of the corresponding Runner image. Exact ordering is enforced by the trusted main lifecycle.
 

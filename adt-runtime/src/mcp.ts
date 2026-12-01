@@ -1,16 +1,18 @@
+import {classifyTransportException} from "./transport-diagnostics.js";
+import type {ExecutionFailureEvidence} from "./provider-execution.js";
 import {AGENT_TOOL_EXECUTION_MS} from "./agent-contract.js";
 import {lookup as dnsLookup,type LookupAddress,type LookupAllOptions,type LookupOneOptions} from "node:dns";
 import {promisify} from "node:util";
 import {BlockList,isIP} from "node:net";
 import {Agent,fetch as undiciFetch,type Dispatcher} from "undici";
-import {Client,StreamableHTTPClientTransport} from "@modelcontextprotocol/client";
+import {Client,ProtocolError,StreamableHTTPClientTransport,UnsupportedProtocolVersionError} from "@modelcontextprotocol/client";
 import {isMcpLocalhost,parseMcpEndpoint} from "./mcp-endpoint.js";
 
 export const MCP_DISCOVERY_CAPABILITY="mcp:streamable-http:discover",MCP_CALL_CAPABILITY="mcp:streamable-http:call";
 export const MCP_LIMITS={tools:64,nameBytes:128,descriptionBytes:2048,schemaBytes:32_768,argumentsBytes:65_536,resultBytes:128_000,durationMs:10_000,redirects:2} as const;
 export type McpServerConfig={url:string;transport:"streamable-http";allowLocalhost?:boolean};
 export type McpTool={name:string;description?:string;inputSchema:Record<string,unknown>};
-export class McpFailure extends Error{readonly retryable=false;constructor(readonly category:string,readonly safeMessage:string,readonly ambiguous=false){super(category)}}
+export class McpFailure extends Error{readonly retryable=false;constructor(readonly category:string,readonly safeMessage:string,readonly ambiguous=false,readonly evidence?:ExecutionFailureEvidence){super(category)}}
 
 type Resolver=(hostname:string)=>Promise<LookupAddress[]>;
 export type NetworkFetch=(input:string|URL,init:RequestInit&{dispatcher?:Dispatcher})=>Promise<Response>;
@@ -29,10 +31,11 @@ for(const [network,prefix] of [["::",128],["::1",128],["64:ff9b:1::",48],["100::
 export function isForbiddenMcpAddress(address:string){const mapped=/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(address);if(mapped)return isForbiddenMcpAddress(mapped[1]);const family=isIP(address);return family===0||forbidden.check(address,family===4?"ipv4":"ipv6")}
 async function destination(value:string|URL,allowLocalhost:boolean,resolver:Resolver){
  const url=parseMcpEndpoint(value,allowLocalhost);
- if(!url)throw new McpFailure("configuration_invalid","MCP server destination is not permitted.");
+ if(!url)throw new McpFailure("configuration_invalid","The MCP endpoint is invalid or disallowed.",false,{cause:"mcp_endpoint_invalid"});
  if(url.protocol==="http:"&&isMcpLocalhost(url))return{url,addresses:[{address:url.hostname==="[::1]"?"::1":"127.0.0.1",family:url.hostname==="[::1]"?6:4}]};
- let addresses:LookupAddress[];try{addresses=await resolver(url.hostname)}catch{throw new McpFailure("connection_unavailable","MCP server is unavailable.")}
- if(!addresses.length||addresses.some(item=>isForbiddenMcpAddress(item.address)))throw new McpFailure("configuration_invalid","MCP server destination is not permitted.");
+ let addresses:LookupAddress[];try{addresses=await resolver(url.hostname)}catch{throw new McpFailure("connection_unavailable","MCP hostname resolution failed.",false,{cause:"dns_failure"})}
+ if(!addresses.length)throw new McpFailure("configuration_invalid","The MCP hostname returned no eligible addresses.",false,{cause:"dns_failure"});
+ if(addresses.some(item=>isForbiddenMcpAddress(item.address)))throw new McpFailure("configuration_invalid","The MCP hostname resolved to a prohibited destination.",false,{cause:"mcp_destination_denied"});
  return{url,addresses};
 }
 export async function validateMcpUrl(value:string,allowLocalhost=false,resolver:Resolver=resolveAll){return (await destination(value,allowLocalhost,resolver)).url}
@@ -56,19 +59,37 @@ function safeFetch(config:McpServerConfig,credential:string|undefined,dependenci
   let current=await bounded(()=>destination(input,Boolean(config.allowLocalhost),resolver),operationSignal),redirects=0;
   const initialOrigin=current.url.origin;
   for(;;){
-   if(current.url.origin!==initialOrigin)throw new McpFailure("configuration_invalid","MCP server redirect was rejected.");
+   if(current.url.origin!==initialOrigin)throw new McpFailure("configuration_invalid","MCP server redirect was rejected.",false,{cause:"mcp_redirect_denied"});
    const headers=new Headers(init?.headers);if(credential)headers.set("authorization",`Bearer ${credential}`);
    const dispatcher=pinnedDispatcher(current.url.hostname,current.addresses);dispatchers.push(dispatcher);
-   let response:Response;
+   let response:Response,callsTool=false;
    try{
     const signal=AbortSignal.any([operationSignal,AbortSignal.timeout(MCP_LIMITS.durationMs),...(init?.signal?[init.signal]:[])]);signal.throwIfAborted();
-    const body=typeof init?.body==="string"?init.body:init?.body instanceof Uint8Array?Buffer.from(init.body).toString("utf8"):"";if(body.includes('"method":"tools/call"'))onCallDispatch();
+    const body=typeof init?.body==="string"?init.body:init?.body instanceof Uint8Array?Buffer.from(init.body).toString("utf8"):"";
+    callsTool=body.includes('"method":"tools/call"');
+    if(callsTool)onCallDispatch();
     response=await fetcher(current.url,{...init,headers,redirect:"manual",signal,dispatcher});
-   }catch(error){if(error instanceof McpFailure)throw error;throw new McpFailure("connection_unavailable","MCP server request failed safely.")}
-   if(response.status>=400){const category=response.status===401?"authentication_failed":response.status===403?"permission_denied":"connection_unavailable";throw new McpFailure(category,"MCP server rejected the request.")}
+   }catch(error){
+    const {reason}=classifyTransportException(error);
+    const messages:Partial<Record<typeof reason,string>>={timeout:"The MCP server request timed out.",dns_failure:"MCP hostname resolution failed.",
+     tls_failure:"The TLS connection to the MCP server failed.",connection_refused:"The MCP server refused the connection.",
+     network_connection_lost:"The connection to the MCP server was lost.",aborted:"The MCP server request was interrupted."};
+    throw new McpFailure("connection_unavailable",messages[reason]??"The MCP server could not be reached.",false,{cause:reason});
+   }
+   if(response.status>=400){
+    void response.body?.cancel().catch(()=>undefined);
+    const status=response.status;
+    const [category,message]=status===401?["authentication_failed","The MCP server rejected the credential."]:
+     status===403?["permission_denied","The MCP server denied permission."]:
+     status===429?["rate_limited","The MCP server rate limited the request."]:
+     status>=500?["connection_unavailable","The MCP server returned a server error."]:
+     ["connection_unavailable","The MCP server rejected the HTTP request."];
+    throw new McpFailure(category,message,false,{cause:"http_rejected",upstreamStatus:status});
+   }
    if(response.status<300)return response;
-   const location=response.headers.get("location");if(!location||redirects++>=MCP_LIMITS.redirects)throw new McpFailure("connection_unavailable","MCP server redirect was rejected.");
-   const next=new URL(location,current.url);if(next.origin!==current.url.origin)throw new McpFailure("configuration_invalid","MCP server redirect was rejected.");
+   const location=response.headers.get("location");void response.body?.cancel().catch(()=>undefined);
+   if(callsTool||!location||redirects++>=MCP_LIMITS.redirects)throw new McpFailure("connection_unavailable","MCP server redirect was rejected.",false,{cause:"mcp_redirect_denied",upstreamStatus:response.status});
+   const next=new URL(location,current.url);if(next.origin!==current.url.origin)throw new McpFailure("configuration_invalid","MCP server redirect was rejected.",false,{cause:"mcp_redirect_denied"});
    current=await bounded(()=>destination(next,Boolean(config.allowLocalhost),resolver),operationSignal);
   }
  };
@@ -77,7 +98,7 @@ function safeFetch(config:McpServerConfig,credential:string|undefined,dependenci
 async function connected<T>(config:McpServerConfig,credential:string|undefined,operation:(client:Client,signal:AbortSignal)=>Promise<T>,dependencies:McpNetworkDependencies={},call=false,operationFailure="connection_unavailable"){
  if(config.transport!=="streamable-http")throw new McpFailure("configuration_invalid","MCP transport is unsupported.");
  const remaining=Math.min(AGENT_TOOL_EXECUTION_MS,(dependencies.deadlineAt??Infinity)-Date.now());
- if(remaining<=0)throw new McpFailure("connection_unavailable","MCP dispatch authorisation expired before execution.");
+ if(remaining<=0)throw new McpFailure("connection_unavailable","MCP dispatch authorisation expired before execution.",false,{cause:"mcp_dispatch_expired"});
  const signal=AbortSignal.any([AbortSignal.timeout(remaining),...(dependencies.signal?[dependencies.signal]:[])]);
  // Keep legacy negotiation so frozen calls do not probe or refresh the remote catalogue.
  const dispatchers:Agent[]=[],client=new Client({name:"adt-runtime",version:"1"},{versionNegotiation:{mode:"legacy"},enforceStrictCapabilities:true});
@@ -89,9 +110,16 @@ async function connected<T>(config:McpServerConfig,credential:string|undefined,o
   await bounded(()=>client.connect(transport!,{timeout:MCP_LIMITS.durationMs,signal}),signal);initialized=true;
   return await bounded(()=>operation(client,signal),signal);
  }catch(error){
-  if(error instanceof McpFailure){if(call&&callDispatched)throw new McpFailure(error.category,"MCP tool outcome is unknown.",true);throw error}
+  if(error instanceof McpFailure){if(call&&callDispatched)throw new McpFailure(error.category,"MCP tool outcome is unknown.",true,error.evidence);throw error}
   const ambiguous=call&&callDispatched;
-  throw new McpFailure(initialized?operationFailure:"connection_unavailable",ambiguous?"MCP tool outcome is unknown.":signal.aborted?"MCP execution deadline was reached.":initialized?"MCP server returned an invalid response.":"MCP server request failed safely.",ambiguous);
+  if(error instanceof UnsupportedProtocolVersionError)throw new McpFailure("configuration_invalid","The MCP server did not negotiate a supported version.",ambiguous,{cause:"mcp_protocol_version_unsupported"});
+  if(error instanceof ProtocolError){
+   const cause=error.code===-32602?"mcp_rpc_invalid_arguments":error.code===-32601?"mcp_rpc_method_unavailable":"mcp_rpc_rejected";
+   throw new McpFailure(error.code===-32602?"configuration_invalid":initialized?"provider_rejected":"connection_unavailable",
+    ambiguous?"MCP tool outcome is unknown.":"The MCP peer rejected the protocol operation.",ambiguous,{cause});
+  }
+  throw new McpFailure(initialized?operationFailure:"connection_unavailable",ambiguous?"MCP tool outcome is unknown.":signal.aborted?"MCP execution deadline was reached.":initialized?"MCP server returned an invalid response.":"The MCP session could not be initialized.",ambiguous,
+   {cause:signal.aborted?"timeout":initialized?(call?"mcp_invocation_response_invalid":"mcp_catalogue_invalid"):"mcp_initialization_failed"});
  }finally{
   await transport?.close().catch(()=>undefined);
   // Destroy active/SSE sockets; graceful close could wait beyond the dispatch grant.
@@ -99,6 +127,6 @@ async function connected<T>(config:McpServerConfig,credential:string|undefined,o
  }
 }
 
-function catalogueTool(value:unknown):McpTool{if(!value||typeof value!=="object"||Array.isArray(value))throw new McpFailure("malformed_response","MCP server returned an invalid tool catalogue.");const v=value as Record<string,unknown>,name=v.name,description=v.description,inputSchema=v.inputSchema;if(typeof name!=="string"||!name||bytes(name)>MCP_LIMITS.nameBytes||(description!==undefined&&(typeof description!=="string"||bytes(description)>MCP_LIMITS.descriptionBytes))||!inputSchema||typeof inputSchema!=="object"||Array.isArray(inputSchema)||bytes(JSON.stringify(inputSchema))>MCP_LIMITS.schemaBytes)throw new McpFailure("malformed_response","MCP server returned an invalid tool catalogue.");return{name,...(description?{description}:{}),inputSchema:inputSchema as Record<string,unknown>}}
-export async function discoverMcpTools(config:McpServerConfig,credential?:string,dependencies?:McpNetworkDependencies){return connected(config,credential,async(client,signal)=>{const result=await client.request({method:"tools/list"},{timeout:MCP_LIMITS.durationMs,signal});if(result.tools.length>MCP_LIMITS.tools)throw new McpFailure("response_too_large","MCP tool catalogue exceeds the permitted size.");return result.tools.map(catalogueTool)},dependencies,false,"malformed_response")}
-export async function callMcpTool(config:McpServerConfig,tool:McpTool,arguments_:Record<string,unknown>,credential?:string,dependencies?:McpNetworkDependencies){catalogueTool(tool);if(bytes(JSON.stringify(arguments_))>MCP_LIMITS.argumentsBytes)throw new McpFailure("configuration_invalid","MCP tool arguments exceed the permitted size.");return connected(config,credential,async(client,signal)=>{const result=await client.callTool({name:tool.name,arguments:arguments_},{timeout:MCP_LIMITS.durationMs,signal});const serialized=JSON.stringify(result);if(bytes(serialized)>MCP_LIMITS.resultBytes)throw new McpFailure("response_too_large","MCP tool result exceeds the permitted size.");return result},dependencies,true)}
+function catalogueTool(value:unknown):McpTool{if(!value||typeof value!=="object"||Array.isArray(value))throw new McpFailure("malformed_response","MCP server returned an invalid tool catalogue.",false,{cause:"mcp_catalogue_invalid"});const v=value as Record<string,unknown>,name=v.name,description=v.description,inputSchema=v.inputSchema;if(typeof name!=="string"||!name||bytes(name)>MCP_LIMITS.nameBytes||(description!==undefined&&(typeof description!=="string"||bytes(description)>MCP_LIMITS.descriptionBytes))||!inputSchema||typeof inputSchema!=="object"||Array.isArray(inputSchema)||bytes(JSON.stringify(inputSchema))>MCP_LIMITS.schemaBytes)throw new McpFailure("malformed_response","MCP server returned an invalid tool catalogue.",false,{cause:"mcp_catalogue_invalid"});return{name,...(description?{description}:{}),inputSchema:inputSchema as Record<string,unknown>}}
+export async function discoverMcpTools(config:McpServerConfig,credential?:string,dependencies?:McpNetworkDependencies){return connected(config,credential,async(client,signal)=>{const result=await client.request({method:"tools/list"},{timeout:MCP_LIMITS.durationMs,signal});if(result.tools.length>MCP_LIMITS.tools)throw new McpFailure("response_too_large","MCP tool catalogue exceeds the permitted size.",false,{cause:"response_too_large"});return result.tools.map(catalogueTool)},dependencies,false,"malformed_response")}
+export async function callMcpTool(config:McpServerConfig,tool:McpTool,arguments_:Record<string,unknown>,credential?:string,dependencies?:McpNetworkDependencies){catalogueTool(tool);if(bytes(JSON.stringify(arguments_))>MCP_LIMITS.argumentsBytes)throw new McpFailure("configuration_invalid","MCP tool arguments exceed the permitted size.",false,{cause:"tool_arguments_too_large"});return connected(config,credential,async(client,signal)=>{const result=await client.callTool({name:tool.name,arguments:arguments_},{timeout:MCP_LIMITS.durationMs,signal});const serialized=JSON.stringify(result);if(bytes(serialized)>MCP_LIMITS.resultBytes)throw new McpFailure("response_too_large","MCP tool result exceeds the permitted size.",false,{cause:"response_too_large"});return result},dependencies,true)}

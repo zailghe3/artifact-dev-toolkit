@@ -1,5 +1,5 @@
 import type { ProviderManagementRequest, ProviderReadiness, RuntimeControlCommand } from "../adt-runtime/src/runtime-control-contract.ts";
-import { providerConnectionSnapshotSchema } from "../adt-runtime/src/runtime-control-contract.ts";
+import { providerConnectionSnapshotSchema, providerReadinessSchema } from "../adt-runtime/src/runtime-control-contract.ts";
 import { RemoteRuntimeFailure } from "./adt-runtime-client.ts";
 import { providerConnectionDescriptor } from "./git-workflow-provider-connection-store.ts";
 import { OpenAIModelError } from "./openai-models.ts";
@@ -7,6 +7,8 @@ import type { ProviderModelResult } from "./runtime-provider-management.ts";
 import type { WorkflowConnectionDefinitionRepository } from "./workflow-connection-definition-repository.ts";
 import type { ConnectionTestResult } from "./workflow-adapter.ts";
 import type { ConnectionDescriptor } from "./workflow-connections.ts";
+import { executionFailureEvidenceSchema, type ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
+import { RuntimeManagementError } from "./runtime-service-client.ts";
 
 type Command = Extract<RuntimeControlCommand, { operation: "provider" }>;
 export type ProviderCommandClient = <T>(command: Command) => Promise<T>;
@@ -17,11 +19,11 @@ export function runtimeProviderClient(repositoryId: number, send: ProviderComman
   async function models(input: ModelsRequest) {
     const result = await request<ProviderModelResult>(input);
     if (result.ok) return result.models ?? [];
-    if (result.openAI) throw new OpenAIModelError(result.openAI.code, result.openAI.httpStatus);
+    if (result.openAI) throw new OpenAIModelError(result.openAI.code, result.openAI.httpStatus,result.openAI.executionEvidence);
     if (result.runtime) {
       const failure = result.runtime;
-      throw new RemoteRuntimeFailure(failure.category, "Runtime model commissioning failed.", undefined, failure.runtimeCode,
-        undefined, failure.runtimeRevision, failure.securityDiagnostic, failure.runtimeReleaseRevision);
+      throw new RemoteRuntimeFailure(failure.category, "Runtime model commissioning failed.", failure.transportDiagnostics, failure.runtimeCode,
+        undefined, failure.runtimeRevision, failure.securityDiagnostic, failure.runtimeReleaseRevision, failure.executionEvidence);
     }
     throw new Error("runtime_unavailable");
   }
@@ -54,8 +56,21 @@ export function runtimeProviderConnectionStore(
     const result: ConnectionDescriptor[] = [];
     for (let start = 0; start < connections.length; start += 25) {
       const batch = connections.slice(start, start + 25);
-      const statuses = await client.describe(batch).catch(() => batch.map(() => ({ enabled: false, configured: false })));
-      result.push(...batch.map((connection, index) => ({ ...connection, ...statuses[index] })));
+      let statuses: ProviderReadiness[] | undefined;
+      let readinessEvidence: ExecutionFailureEvidence | undefined;
+      try { statuses = await client.describe(batch); }
+      catch(error) {
+        if(error instanceof RuntimeManagementError)readinessEvidence=error.observation.execution ??
+          executionFailureEvidenceSchema.safeParse({component:"adt_runtime",cause:error.observation.cause}).data;
+        if(error instanceof RemoteRuntimeFailure)readinessEvidence=error.executionEvidence;
+      }
+      const checked = statuses === undefined ? undefined : providerReadinessSchema.array().length(batch.length).safeParse(statuses).data;
+      const unavailable: ProviderReadiness = { enabled: false, configured: undefined,
+        readinessCause: statuses === undefined ? "runtime_unavailable" : "response_invalid",
+        ...(readinessEvidence?{readinessEvidence}:statuses!==undefined?{readinessEvidence:{cause:"response_schema_invalid"}}:{}) };
+      result.push(...batch.map((connection, index) => ({
+        ...connection, ...(checked?.[index] ?? unavailable),
+      })));
     }
     return result;
   }

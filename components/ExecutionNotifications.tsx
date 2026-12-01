@@ -3,8 +3,9 @@
 import { Bell } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ExecutionNotification, NotificationPage, NotificationUpdate } from "../adt-runtime/src/execution-notification-contract";
-import { conversationHref, conversationRequest, jsonTurnRequest } from "@/lib/conversation-client";
+import { notificationPageSchema, type ExecutionNotification, type NotificationPage, type NotificationUpdate } from "../adt-runtime/src/execution-notification-contract";
+import { conversationHref, jsonTurnRequest } from "@/lib/conversation-client";
+import { apiErrorMessage, apiRequest, readApiResponse } from "@/lib/api-request";
 import { LocalizedTime } from "./LocalizedTime";
 import { buttonStyles } from "./Ui";
 
@@ -13,6 +14,7 @@ const messages: Record<ExecutionNotification["kind"], string> = {
   "human-review": "Workflow needs a response", "tool-review": "Sensitive tool review requested",
 };
 const endpoint = "/api/notifications";
+const receipt = { schema: notificationPageSchema, maxBytes: 131_072 };
 
 export function ExecutionNotifications() {
   const [page, setPage] = useState<NotificationPage>();
@@ -24,14 +26,13 @@ export function ExecutionNotifications() {
       const response = await fetch(endpoint, { cache: "no-store", signal,
         headers: version.current ? { "if-none-match": version.current } : undefined });
       if (response.status === 304) return;
-      if (!response.ok) throw new Error("Notifications could not be loaded.");
-      const data = await response.json() as NotificationPage;
+      const data = await readApiResponse(response, receipt);
       if (signal?.aborted) return;
       version.current = response.headers.get("etag") ?? undefined;
       setPage(current => current && current.items.length > data.items.length ?
         { ...data, items: [...data.items, ...current.items.filter(item => item.id < (data.items.at(-1)?.id ?? 0))], before: current.before } : data);
       setError("");
-    })().catch(failure => { if (!signal?.aborted) setError(failure.message ?? "Notifications could not be loaded."); });
+    })().catch(failure => { if (!signal?.aborted) setError(apiErrorMessage(failure, "Notifications could not be loaded.")); });
   }, []);
   useEffect(() => {
     const controller = new AbortController();
@@ -45,10 +46,10 @@ export function ExecutionNotifications() {
     setBusy(true);
     setError("");
     try {
-      setPage(await conversationRequest<NotificationPage>(endpoint, jsonTurnRequest(input, "PATCH")));
+      setPage(await apiRequest(endpoint, jsonTurnRequest(input, "PATCH"), undefined, receipt));
       version.current = undefined;
     }
-    catch (failure) { setError(failure instanceof Error ? failure.message : "Notification state could not be saved."); }
+    catch (failure) { setError(apiErrorMessage(failure, "Notification state could not be saved.")); }
     finally { setBusy(false); }
   }
 
@@ -56,9 +57,9 @@ export function ExecutionNotifications() {
     if (!page?.before || busy) return;
     setBusy(true);
     try {
-      const next = await conversationRequest<NotificationPage>(`${endpoint}?before=${page.before}`);
+      const next = await apiRequest(`${endpoint}?before=${page.before}`, undefined, undefined, receipt);
       setPage(current => current ? { ...next, items: [...current.items, ...next.items.filter(item => !current.items.some(old => old.id === item.id))] } : next);
-    } catch (failure) { setError(failure instanceof Error ? failure.message : "Older notifications could not be loaded."); }
+    } catch (failure) { setError(apiErrorMessage(failure, "Older notifications could not be loaded.")); }
     finally { setBusy(false); }
   }
 
@@ -80,7 +81,7 @@ export function ExecutionNotifications() {
       <ul className="max-h-[65dvh] space-y-1 overflow-auto">
         {page?.items.map(item => {
           const href = item.conversationId && item.turnId ? conversationHref(item.advisor ? "/advisor" : "/conversations",
-            item.conversationId, undefined, { turnId: item.turnId, sectionId: item.sectionId }) : `/workflows/runs/${item.runId}`;
+            item.conversationId, undefined, { turnId: item.turnId, sectionId: item.sectionId ?? undefined }) : `/workflows/runs/${item.runId}`;
           return <li key={item.id} className={`flex items-start justify-between gap-1 rounded-md p-2 ${item.read ? "" : "bg-muted"}`}>
             <Link href={href} className="min-w-0 text-sm underline-offset-2 hover:underline"
               onNavigate={() => { if (!item.read) void update({ action: "mark", id: item.id, read: true }); }}>

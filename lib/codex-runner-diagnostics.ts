@@ -1,10 +1,13 @@
-import { CodexRunnerError, type CodexRunnerClient, type RunnerAuthEnvironmentDiagnostics, type RunnerAuthStatus, type RunnerCapabilities, type RunnerControlStatus, type RunnerEnvironmentDescriptor, type RunnerJobList, type RunnerSandboxDiagnostics, type RunnerWorkspaceDiagnostics } from "./codex-runner-client.ts";
+import { CodexRunnerError, type CodexRunnerClient, type RunnerAuthEnvironmentDiagnostics, type RunnerAuthStatus, type RunnerCapabilities, type RunnerControlStatus, type RunnerEnvironmentDescriptor, type RunnerErrorCategory, type RunnerJobList, type RunnerSandboxDiagnostics, type RunnerTransportReason, type RunnerWorkspaceDiagnostics } from "./codex-runner-client.ts";
+import { readRunnerFailureEvidence, type RunnerFailureEvidence } from "../codex-runner/src/runner-failure-contract.ts";
 import { evaluateRunnerCompatibility } from "./codex-runner-compatibility.ts";
 import type { SafeCodexConnectionStatus } from "./codex-runner-status.ts";
 
-export type RunnerObservation<T> = { state: "available"; value: T } | { state: "unavailable" } | { state: "not-observed" };
+export type RunnerReadFailure = RunnerFailureEvidence & { category: RunnerErrorCategory; transport?: RunnerTransportReason };
+type UnavailableObservation = { state: "unavailable"; failure?: RunnerReadFailure };
+export type RunnerObservation<T> = { state: "available"; value: T } | UnavailableObservation | { state: "not-observed" };
 export type RunnerCapabilityFailure = "unreachable" | "access-denied" | "update-required" | "invalid-response" | "unknown";
-export type RunnerCapabilityObservation = { state: "available"; value: RunnerCapabilities } | { state: "unavailable"; reason: RunnerCapabilityFailure };
+export type RunnerCapabilityObservation = { state: "available"; value: RunnerCapabilities } | (UnavailableObservation & { reason: RunnerCapabilityFailure });
 export type SafeRunnerEnvironmentDiagnostic = { environment: RunnerEnvironmentDescriptor; workspace: RunnerObservation<RunnerWorkspaceDiagnostics>; sandbox: RunnerObservation<RunnerSandboxDiagnostics | null> };
 export type SafeRunnerDiagnostics = {
   connection: SafeCodexConnectionStatus;
@@ -18,9 +21,12 @@ export type SafeRunnerDiagnostics = {
 
 type RunnerDiagnosticClient = Pick<CodexRunnerClient, "capabilities" | "authStatus" | "controlStatus" | "environments" | "workspaceDiagnostics" | "sandboxDiagnostics" | "jobs">;
 type Dependencies = { clientFactory: () => RunnerDiagnosticClient | Promise<RunnerDiagnosticClient>; logger?: (message: string) => void };
-const unavailable = <T>(): RunnerObservation<T> => ({ state: "unavailable" });
+function unavailable(error?: unknown): UnavailableObservation {
+  if (!(error instanceof CodexRunnerError)) return { state: "unavailable" };
+  return { state: "unavailable", failure: { ...readRunnerFailureEvidence(error.details), category: error.category, transport: error.transport } };
+}
 const notObserved = <T>(): RunnerObservation<T> => ({ state: "not-observed" });
-const observation = <T>(result: PromiseSettledResult<T>): RunnerObservation<T> => result.status === "fulfilled" ? { state: "available", value: result.value } : unavailable();
+const observation = <T>(result: PromiseSettledResult<T>): RunnerObservation<T> => result.status === "fulfilled" ? { state: "available", value: result.value } : unavailable(result.reason);
 
 function capabilityFailure(error: unknown): RunnerCapabilityFailure {
   if (!(error instanceof CodexRunnerError)) return "unknown";
@@ -59,26 +65,26 @@ export async function collectSafeRunnerDiagnostics(dependencies: Dependencies): 
   try { client = await dependencies.clientFactory(); }
   catch (error) {
     const connection: SafeCodexConnectionStatus = error instanceof CodexRunnerError && error.category === "configuration_missing" ? { state: "configuration-missing", label: "Runner configuration missing" } : { state: "unavailable", label: "Runner unavailable" };
-    return { connection, capabilities: { state: "unavailable", reason: "unknown" }, authentication: unavailable(), control: unavailable(), environments: unavailable(), jobs: unavailable(), authEnvironment: notObserved() };
+    return { connection, capabilities: { ...unavailable(error), reason: "unknown" }, authentication: unavailable(), control: unavailable(), environments: unavailable(), jobs: unavailable(), authEnvironment: notObserved() };
   }
   const capabilitiesResult = (await Promise.allSettled([client.capabilities()]))[0];
   const capabilitiesFailure = capabilitiesResult.status === "rejected" ? capabilityFailure(capabilitiesResult.reason) : undefined;
-  const capabilities: RunnerCapabilityObservation = capabilitiesResult.status === "fulfilled" ? { state: "available", value: capabilitiesResult.value } : { state: "unavailable", reason: capabilitiesFailure! };
-  if (capabilitiesFailure) logger(JSON.stringify({ event: "codex_runner_diagnostics_failed", stage: "capabilities", reason: capabilitiesFailure }));
+  const capabilities: RunnerCapabilityObservation = capabilitiesResult.status === "fulfilled" ? { state: "available", value: capabilitiesResult.value } : { ...unavailable(capabilitiesResult.reason), reason: capabilitiesFailure! };
   if (capabilities.state === "unavailable") {
+    logger(JSON.stringify({ event: "codex_runner_diagnostics_failed", stage: "capabilities", reason: capabilities.reason, failure: capabilities.failure }));
     return { connection: connectionFrom(capabilities, unavailable()), capabilities, authentication: unavailable(), control: unavailable(), environments: unavailable(), jobs: unavailable(), authEnvironment: notObserved() };
   }
   const [authenticationResult, controlResult, environmentsResult, jobsResult] = await Promise.allSettled([client.authStatus(), client.controlStatus(), client.environments(), client.jobs(5)]);
   const authentication = observation(authenticationResult);
-  if (authenticationResult.status === "rejected") logger(JSON.stringify({ event: "codex_runner_diagnostics_failed", stage: "auth_status" }));
+  if (authentication.state === "unavailable") logger(JSON.stringify({ event: "codex_runner_diagnostics_failed", stage: "auth_status", failure: authentication.failure }));
   const connection = connectionFrom(capabilities, authentication);
   const control = observation(controlResult);
   const integrated = control.state === "available" && control.value.role === "integrated";
-  let environments: RunnerObservation<SafeRunnerEnvironmentDiagnostic[]> = unavailable();
+  let environments: RunnerObservation<SafeRunnerEnvironmentDiagnostic[]>;
   if (environmentsResult.status === "fulfilled") {
     const [environmentDiagnosticsResult] = await Promise.allSettled([collectEnvironmentDiagnostics(client, environmentsResult.value, integrated)]);
     environments = observation(environmentDiagnosticsResult);
-  }
+  } else environments = unavailable(environmentsResult.reason);
   return { connection, capabilities, authentication, control, environments, jobs: observation(jobsResult), authEnvironment: notObserved() };
 }
 
@@ -91,16 +97,16 @@ export async function collectEssentialRunnerDiagnostics(dependencies: Dependenci
   try { client = await dependencies.clientFactory(); }
   catch (error) {
     const connection: SafeCodexConnectionStatus = error instanceof CodexRunnerError && error.category === "configuration_missing" ? { state: "configuration-missing", label: "Runner configuration missing" } : { state: "unavailable", label: "Runner unavailable" };
-    return { connection, capabilities: { state: "unavailable", reason: "unknown" }, authentication: unavailable(), control: unavailable(), environments: unavailable(), jobs: notObserved(), authEnvironment: notObserved() };
+    return { connection, capabilities: { ...unavailable(error), reason: "unknown" }, authentication: unavailable(), control: unavailable(), environments: unavailable(), jobs: notObserved(), authEnvironment: notObserved() };
   }
   const capabilitiesResult = (await Promise.allSettled([client.capabilities()]))[0];
-  const capabilities: RunnerCapabilityObservation = capabilitiesResult.status === "fulfilled" ? { state: "available", value: capabilitiesResult.value } : { state: "unavailable", reason: capabilityFailure(capabilitiesResult.reason) };
+  const capabilities: RunnerCapabilityObservation = capabilitiesResult.status === "fulfilled" ? { state: "available", value: capabilitiesResult.value } : { ...unavailable(capabilitiesResult.reason), reason: capabilityFailure(capabilitiesResult.reason) };
   if (capabilities.state === "unavailable") return { connection: connectionFrom(capabilities, unavailable()), capabilities, authentication: unavailable(), control: unavailable(), environments: unavailable(), jobs: notObserved(), authEnvironment: notObserved() };
   const [authenticationResult, controlResult, environmentsResult] = await Promise.allSettled([client.authStatus(), client.controlStatus(), client.environments()]);
   const authentication = observation(authenticationResult);
-  if (authenticationResult.status === "rejected") logger(JSON.stringify({ event: "codex_runner_diagnostics_failed", stage: "auth_status" }));
+  if (authentication.state === "unavailable") logger(JSON.stringify({ event: "codex_runner_diagnostics_failed", stage: "auth_status", failure: authentication.failure }));
   const environments: RunnerObservation<SafeRunnerEnvironmentDiagnostic[]> = environmentsResult.status === "fulfilled"
     ? { state: "available", value: environmentsResult.value.map(environment => ({ environment, workspace: notObserved(), sandbox: notObserved() })) }
-    : unavailable();
+    : unavailable(environmentsResult.reason);
   return { connection: connectionFrom(capabilities, authentication), capabilities, authentication, control: observation(controlResult), environments, jobs: notObserved(), authEnvironment: notObserved() };
 }

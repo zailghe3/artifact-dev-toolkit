@@ -39,7 +39,12 @@ test('changed revision publishes a new snapshot and detail SHA belongs to it', a
 test('temporary failures serve marked stale but access and content failures fail closed', async () => {
   for (const [error, stale] of [[new ArtifactRepositoryUnavailableError(429), true], [new ArtifactRepositoryAccessError(), false], [new ArtifactRepositoryContentError(), false]]) {
     const cache = new MemoryCatalogueCache(); const now = { value: '2026-08-02T00:00:00.000Z' }; const repo = repository(); const catalogue = service(repo, cache, now); await catalogue.list(); now.value = '2026-08-02T00:06:00.000Z'; repo.getBaseRevision = async () => { throw error; };
-    if (stale) { const result = await catalogue.list(); assert.equal(result.cacheState, 'stale'); assert.equal(result.staleReason, 'rate_limited'); }
+    if (stale) {
+      const result = await catalogue.list();
+      assert.equal(result.cacheState, 'stale');
+      assert.equal(result.staleReason, 'rate_limited');
+      assert.deepEqual(result.staleDiagnostic, { component: 'github', cause: 'http_rejected', upstreamStatus: 429 });
+    }
     else await assert.rejects(catalogue.list(), error.constructor);
   }
 });
@@ -70,12 +75,15 @@ test('KV pointer read failure loads GitHub and returns fresh degraded content', 
   const base = new MemoryCatalogueCache(); const repo = repository(); const now = { value: '2026-08-02T00:00:00.000Z' };
   const cache = { ...base, get: async key => { if (key.endsWith(':current')) throw new Error('KV token secret'); return base.get(key); }, put: base.put.bind(base), delete: base.delete.bind(base) };
   const result = await service(repo, cache, now).list(); assert.equal(result.cacheState, 'degraded'); assert.equal(result.artifacts.length, 1); assert.equal(repo.calls.catalogues, 1);
+  assert.equal(result.cacheDiagnostic.cause, 'catalogue_pointer_read_failed');
+  assert.doesNotMatch(JSON.stringify(result.cacheDiagnostic), /KV token secret/);
 });
 
 test('KV publication failure returns validated GitHub content as degraded', async () => {
   const base = new MemoryCatalogueCache(); const repo = repository(); const now = { value: '2026-08-02T00:00:00.000Z' };
   const cache = { get: base.get.bind(base), delete: base.delete.bind(base), put: async key => { if (key.includes(':snapshot:')) throw new Error('rate limited'); } };
   const result = await service(repo, cache, now).list(); assert.equal(result.cacheState, 'degraded'); assert.equal(result.revision, 'aaaaaaaa');
+  assert.equal(result.cacheDiagnostic.cause, 'catalogue_chunk_write_failed');
 });
 
 test('invalidation generation prevents a refresh started earlier from publishing', async () => {
@@ -161,6 +169,7 @@ test('own uncertain pointer is cleaned up, never reused, and cleanup failures lo
   const failingCache = new MemoryCatalogueCache(); const logs = []; const secret = 'github_pat_cleanup_secret'; const body = 'private artifact body'; let pointerAttempted = false;
   const failing = { get: failingCache.get.bind(failingCache), delete: async () => { throw new Error(secret); }, put: async (key, value) => { if (key.endsWith(':generation') && pointerAttempted) throw new Error(body); await failingCache.put(key, value); if (key.endsWith(':current')) { pointerAttempted = true; throw new Error('uncertain write'); } } };
   const failedCleanup = await service(repository(), failing, { value: '2026-08-02T00:00:00.000Z' }, { info: value => logs.push(value), error: value => logs.push(value) }).list(); assert.equal(failedCleanup.cacheState, 'degraded'); assert.ok(logs.some(value => value.includes('verification_cleanup_failure'))); assert.ok(logs.every(value => !value.includes(secret) && !value.includes(body)));
+  assert.deepEqual(failedCleanup.cacheDiagnostic, { component: 'worker', cause: 'catalogue_pointer_write_failed', secondaryCause: 'catalogue_cleanup_generation_write_failed' });
 });
 
 test('final repository verification errors retain repository classification', async () => {

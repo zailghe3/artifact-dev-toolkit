@@ -1,3 +1,4 @@
+import {withApiMutationOutcome} from "./api-request.ts";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
@@ -27,13 +28,14 @@ import {
   createDeniedAuthorizationRecord,
   createRepositoryAuthorizationRecord,
   getRepositoryAuthorizationConfig,
+  repositoryAuthorizationRequestDiagnostic,
   storedAuthorizationMatchesConfig,
   shouldRetainUserToken,
   verifyRepositoryAuthorization,
   type RepositoryAccessContext,
   type RepositoryAuthorizationStatus,
 } from "@/lib/repository-authorization";
-import { createPkceChallenge, githubHeaders, githubJson } from "@/lib/github-app";
+import { createPkceChallenge, GitHubResponseShapeError, githubHeaders, githubJson } from "@/lib/github-app";
 import { getOAuthExchangeConfig, getSessionSecurityConfig, validateProductionAuthReadiness, validateTokenEncryptionKey } from "@/lib/auth-configuration";
 import { getPublicRepositoryConfiguration, storedRepositoryMatchesPublicConfiguration } from "@/lib/public-repository-configuration";
 import { browserMutationRejection } from "@/lib/request-origin";
@@ -130,19 +132,24 @@ export async function exchangeGitHubCode(code: string, pkceVerifier: string) {
   const { clientId, clientSecret } = getOAuthExchangeConfig();
   const config = getRepositoryAuthorizationConfig();
   let userAccessToken: string, userTokenExpiresAt: number;
+  function failure(error:unknown,category:"token_exchange"|"identity_lookup"){
+    return Object.assign(new Error("oauth_flow_failed"),{category,executionEvidence:repositoryAuthorizationRequestDiagnostic(error)});
+  }
   try {
     const value = await githubJson<{ access_token?: unknown; expires_in?: unknown }>(fetch, "https://github.com/login/oauth/access_token", {
       method: "POST", headers: { accept: "application/json", "content-type": "application/json" },
       body: JSON.stringify({ client_id: clientId, client_secret: clientSecret, code, code_verifier: pkceVerifier }),
     });
-    if (typeof value?.access_token !== "string" || !value.access_token || value.access_token.length > 2048 || /[^\x21-\x7e]/.test(value.access_token)) throw new Error();
+    if (typeof value?.access_token !== "string" || !value.access_token || value.access_token.length > 2048 || /[^\x21-\x7e]/.test(value.access_token)) throw new GitHubResponseShapeError();
     userAccessToken = value.access_token;
     const expiresIn = typeof value.expires_in === "number" && Number.isFinite(value.expires_in) ? value.expires_in : sessionTtlSeconds;
     userTokenExpiresAt = Date.now() + Math.max(1, Math.min(expiresIn, sessionTtlSeconds)) * 1000;
-  } catch { throw Object.assign(new Error("oauth_flow_failed"), { category: "token_exchange" }); }
+  } catch(error) { throw failure(error,"token_exchange"); }
   let user: GitHubUser;
-  try { user = validateGitHubUser(await githubJson(fetch, "https://api.github.com/user", { headers: githubHeaders(userAccessToken) })); }
-  catch { throw Object.assign(new Error("oauth_flow_failed"), { category: "identity_lookup" }); }
+  try {
+    const identity=await githubJson(fetch, "https://api.github.com/user", { headers: githubHeaders(userAccessToken) });
+    try {user=validateGitHubUser(identity);}catch{throw new GitHubResponseShapeError();}
+  } catch(error) { throw failure(error,"identity_lookup"); }
   const repositoryAuthorization = await verifyRepositoryAuthorization(user, userAccessToken, config);
   return { user, repositoryAuthorization, userAccessToken, userTokenExpiresAt };
 }
@@ -210,7 +217,16 @@ async function resolveRepositoryAccess(session: SessionRecord, now = Date.now(),
     status = await verifyRepositoryAuthorization({ id: session.githubId, login: session.login }, token, config, fetch, now);
     refreshed = true;
     session.repositoryAuthorization = status.ok ? createRepositoryAuthorizationRecord(status, now) : createDeniedAuthorizationRecord(session, status.reason, config, now);
-    try { await persistAuthorization(session); } catch { return { session, failure: { ok: false, reason: "temporary_unavailable", message: "Repository authorisation is temporarily unavailable." }, refreshed }; }
+    try {
+      await persistAuthorization(session);
+    } catch {
+      const existing = status.ok ? undefined : status.executionDiagnostic;
+      const executionDiagnostic = existing
+        ? { ...existing, secondaryCause: "repository_authorization_storage_failed" as const }
+        : { component: "worker" as const, operation: "repository_authorization" as const, cause: "repository_authorization_storage_failed" as const };
+      return { session, failure: { ok: false, reason: "temporary_unavailable",
+        message: "Repository authorisation is temporarily unavailable.", executionDiagnostic }, refreshed };
+    }
     console.info(JSON.stringify({ event: "repository_authorization_refreshed", owner: config.owner, repository: config.repo, authorizationState: session.repositoryAuthorization.state, refreshed: true, reason: status.ok ? undefined : status.reason }));
     if (!status.ok) return { session, failure: status, refreshed };
   } else {
@@ -265,17 +281,20 @@ export async function requireApiDiagnosticsAccess(request: Request): Promise<Ses
 
 export async function requireApiRepositoryAccess(request: Request, options: {fresh?:boolean} = {}): Promise<{ access: RepositoryAccessContext; session: SessionRecord } | Response> {
   const rejected = browserMutationRejection(request);
-  if (rejected) return rejected;
+  if (rejected) return withApiMutationOutcome(rejected,"rejected");
   const session = await getSession();
   if (session) {
+    const canSeeDiagnostics = hasStoredDiagnosticsAccess(session);
     const result = await resolveRepositoryAccess(session, Date.now(), options.fresh === true);
     if (result.access) return { access: result.access, session: result.session };
-    if (!result.reauthenticate) return authorizationDeniedResponse(result.failure?.reason ?? "configuration");
+    if (!result.reauthenticate) return withApiMutationOutcome(authorizationDeniedResponse(
+      result.failure?.reason ?? "configuration", canSeeDiagnostics ? result.failure?.executionDiagnostic : undefined), "rejected");
   }
   const signInUrl = new URL("/sign-in", request.url);
   const requestUrl = new URL(request.url);
   signInUrl.searchParams.set("returnTo", safeReturnTo(requestUrl.pathname + requestUrl.search));
-  return NextResponse.json({ error: "Authentication required", signInUrl: signInUrl.toString() }, { status: 401, headers: noStoreHeaders });
+  return withApiMutationOutcome(NextResponse.json({error:"Authentication required",signInUrl:signInUrl.toString()},
+    {status:401,headers:noStoreHeaders}),"rejected");
 }
 
 export async function requireApiAuth(request: Request) {

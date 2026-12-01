@@ -16,6 +16,7 @@ import {
   isProviderCredentialVaultSecretId,
 } from '../lib/provider-credential-vault.ts';
 import {WorkIqOAuthStateStore} from '../lib/work-iq-oauth.ts';
+import {postgresOperationFailure} from '../adt-runtime/src/provider-execution.ts';
 
 const keyA=Buffer.alloc(32,41).toString('base64'),keyB=Buffer.alloc(32,42).toString('base64');
 const credential='unit-test-vault-provider-credential-4ef8';
@@ -66,6 +67,41 @@ test('delete makes a credential unavailable and recover restores only a valid mi
 test('create collision is rejected without overwriting the existing credential',async t=>{
  const id=generateProviderCredentialVaultSecretId(),{mf,vault}=await fixture({generateId:()=>id});t.after(()=>mf.dispose());
  assert.equal(await vault.create(credential),id);await assert.rejects(()=>vault.create('collision-value'),code('vault_secret_exists'));assert.equal(await vault.resolve(id),credential);
+});
+
+test('credential creation retains its write cause when verification also fails', async () => {
+ const postgres = code => Object.assign(new Error(credential), {code, [postgresOperationFailure]: true});
+ const db = {dialect: 'postgres', prepare: () => ({bind: () => ({
+  run: async () => { throw postgres('postgres_transaction_failed'); },
+  first: async () => { throw postgres('postgres_permission_denied'); },
+ })})};
+ const vault = new D1ProviderCredentialVault(db, providerCredentialVaultV1KeyResolver(keyA), 1,
+  undefined, undefined, 101);
+ await assert.rejects(vault.create(credential), failure => {
+  assert.deepEqual(failure.executionEvidence, {cause: 'postgres_transaction_failed',
+   secondaryCause: 'postgres_permission_denied', outcome: 'unconfirmed'});
+  assert.doesNotMatch(JSON.stringify(failure), new RegExp(credential));
+  return true;
+ });
+});
+
+test('an unusable MCP binding retains the insert and verification failures', async () => {
+ const postgres = code => Object.assign(new Error(credential), {code, [postgresOperationFailure]: true});
+ let reads = 0, writes = 0;
+ const db = {dialect: 'postgres', prepare: () => ({bind: () => ({
+  run: async () => { writes++; throw postgres('postgres_connection_failed'); },
+  first: async () => { if (++reads === 1) return null; throw postgres('postgres_timeout'); },
+ })})};
+ const vault = new D1ProviderCredentialVault(db, providerCredentialVaultV1KeyResolver(keyA), 1,
+  undefined, undefined, 101);
+ await assert.rejects(vault.ensureMcpServerCredentialBinding(101, 'docs', 'https://mcp.example',
+  generateProviderCredentialVaultSecretId()), failure => {
+  assert.deepEqual(failure.executionEvidence, {cause: 'postgres_connection_failed',
+   secondaryCause: 'postgres_timeout', outcome: 'unconfirmed'});
+  assert.doesNotMatch(JSON.stringify(failure), new RegExp(credential));
+  return true;
+ });
+ assert.equal(writes, 1);
 });
 
 test('credential bounds, invalid IDs, missing replacements, and unavailable active keys are rejected safely',async t=>{

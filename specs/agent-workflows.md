@@ -154,7 +154,9 @@
 - Codex identity is intentionally inside the Executor trust boundary; that identity does not grant ADT, GitHub, or infrastructure authority.
 - Runner jobs are durably identifiable and protected against duplicate execution.
 - Temporary observation failure or Runner replacement does not silently recreate accepted side-effecting work.
+- Polling failures retain bounded transport, response, and Runner evidence on the admitted attempt until a verified status resolves the observation failure. Polling keeps using the original task identity.
 - Emergency stop and cancellation preserve uncertainty rather than claiming work has stopped without evidence.
+- Runner diagnostics preserve the cause of unavailable execution controls and evidence of the SQLite restore and rollback outcomes.
 - Detailed deployment, storage, network, and recovery behaviour belongs in [Codex Runner](../codex-runner/README.md).
 
 ## 10. Runner workspaces and managed Git publication
@@ -177,6 +179,17 @@
 - Workflow/run state is visible to authorised users without exposing credentials or unrestricted private execution content.
 - Failures preserve bounded safe categories and correlation evidence sufficient to distinguish relevant application, Runtime, provider, tool, and Runner boundaries.
 - Safe diagnostics never make raw external payloads, prompts, credentials, private paths, or arbitrary exception text authoritative application data.
+- Workflow scheduler diagnostics can retain the first and latest specific causes across recovery attempts, including when the scheduler category stays the same.
+- Scheduler diagnostics distinguish failures in local checkpoint and graph-node processing from remote transport and response failures. Approved Advisor reads include safe causes and omit operator request references.
+- Signed Runtime readiness reports bounded PostgreSQL and response validation causes. The request reference is derived from the signed nonce. An unsuccessful readiness probe occurs before Agent dispatch.
+- An invalid saved Agent result is recorded against the exact attempt for recovery. The completed journal remains available and the provider request is not repeated.
+- Managed pull-request publication retains an unconfirmed outcome when a verified branch write is followed by an unsuccessful credential operation or an unverified pull-request result.
+- Authenticated Workflow and Conversation views can retrieve bounded Agent failure evidence associated with the exact attempt. Advisor receives safe causes and timing while operator views retain incident references.
+- Cancellation and managed publication retain the known cause and any remaining uncertainty about external work.
+- Operational Runner diagnostics distinguish the observed execution result from the ability to persist it. Persisted evidence remains available after restart.
+- Credential compensation reports a failed or unconfirmed restoration alongside the original cause.
+- Lexical knowledge retrieval remains available when semantic retrieval degrades. The selected Workflow context retains the observed cause without adding it to the Agent prompt.
+- Failed provider verification leaves credential configuration unverified when the saved state cannot be established.
 - Provider-side failure is not presented as application authorisation failure when the distinction is known.
 - Runtime storage/readiness, provider readiness, tool readiness, Security Profile readiness, and Runner readiness remain independently observable where useful.
 - Sensitive native ADT observability reads require an explicit grant and exact-call human approval.

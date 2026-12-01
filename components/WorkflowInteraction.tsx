@@ -4,13 +4,15 @@ import { useId, useRef, useState, type FormEvent } from "react";
 import { formDefaults, validateFormValues } from "../adt-runtime/src/workflow-form-contract";
 import { WorkflowForm } from "./WorkflowForm";
 import {
-  approvalOutcomeLabels, decisionOptionValue, interactionResponseSchema, recordedApprovalOutcomeLabels,
+  approvalOutcomeLabels, decisionOptionValue, interactionResponseSchema, recordedApprovalOutcomeLabels, workflowInteractionViewSchema,
   MAX_INTERACTION_FEEDBACK_BYTES, MAX_INTERACTION_TEXT_BYTES,
   type ApprovalOutcome, type DecisionOption, type InteractionResponse,
 } from "../adt-runtime/src/workflow-interaction-contract";
 import { buttonStyles } from "@/components/Ui";
 import { WorkflowResponse } from "@/components/WorkflowResponse";
-import { conversationRequest, ConversationRequestError, jsonTurnRequest } from "@/lib/conversation-client";
+import { jsonTurnRequest } from "@/lib/conversation-client";
+import { ApiRequestError, apiErrorMessage, apiRequest } from "@/lib/api-request";
+import { canonicalJson } from "@/lib/workflow-definitions";
 import type { WorkflowInteractionView } from "@/lib/workflow-interactions";
 import { workflowInteractionPassages } from "@/lib/workflow-interaction-passages";
 import { QuotePassage, referenceQuote, type ReferenceContext } from "./ConversationReferences";
@@ -123,26 +125,33 @@ export function WorkflowInteraction({
     inFlight.current = true;
     setPending(true);
     setError("");
+    const schema = workflowInteractionViewSchema.refine(value => value.id === item.id && value.activationId === item.activationId &&
+      value.generation === item.generation && value.nodeId === item.nodeId && value.request.kind === item.request.kind);
     try {
-      const accepted = await conversationRequest<WorkflowInteractionView>(url, jsonTurnRequest(parsed.data));
+      const receipt = schema.refine(value => !value.actionable && canonicalJson(value.response) === canonicalJson(parsed.data));
+      const accepted = await apiRequest(url, jsonTurnRequest(parsed.data), undefined, { schema: receipt, expectedStatus: 200 });
       setUncertain(undefined);
       onAccepted(accepted);
       onChanged?.();
     } catch (failure) {
-      const status = failure instanceof ConversationRequestError ? failure.status : 0;
-      if ([400, 401, 403, 413, 422].includes(status)) {
+      const message = apiErrorMessage(failure, "ADT could not verify receipt.", "You can retry the same response.");
+      if (failure instanceof ApiRequestError && failure.outcome === "rejected") {
         setUncertain(undefined);
-        setError(failure instanceof Error ? failure.message : "Check your response and try again.");
+        setError(message);
       } else {
         try {
-          const saved = await conversationRequest<WorkflowInteractionView>(url);
-          setUncertain(undefined);
-          onAccepted(saved);
-          onChanged?.();
-          if (saved.actionable) setError("This request is still waiting. You can submit again.");
-        } catch {
+          const saved = await apiRequest(url, undefined, undefined, { schema });
+          if (saved.actionable) {
+            setUncertain(parsed.data);
+            setError(message);
+          } else {
+            setUncertain(undefined);
+            onAccepted(saved);
+            onChanged?.();
+          }
+        } catch (observationFailure) {
           setUncertain(parsed.data);
-          setError("ADT could not verify receipt. You can retry this same response.");
+          setError(message+" "+apiErrorMessage(observationFailure,"The current request could not be checked."));
         }
       }
     } finally {

@@ -2,9 +2,14 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { z } from "zod";
 import {buttonStyles} from "@/components/Ui";
 import {PendingButtonContent} from "@/components/PendingButtonContent";
+import { apiErrorMessage, apiRequest } from "@/lib/api-request";
+import { failureCauseLabel } from "@/lib/failure-cause-label";
 import type { CatalogueRefreshAvailability } from "@/lib/diagnostics-model";
+import { executionFailureEvidenceSchema } from "../adt-runtime/src/provider-execution.ts";
+import { catalogueDiagnosticMessage } from "@/lib/catalogue-presentation";
 
 const guidance: Record<Exclude<CatalogueRefreshAvailability, { available: true }>["reason"], string> = {
   local_backend: "Manual catalogue refresh is not used by the local file backend.",
@@ -18,20 +23,14 @@ const guidance: Record<Exclude<CatalogueRefreshAvailability, { available: true }
   configuration_invalid: "Correct the GitHub App configuration before refreshing the catalogue.",
 };
 
-const apiErrorMessages: Record<string, string> = {
-  refresh_unsupported: "Manual catalogue refresh is not supported for the current repository backend.",
-  repository_access_denied: "Repository access was denied. Restore repository read access before refreshing the catalogue.",
-  repository_unavailable: "The artifact repository is temporarily unavailable. Try refreshing again later.",
-  refresh_failed: "Refresh failed. The current catalogue was not replaced.",
-};
-
-async function safeRefreshMessage(response: Response) {
-  try {
-    const body = await response.json() as { code?: unknown };
-    if (typeof body.code === "string") return apiErrorMessages[body.code] ?? apiErrorMessages.refresh_failed;
-  } catch { /* ignore malformed API responses */ }
-  return apiErrorMessages.refresh_failed;
-}
+const receipt = z.strictObject({
+  revision: z.string().min(1).max(64),
+  refreshedAt: z.string().refine(value => Number.isFinite(Date.parse(value))),
+  cacheState: z.enum(["fresh", "refreshed", "stale", "degraded"]),
+  staleReason: z.enum(["repository_unavailable", "rate_limited"]).optional(),
+  staleDiagnostic: executionFailureEvidenceSchema.optional(),
+  cacheDiagnostic: executionFailureEvidenceSchema.optional(),
+});
 
 function AvailableCatalogueRefreshControls() {
   const [pending, setPending] = useState(false);
@@ -41,10 +40,20 @@ function AvailableCatalogueRefreshControls() {
     if (pending) return;
     setPending(true); setError("");
     try {
-      const response = await fetch("/api/artifacts/refresh", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ full }) });
-      if (!response.ok) { setError(await safeRefreshMessage(response)); return; }
+      const result = await apiRequest("/api/artifacts/refresh", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ full }),
+      }, undefined, { schema: receipt, maxBytes: 32_768 });
+      if (result.cacheState === "stale") {
+        const reason = result.staleDiagnostic?.cause ?? result.staleReason;
+        setError("The last successful catalogue is still in use." + (reason ? " " + failureCauseLabel(reason) + "." : ""));
+      } else if (result.cacheState === "degraded") {
+        setError("Repository data is available. " + (result.cacheDiagnostic
+          ? catalogueDiagnosticMessage(result.cacheDiagnostic) : "The catalogue cache reported a problem."));
+      }
       router.refresh();
-    } catch { setError(apiErrorMessages.refresh_failed); }
+    } catch (failure) {
+      setError(apiErrorMessage(failure, "Catalogue refresh could not be verified.", "Check the catalogue observation before refreshing again."));
+    }
     finally { setPending(false); }
   }
   return <div className="space-y-2"><div className="flex flex-wrap gap-2"><button disabled={pending} aria-busy={pending} onClick={() => refresh()} className={buttonStyles.primary}><PendingButtonContent pending={pending}>{pending ? "Refreshing…" : "Refresh"}</PendingButtonContent></button><button disabled={pending} aria-busy={pending} onClick={() => refresh(true)} className={buttonStyles.secondary}><PendingButtonContent pending={pending}>{pending?"Rebuilding…":"Full rebuild"}</PendingButtonContent></button></div>{error ? <p role="alert" className="text-sm font-semibold text-red-700 dark:text-red-300">{error}</p> : null}</div>;

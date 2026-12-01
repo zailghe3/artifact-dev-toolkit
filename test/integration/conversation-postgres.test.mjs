@@ -366,7 +366,7 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
       process.env[key] = value;
       t.after(() => { if (saved === undefined) delete process.env[key]; else process.env[key] = saved; });
     }
-    let gitReadable = true;
+    let gitReadable = true, gitReadStatus = 200;
     access.installationCredentialProvider = async capability => {
       assert.equal(capability, 'read');
       if (!gitReadable) throw Error('Current GitHub access was revoked');
@@ -380,6 +380,7 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
       if (url.hostname !== 'api.github.com') return fetchUpstream(resource, init);
       assert.equal(new Headers(init.headers).get('authorization'), 'Bearer fixture-installation-read');
       assert.ok(url.pathname.startsWith(`/repos/${access.owner}/${access.repo}/git/`));
+      if (gitReadStatus !== 200) return Response.json({message:'private GitHub failure body'}, {status:gitReadStatus});
       if (url.pathname.includes('/git/ref/heads/')) return Response.json({ object: { sha: 'c'.repeat(40) } });
       if (url.pathname.includes('/git/trees/')) return Response.json({ tree: currentArtifact ? [
         { path: artifactPath, type: 'blob', sha: currentArtifact.revision },
@@ -439,6 +440,15 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
     await assert.rejects(submit(newRegeneration()), /conversation_historical_reference_unavailable/);
     assert.equal((await submit(regenerate)).runId, replacement.runId);
     gitReadable = true;
+    gitReadStatus = 429;
+    await assert.rejects(submit(newRegeneration()), error => {
+      assert.equal(error.code, 'conversation_historical_reference_unavailable');
+      assert.equal(error.executionEvidence.cause, 'http_rejected');
+      assert.equal(error.executionEvidence.upstreamStatus, 429);
+      assert.doesNotMatch(JSON.stringify(error), /private GitHub failure body/);
+      return true;
+    });
+    gitReadStatus = 200;
     currentArtifact = undefined;
     await assert.rejects(submit(newRegeneration()), /conversation_historical_reference_unavailable/);
     currentArtifact = originalArtifact;
@@ -619,7 +629,11 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
     const failed = await submit(make(retryTarget, 'Start a run that can fail.'));
     let retryThread = await wait(failed.conversationId, 'failed');
     const staleHead = retryThread.head;
-    assert.equal(retryThread.retryEligible, true);
+    if (!retryThread.retryEligible) {
+      const failedRun = await inspect(failed.runId);
+      assert.fail(JSON.stringify({ category: failedRun.run.failureCode, orchestration: failedRun.run.orchestrationDiagnostics,
+        attempts: failedRun.attempts.map(({stepId,status,failureCategory}) => ({stepId,status,failureCategory})) }));
+    }
     await command('runs.retry', { runId: failed.runId });
     retryThread = await wait(failed.conversationId, 'failed');
     assert.equal(retryThread.head.generation, 2);

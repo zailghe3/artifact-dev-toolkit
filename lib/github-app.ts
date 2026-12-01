@@ -1,4 +1,6 @@
-import { withGitHubDeadline, GitHubRequestTimeoutError } from "./github-request.ts";
+import {readResponseJson,ResponseJsonError} from "./bounded-json.ts";
+import {classifyTransportException,type ProviderTransportReason} from "./safe-transport-exception.ts";
+import { withGitHubDeadline, GitHubHttpError, GitHubRequestTimeoutError } from "./github-request.ts";
 const githubApiBaseUrl = "https://api.github.com";
 import { AuthenticationConfigurationError } from "./auth-configuration.ts";
 
@@ -13,11 +15,12 @@ export class InstallationCredentialError extends Error {
   readonly category: InstallationCredentialFailure;
   readonly capability: RepositoryCredentialCapability;
   readonly status?: number;
-  constructor(category: InstallationCredentialFailure, capability: RepositoryCredentialCapability, status?: number) {
+  readonly causeCode?: ResponseJsonError["causeCode"]|"response_schema_invalid"|ProviderTransportReason;
+  constructor(category: InstallationCredentialFailure, capability: RepositoryCredentialCapability, status?: number,causeCode?:InstallationCredentialError["causeCode"]) {
     super(`Installation credential request failed: ${category}`);
     this.category = category;
     this.capability = capability;
-    this.status = status;
+    this.status = status; this.causeCode=causeCode;
   }
 }
 export type RepositoryCredential = {
@@ -95,17 +98,28 @@ export function githubHeaders(token?: string) {
 export async function githubJson<T>(fetchImpl: typeof fetch, url: string, init: RequestInit = {}) {
   return withGitHubDeadline(async signal => {
     const response = await fetchImpl(url, { ...init, redirect: "manual", signal });
-    if (!response.ok) { void response.body?.cancel().catch(() => undefined); throw Object.assign(new Error(`GitHub request failed with ${response.status}`), { status: response.status }); }
-    return response.json() as Promise<T>;
+    if (!response.ok) { void response.body?.cancel().catch(() => undefined); throw new GitHubHttpError(response.status); }
+    return readResponseJson(response, 131_072) as Promise<T>;
   }, undefined, init.signal ?? undefined);
 }
 
 export async function getConfiguredRepository(config: Pick<GitHubAppConfig, "owner" | "repo">, token: string, fetchImpl: typeof fetch = fetch) {
-  return githubJson<GitHubRepository>(fetchImpl, `${githubApiBaseUrl}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}`, { headers: githubHeaders(token) });
+  const result = await githubJson<Partial<GitHubRepository> | null>(fetchImpl,
+    `${githubApiBaseUrl}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}`, { headers: githubHeaders(token) });
+  if (!result || !Number.isSafeInteger(result.id) || Number(result.id) <= 0 ||
+      typeof result.name !== "string" || typeof result.owner?.login !== "string") throw new GitHubResponseShapeError();
+  return result as GitHubRepository;
 }
 
 export async function getRepositoryInstallation(config: Pick<GitHubAppConfig, "owner" | "repo">, appJwt: string, fetchImpl: typeof fetch = fetch) {
-  return githubJson<GitHubInstallation>(fetchImpl, `${githubApiBaseUrl}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/installation`, { headers: githubHeaders(appJwt) });
+  const result = await githubJson<Partial<GitHubInstallation> | null>(fetchImpl,
+    `${githubApiBaseUrl}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/installation`, { headers: githubHeaders(appJwt) });
+  if (!result || !Number.isSafeInteger(result.id) || Number(result.id) <= 0) throw new GitHubResponseShapeError();
+  return result as GitHubInstallation;
+}
+
+export class GitHubResponseShapeError extends Error {
+  constructor() { super("response_schema_invalid"); }
 }
 
 export async function mintInstallationToken(installationId: number, repositoryId: number, appJwt: string, capability: RepositoryCredentialCapability, fetchImpl: typeof fetch = fetch): Promise<RepositoryCredential> {
@@ -127,8 +141,9 @@ async function mintRestrictedInstallationToken(installationId: number, restricti
         headers: { ...githubHeaders(appJwt), "content-type": "application/json" },
         body: JSON.stringify({ ...restriction, permissions }),
       });
-    } catch {
-      throw new InstallationCredentialError("temporarily_unavailable", capability);
+    } catch(error) {
+      throw new InstallationCredentialError("temporarily_unavailable",capability,undefined,
+        signal.aborted?"timeout":classifyTransportException(error).reason);
     }
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
@@ -140,8 +155,12 @@ async function mintRestrictedInstallationToken(installationId: number, restricti
       throw new InstallationCredentialError(category, capability, response.status);
     }
     let payload: { token?: string; expires_at?: string; permissions?: { contents?: string; pull_requests?: string } };
-    try { payload = await response.json() as typeof payload; } catch (error) { throw new InstallationCredentialError(error instanceof SyntaxError ? "malformed_response" : "temporarily_unavailable", capability, response.status); }
-    if (!payload || typeof payload.token !== "string" || !payload.token.trim()) throw new InstallationCredentialError("malformed_response", capability, response.status);
+    try{payload=await readResponseJson(response,32_768) as typeof payload}
+    catch(error){
+      const cause=error instanceof ResponseJsonError?error.causeCode:"response_body_unreadable";
+      throw new InstallationCredentialError(cause==="response_body_unreadable"?"temporarily_unavailable":"malformed_response",capability,response.status,cause);
+    }
+    if (!payload || typeof payload.token !== "string" || !payload.token.trim()||payload.token.length>4_096)throw new InstallationCredentialError("malformed_response",capability,response.status,"response_schema_invalid");
     return {
       token: payload.token,
       permissions: {

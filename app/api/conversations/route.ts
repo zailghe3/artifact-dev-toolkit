@@ -7,6 +7,8 @@ import type { ConversationList } from "@/lib/conversation-types";
 import { launchConversationTurn, workflowRepositoryContext } from "@/lib/workflow-run-admission";
 import { readBoundedJson, workflowError } from "@/lib/workflow-http";
 import { workflowRuntimeCommand } from "@/lib/workflow-services";
+import { withApiMutationOutcome } from "@/lib/api-request";
+import { RuntimeManagementError } from "@/lib/runtime-service-client";
 
 export async function GET(request: Request) {
   const auth = await requireApiRepositoryAccess(request);
@@ -31,10 +33,18 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   const auth = await requireApiRepositoryAccess(request, { fresh: true });
-  if (auth instanceof Response) return auth;
+  if (auth instanceof Response) return withApiMutationOutcome(auth, "rejected");
+  let input: z.infer<typeof conversationSubmissionSchema>;
   try {
-    const input = conversationSubmissionSchema.parse(await readBoundedJson(request, 400_000));
+    input = conversationSubmissionSchema.parse(await readBoundedJson(request, 400_000));
+  } catch (error) { return withApiMutationOutcome(workflowError(error), "rejected"); }
+  try {
     const launched = await launchConversationTurn(auth.access, input);
     return Response.json(launched, { status: launched.replay ? 200 : 201, headers: noStoreHeaders });
-  } catch (error) { return workflowError(error); }
+  } catch (error) {
+    const response = workflowError(error);
+    return error instanceof RuntimeManagementError && error.operation === "conversations.prepare" &&
+      error.observation.authenticated === true && error.observation.result === "operation_rejected" &&
+      !error.observation.execution ? withApiMutationOutcome(response, "rejected") : response;
+  }
 }

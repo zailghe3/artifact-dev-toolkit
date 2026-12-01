@@ -1,4 +1,5 @@
 import type { RuntimeControlCommand } from "../adt-runtime/src/runtime-control-contract.ts";
+import { executionFailureEvidenceSchema, recordedPostgresFailureCause, type ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
 import { approvalInvocation, toolApprovalAuthority } from "./agent-tool-approval-authority.ts";
 import { hasToolRole, requireToolRole } from "./agent-tool-roles.ts";
 import { isSensitiveAdtTool } from "./adt-data-contract.ts";
@@ -16,10 +17,19 @@ export async function operateRuntimeTools(input: Pick<Parameters<typeof toolAppr
   if (!decision) {
     const operator = hasToolRole(actor, "operator", env);
     const tools = (await journal.inspect(runId, operator, actor)).map(tool =>
-      ({ ...tool, approval: tool.approval ? { ...tool.approval, canReject: tool.approval.canDecide } : undefined }));
+      ({ ...tool, approval: tool.approval ? { ...tool.approval, canReject: tool.approval.canDecide,
+        availabilityFailure: undefined as ExecutionFailureEvidence | undefined } : undefined }));
     for (const tool of tools) {
       if (!tool.approval?.canDecide) continue;
-      try { await requireAuthority(tool.id, "approved"); } catch { tool.approval.canDecide = false; }
+      try { await requireAuthority(tool.id, "approved"); }
+      catch(error) {
+        tool.approval.canDecide = false;
+        if(operator) {
+          const postgres=recordedPostgresFailureCause(error);
+          tool.approval.availabilityFailure=postgres?{component:"adt_runtime",cause:postgres}:
+            error instanceof Error&&"executionEvidence" in error?executionFailureEvidenceSchema.safeParse(error.executionEvidence).data:undefined;
+        }
+      }
     }
     return { tools, operator };
   }

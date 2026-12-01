@@ -17,19 +17,23 @@ async function probe(fetcher){
  const status=await getSafeCodexConnectionStatus({clientFactory:()=>new CodexRunnerClient(configuration,fetcher),logger:value=>logs.push(value)});
  assert.equal(logs.length,1);
  const serialized=logs[0];
- for(const secret of secrets)assert.doesNotMatch(serialized,new RegExp(secret));
+ for(const secret of secrets){
+  assert.doesNotMatch(serialized,new RegExp(secret));
+  assert.doesNotMatch(JSON.stringify(status),new RegExp(secret));
+ }
  return{status,log:JSON.parse(serialized)};
 }
 
-test("logs a safe capabilities-stage category for Cloudflare Access rejection",async()=>{
+test("logs a safe category for an access rejection of unverified origin",async()=>{
  const {status,log}=await probe(async()=>new Response("response-body-sentinel",{status:403,headers:{"cf-ray":"ray-id"}}));
  assert.deepEqual(log,{event:"codex_runner_status_failed",stage:"capabilities",category:"access_denied"});
- assert.deepEqual(status,{state:"unavailable",label:"Runner unavailable"});
+ assert.deepEqual(status,{state:"unavailable",label:"Runner unavailable",issue:{stage:"capabilities",
+  cause:{failureCause:"runner_response_json_invalid",upstreamHttpStatus:403},transport:undefined}});
 });
 
 test("logs a safe auth-stage category for Runner shared-secret rejection",async()=>{
  let call=0;
- const {status,log}=await probe(async()=>++call===1?Response.json(capabilities):new Response("response-body-sentinel",{status:401}));
+ const {status,log}=await probe(async()=>++call===1?Response.json(capabilities):Response.json({error:"unauthorized",private:"response-body-sentinel"},{status:401}));
  assert.deepEqual(log,{event:"codex_runner_status_failed",stage:"auth_status",category:"runner_unauthorized"});
  assert.equal(status.state,"unavailable");
  assert.equal(status.label,"Runner authentication status unavailable");
@@ -41,7 +45,7 @@ test("logs a safe auth-stage category for Runner shared-secret rejection",async(
 test("logs a safe fetch transport reason without a sensitive raw fetch error",async()=>{
  const {status,log}=await probe(async()=>{throw new Error("thrown-error-sentinel")});
  assert.deepEqual(log,{event:"codex_runner_status_failed",stage:"capabilities",category:"runner_unavailable",transport:"fetch_error"});
- assert.deepEqual(status,{state:"unavailable",label:"Runner unavailable"});
+ assert.deepEqual(status,{state:"unavailable",label:"Runner unavailable",issue:{stage:"capabilities",cause:{},transport:"fetch_error"}});
 });
 
 test("logs a safe timeout transport reason",async t=>{
@@ -57,7 +61,7 @@ test("logs a safe timeout transport reason",async t=>{
  t.mock.timers.tick(RUNNER_CAPABILITIES_TIMEOUT_MS);
  const status=await pending;
  assert.deepEqual(JSON.parse(logs[0]),{event:"codex_runner_status_failed",stage:"capabilities",category:"runner_unavailable",transport:"timeout"});
- assert.deepEqual(status,{state:"unavailable",label:"Runner unavailable"});
+ assert.deepEqual(status,{state:"unavailable",label:"Runner unavailable",issue:{stage:"capabilities",cause:{},transport:"timeout"}});
  for(const secret of secrets)assert.doesNotMatch(logs[0],new RegExp(secret));
 });
 
@@ -66,16 +70,16 @@ for(const statusCode of [301,302,303,307,308])test(`does not follow or expose a 
  const {status,log}=await probe(async(_url,options)=>{
   calls++;
   assert.equal(options.redirect,"manual");
-  return new Response("response-body-sentinel",{status:statusCode,headers:{"cf-ray":"ray-id",location:"https://redirect-location-sentinel.example.test"}});
+  return new Response("response-body-sentinel",{status:statusCode,headers:{"cf-ray":"ray-id",location:"https://access.cloudflareaccess.com/cdn-cgi/access/login?marker=redirect-location-sentinel"}});
  });
  assert.equal(calls,1);
  assert.deepEqual(log,{event:"codex_runner_status_failed",stage:"capabilities",category:"access_denied"});
  assert.deepEqual(status,{state:"unavailable",label:"Runner unavailable"});
 });
 
-test("classifies cf-access-domain redirect metadata as Access denial",async()=>{
+test("generic edge metadata alone leaves the redirect unverified",async()=>{
  const {log}=await probe(async()=>new Response(null,{status:302,headers:{"cf-access-domain":"access.example.test"}}));
- assert.equal(log.category,"access_denied");
+ assert.equal(log.category,"invalid_response");
 });
 
 test("rejects an unexpected redirect as an invalid response",async()=>{
@@ -120,7 +124,8 @@ test("capabilities parser rejects malformed release metadata and unsupported pro
 test("logs invalid_response without including the malformed response body",async()=>{
  const {status,log}=await probe(async()=>new Response("response-body-sentinel",{status:200}));
  assert.deepEqual(log,{event:"codex_runner_status_failed",stage:"capabilities",category:"invalid_response"});
- assert.deepEqual(status,{state:"unavailable",label:"Runner unavailable"});
+ assert.deepEqual(status,{state:"unavailable",label:"Runner unavailable",issue:{stage:"capabilities",
+  cause:{origin:"runner",failureCause:"runner_response_json_invalid",upstreamHttpStatus:200},transport:undefined}});
 });
 
 test("preserves an invalid response category during auth_status",async()=>{
@@ -190,7 +195,7 @@ test("capabilities accepts a caller deadline without changing its normal timeout
  const client=new CodexRunnerClient(configuration,async(_url,options)=>{requestSignal=options.signal;return new Promise((_resolve,reject)=>options.signal.addEventListener("abort",()=>reject(new Error("aborted")),{once:true}))});
  const result=client.capabilities(caller.signal);await Promise.resolve();
  assert.equal(requestSignal.aborted,false);caller.abort();assert.equal(requestSignal.aborted,true);
- await assert.rejects(result,error=>error.category==="runner_unavailable"&&error.transport==="fetch_error");
+ await assert.rejects(result,error=>error.category==="runner_unavailable"&&error.transport==="aborted");
 });
 
 test("capabilities caller deadline remains active while the response body is pending",async()=>{
@@ -198,7 +203,7 @@ test("capabilities caller deadline remains active while the response body is pen
  const client=new CodexRunnerClient(configuration,async(_url,options)=>new Response(new ReadableStream({start(stream){options.signal.addEventListener("abort",()=>{bodyAborted=true;stream.error(new Error("aborted"))},{once:true})}}),{status:200,headers:{"content-type":"application/json"}}));
  const result=client.capabilities(caller.signal);await Promise.resolve();
  caller.abort();
- await assert.rejects(result,error=>error.category==="runner_unavailable"&&error.transport==="fetch_error");
+ await assert.rejects(result,error=>error.category==="runner_unavailable"&&error.transport==="aborted");
  assert.equal(bodyAborted,true);
 });
 

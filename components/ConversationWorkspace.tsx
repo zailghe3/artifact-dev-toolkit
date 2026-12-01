@@ -20,8 +20,10 @@ import { WorkflowRunContentView } from "@/components/WorkflowRunContent";
 import { WorkflowResponseStream } from "./WorkflowResponseStream";
 import { WorkflowRunActivity } from "@/components/WorkflowRunActivity";
 import { WorkflowResponse, safeResponseHref } from "@/components/WorkflowResponse";
-import { conversationHref, conversationRequest, ConversationRequestError, jsonTurnRequest, type ConversationView } from "@/lib/conversation-client";
-import { isTerminalTurn, type ConversationDetail, type ConversationLaunch, type ConversationList, type ConversationSummary,
+import { apiErrorMessage } from "@/lib/api-request";
+import { WorkflowProviderDiagnostics } from "@/components/WorkflowProviderDiagnosticsView";
+import { conversationHref, conversationRequest, ConversationRequestError, jsonTurnRequest, submitConversationTurn, type ConversationView } from "@/lib/conversation-client";
+import { isTerminalTurn, type ConversationDetail, type ConversationList, type ConversationSummary,
   type ConversationTargetOption, type ConversationTurn } from "@/lib/conversation-types";
 
 type Focus = { turnId: string; sectionId?: string };
@@ -54,13 +56,14 @@ const detailUrl = (id: string, before?: number, focus?: Focus) => {
   return `/api/conversations/${id}${params.size ? `?${params}` : ""}`;
 };
 const targetKey = (target: ConversationTarget) => `${target.kind}:${target.id}`;
-const textError = (error: unknown, fallback: string) => error instanceof ConversationRequestError ? error.message : fallback;
+const textError = (error: unknown, fallback: string) => apiErrorMessage(error, fallback);
 const activeItem = "bg-accent text-accent-foreground font-medium";
 
 function ConversationHistory({ view, id, refresh }: { view: ConversationView; id?: string; refresh: number }) {
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState<HistoryFilters>({});
   const [targets, setTargets] = useState<ConversationTargetOption[]>([]);
+  const [targetError, setTargetError] = useState("");
   const [list, setList] = useState<ConversationList>();
   const [error, setError] = useState("");
   const [mobileOpen, setMobileOpen] = useState(!id);
@@ -72,7 +75,13 @@ function ConversationHistory({ view, id, refresh }: { view: ConversationView; id
     if (view === "/advisor") return;
     const controller = new AbortController();
     void conversationRequest<{ targets: ConversationTargetOption[] }>("/api/conversations/targets", { signal: controller.signal })
-      .then(result => setTargets(result.targets), () => undefined);
+      .then(result => {
+        if (controller.signal.aborted) return;
+        setTargets(result.targets);
+        setTargetError("");
+      }, failure => {
+        if (!controller.signal.aborted) setTargetError(textError(failure, "Target filters could not be loaded."));
+      });
     return () => controller.abort();
   }, [view]);
 
@@ -135,6 +144,7 @@ function ConversationHistory({ view, id, refresh }: { view: ConversationView; id
             onChange={event => setFilters({ ...filters, target: event.target.value })}>
             <option value="">Any target</option>{targets.map(item => <option key={targetKey(item)} value={targetKey(item)}>{item.name}</option>)}
           </select></label>}
+          {view !== "/advisor" && targetError && <p role="status">{targetError}</p>}
           <label>Category<input className="adt-field" maxLength={48} value={filters.category ?? ""}
             onChange={event => setFilters({ ...filters, category: event.target.value })} /></label>
         </div>
@@ -212,6 +222,8 @@ function Turn({ turn, selected, onSelect, showSelection, onChanged, onEvidenceAd
       {turn.status === "failed" && <p role="status" className="mb-3 rounded-md border border-destructive/30 p-3 text-sm">
         {turn.failureMessage || "The Run failed."}
       </p>}
+      {turn.status === "failed" && (turn.agentFailure || turn.failureDiagnostic) &&
+        <WorkflowProviderDiagnostics attempt={{ agentFailure: turn.agentFailure, failureDiagnostic: turn.failureDiagnostic }} />}
       {turn.status === "cancelled" && <p className="text-sm text-muted-foreground">This turn was cancelled.</p>}
       {turn.status === "queued" || turn.status === "running" || turn.status === "cancelling" ? <p role="status" className="text-sm text-muted-foreground">
         {turn.status === "queued" ? "Waiting for Runtime…" : turn.status === "cancelling" ? "Cancelling the Run…" : "Workflow execution is in progress…"}
@@ -278,7 +290,7 @@ function AlternativeActions({ conversation, view, turn, earlierTurns, alternativ
     setError("");
     try {
       if (mode === "branch") await conversationRequest("/api/conversations/branches", jsonTurnRequest({ id, fork }));
-      else await conversationRequest<ConversationLaunch>("/api/conversations", jsonTurnRequest(submission));
+      else if (submission) await submitConversationTurn(submission);
       onChanged();
       router.push(conversationHref(view, id));
     } catch (failure) { setError(textError(failure, "The alternative could not be confirmed. You can retry this action.")); }
@@ -505,7 +517,7 @@ function ConversationThread({ view, id, preselected, draftScope, focus, onChange
     setError("");
     remember(candidate);
     try {
-      const result = await conversationRequest<ConversationLaunch>("/api/conversations", jsonTurnRequest(candidate));
+      const result = await submitConversationTurn(candidate);
       remember();
       setDraft("");
       setExactTurns([]);
@@ -516,11 +528,12 @@ function ConversationThread({ view, id, preselected, draftScope, focus, onChange
       if (!id || focus) router.replace(conversationHref(view, result.conversationId));
       else { await reload(); setAccepted(undefined); }
     } catch (failure) {
-      const rejected = failure instanceof ConversationRequestError && failure.status < 500 && failure.status !== 408 &&
+      const rejected = failure instanceof ConversationRequestError && failure.outcome === "rejected" && failure.status >= 400 && failure.status < 500 && failure.status !== 408 &&
         failure.status !== 429 && failure.code !== "conversation_summary_pending" &&
-        !(pending && [401, 403].includes(failure.status));
+        (!pending || failure.diagnostic?.operation === "conversations.prepare" && failure.code === "conversation_head_changed");
       if (rejected) { remember(); if (id) void reload(); }
-      setError(textError(failure, "Submission could not be confirmed. Retry this submission to check its status."));
+      setError(apiErrorMessage(failure, "Submission could not be confirmed. Retry this submission to check its status.",
+        "Retry this submission to check its status."));
     } finally {
       sendingRef.current = false;
       setSending(false);

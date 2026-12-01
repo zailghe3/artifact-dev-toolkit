@@ -5,7 +5,7 @@ import { OpenAIResponsesAdapter } from "./openai-responses-adapter.ts";
 import { AnthropicMessagesAdapter } from "./anthropic-messages-adapter.ts";
 import { WorkIqRestAdapter } from "./work-iq-rest-adapter.ts";
 import { RemoteOpenAIAgentsRuntime,RemoteProviderRuntime,type RuntimeProviderKind } from "./adt-runtime-client.ts";
-import { DeterministicTestAdapter, type AdapterInvocation, type AdapterResult, type AgentProviderAdapter } from "./workflow-adapter.ts";
+import { DeterministicTestAdapter, type AdapterInvocation, type AdapterResult, type AgentProviderAdapter, type AdapterCancellation } from "./workflow-adapter.ts";
 
 import {getProviderConnectionType,providerConnectionTypes} from "./provider-connection-types.ts";
 
@@ -13,7 +13,7 @@ export interface AgentRuntime {
   readonly kind: string;
   start(invocation: AdapterInvocation): Promise<AdapterResult>;
   check(taskId: string, invocation: AdapterInvocation): ReturnType<AgentProviderAdapter["check"]>;
-  cancel(taskId: string, invocation: AdapterInvocation): Promise<"cancelled" | "cancellation_pending" | "already_terminal" | "unsupported">;
+  cancel(taskId: string, invocation: AdapterInvocation): Promise<AdapterCancellation>;
 }
 
 export interface AgentRuntimeResolver {

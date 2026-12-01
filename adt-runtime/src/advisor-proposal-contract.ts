@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { evidenceIdSchema, evidenceReferenceSchema } from "./evidence-contract.ts";
+import { executionFailureEvidenceSchema } from "./provider-execution.ts";
 
 export const proposalKinds = ["improvement-proposal", "artifact-proposal"] as const;
 export type ProposalKind = typeof proposalKinds[number];
@@ -114,7 +115,8 @@ export const definitionObservationSchema = z.object({
   status: z.enum(["matching", "unchanged", "conflict", "unavailable"]),
   definitionKind: z.enum(["agent","workflow"]), definitionId: slug,
   expectedRevision: revision, observedRevision: revision.nullable(), observedAt: z.iso.datetime(),
-}).strict();
+  failure: executionFailureEvidenceSchema.optional(),
+}).strict().refine(value => !value.failure || value.status === "unavailable" && value.observedRevision === null);
 export type DefinitionObservation = z.infer<typeof definitionObservationSchema>;
 
 const proposalStateSchema = z.enum(["generated","under-review","accepted","rejected","superseded","publishing","published","conflict","uncertain"]);
@@ -156,6 +158,7 @@ export const proposalOperationSchema = z.discriminatedUnion("action", [
   z.object({ action: z.enum(["claim-artifact","claim-definition"]), id: proposalIdSchema, revision: proposalRevisionSchema, requestId: z.uuid() }).strict(),
   z.object({ action: z.literal("finish-artifact"), id: proposalIdSchema, requestId: z.uuid(),
     state: z.enum(["published","conflict","uncertain"]),
+    failure: executionFailureEvidenceSchema.optional(),
     publication: z.union([
       z.object({ artifactId: slug, fileSha: revision, commitSha: revision, commitUrl: z.url().max(512) }).strict(),
       z.object({ definitionId: slug, definitionKind: z.enum(["workflow","agent"]), fileSha: revision }).strict(),

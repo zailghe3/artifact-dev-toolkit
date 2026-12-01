@@ -8,6 +8,7 @@ import {addEdge,Background,Controls,Handle,Position,ReactFlow,type Connection,ty
 import {definitionIdDraftReducer,DEFINITION_ID_MAX_LENGTH} from "@/lib/definition-id";
 import {MAX_STEP_EXECUTIONS,WORKFLOW_RUN_INPUT_MAX_LENGTH,workflowDefinitionV2Schema,type WorkflowDefinitionV2} from "@/lib/workflow-definitions";
 import {normalizeWorkflowLayout,placeNodeInViewport,type WorkflowLayoutV1} from "@/lib/workflow-layout";
+import {apiErrorMessage} from "@/lib/api-request";
 import {persistWorkflowLayout,persistWorkflowSemantics} from "@/lib/workflow-editor-persistence";
 import {canContinueWorkflowConversation,createPublishNode,publishAvailability,publishUnavailableMessage,type WorkflowEditorAgent} from "@/lib/workflow-publish-authoring";
 import {PendingButtonContent} from "@/components/PendingButtonContent";
@@ -109,7 +110,7 @@ function V2Editor({agents,reusableWorkflows=[],initial,fileSha,initialLayout,aut
   if(meaningfulDraft)setPendingTransfer(result.transfer);else loadTransfer(result.transfer);
  }
  async function persistCurrentLayout(value:WorkflowDefinitionV2,expectedWorkflowSha=workflowSha){const layout=normalizeWorkflowLayout(value,positions,viewport,edgeWaypoints);if(!expectedWorkflowSha)throw new Error("Workflow revision is unavailable. Refresh and reconcile before saving layout.");const savedSha=await persistWorkflowLayout(fetch,layout,layoutSha,expectedWorkflowSha);setLayoutSha(savedSha);setPersistedLayout(layout);setLayoutRetryRequired(false)}
- async function saveLayout(){if(!savedWorkflow||pending||semanticDirty)return;setPending("layout");setError("");setStatus("Saving layout…");try{await persistCurrentLayout(savedWorkflow);setStatus("Layout saved. No Workflow definition changes were pending.");}catch(cause){setStatus("");setError(cause instanceof Error?cause.message:"Layout could not be saved. Refresh before trying again.");}finally{setPending(undefined)}}
+ async function saveLayout(){if(!savedWorkflow||pending||semanticDirty)return;setPending("layout");setError("");setStatus("Saving layout…");try{await persistCurrentLayout(savedWorkflow);setStatus("Layout saved. No Workflow definition changes were pending.");}catch(cause){setStatus("");setError(apiErrorMessage(cause,cause instanceof Error?cause.message:"Layout could not be saved.","Check the current layout before retrying."));}finally{setPending(undefined)}}
  async function submit(event:React.FormEvent<HTMLFormElement>){
   event.preventDefault();if(pending||createdId||preflight.length)return;setPending("workflow");setError("");setStatus("Saving Workflow and layout…");const value=currentDefinition;
   if(workflow){
@@ -118,17 +119,26 @@ function V2Editor({agents,reusableWorkflows=[],initial,fileSha,initialLayout,aut
     let semanticSha=workflowSha;
     if(semanticDirty){semanticSha=await persistWorkflowSemantics(fetch,value,workflowSha);setWorkflowSha(semanticSha);setSavedWorkflow(value);semanticsSaved=true;}
     try{await persistCurrentLayout(value,semanticSha);setStatus(semanticsSaved?"Workflow and layout saved.":"Layout saved. No Workflow definition changes were pending.");}
-    catch{if(semanticsSaved)setLayoutRetryRequired(true);setStatus("");setError(semanticsSaved?"Workflow saved, but layout could not be saved. Retry layout save; the Workflow definition has already been saved.":"Layout could not be saved. Retry without reloading; the Workflow definition has no pending changes.");}
-   }catch(cause){setStatus("");setError(cause instanceof Error?cause.message:"Workflow could not be saved.");}
+    catch(cause){
+     if(semanticsSaved)setLayoutRetryRequired(true);
+     setStatus("");
+     const message=semanticsSaved?"Workflow saved, but layout could not be saved.":"Layout could not be saved.";
+     setError(message+" "+apiErrorMessage(cause,"The Workflow definition has no pending changes.","Check the current layout before retrying."));
+    }
+   }catch(cause){setStatus("");setError(apiErrorMessage(cause,"Workflow could not be saved.","Check the current Workflow before saving again."));}
    finally{setPending(undefined)}
    return;
   }
   try{
    const semanticSha=await persistWorkflowSemantics(fetch,value,workflowSha);
    try{await persistWorkflowLayout(fetch,normalizeWorkflowLayout(value,positions,viewport,edgeWaypoints),undefined,semanticSha);}
-   catch{setStatus("");setCreatedId(value.id);setPending(undefined);setError("Workflow was created, but its optional layout was not saved. Open the created Workflow and save layout there; do not create it again.");return;}
+   catch(cause){
+    setStatus("");setCreatedId(value.id);setPending(undefined);
+    setError("Workflow was created. The optional layout save could not be confirmed. "+apiErrorMessage(cause,"Open the created Workflow to inspect its layout.","Open the created Workflow and check its layout before saving again."));
+    return;
+   }
    router.push(`/workflows/definitions/${value.id}`);router.refresh();
-  }catch(cause){setStatus("");setError(cause instanceof Error?cause.message:"Workflow could not be saved.");setPending(undefined);}
+  }catch(cause){setStatus("");setError(apiErrorMessage(cause,"Workflow could not be saved.","Check the current Workflow before saving again."));setPending(undefined);}
  }
  const publishState=publishAvailability(nodes,agents);
  const reaches=(source:string,target:string)=>{const seen=new Set<string>();const visit=(id:string):boolean=>id===target?true:seen.has(id)?false:(seen.add(id),edges.filter(edge=>edge.source===id).some(edge=>visit(edge.target)));return visit(source)};

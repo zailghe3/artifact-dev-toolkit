@@ -43,7 +43,7 @@ test("failed Test feedback exposes only the bounded commissioning boundary and i
 });
 
 test("successful Test feedback uses explicit success presentation and endpoint-neutral wording",async()=>{
- const tree=await renderAction(Response.json({state:"ready"}));try{const feedback=tree.root.findAllByType("p").find(item=>item.props.id==="security-action-feedback"),copy=text(tree);assert.equal(feedback.props.role,"status");assert.match(copy,/Adrian security is ready\. Authentication succeeded and Block policy is active\./);assert.doesNotMatch(copy,/SaaS|hosted/i)}finally{await renderer.act(async()=>tree.unmount())}
+ const tree=await renderAction(Response.json({state:"ready",provider:"adrian",profileId:"profile",safeCode:"ready",policyMode:"block"}));try{const feedback=tree.root.findAllByType("p").find(item=>item.props.id==="security-action-feedback"),copy=text(tree);assert.equal(feedback.props.role,"status");assert.match(copy,/Adrian security is ready\. Authentication succeeded and Block policy is active\./);assert.doesNotMatch(copy,/SaaS|hosted/i)}finally{await renderer.act(async()=>tree.unmount())}
 });
 
 test("failed delete feedback is rendered as an error",async()=>{

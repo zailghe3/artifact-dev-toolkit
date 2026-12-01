@@ -1,6 +1,7 @@
 import expectedRelease from '../release.json' with {type:'json'};
 import {AGENT_SECURITY_PATH} from "../dist/agent-contract.js";
 import {RUNTIME_CONTROL_PATH} from "../dist/runtime-control-contract.js";
+import {PostgresOperationError} from "../dist/postgres.js";
 import test from 'node:test';import {createServer as createHttpServer} from 'node:http';import assert from 'node:assert/strict';import {generateKeyPairSync,createPublicKey,webcrypto} from 'node:crypto';
 import {access} from 'node:fs/promises';import {isAbsolute} from 'node:path';
 import {Agent,ModelRefusalError,ModelTimeoutError,Runner} from '@openai/agents';import {ScriptedModel,assistantMessage,functionCall} from '@openai/agents/testing';import OpenAI from 'openai';
@@ -11,6 +12,44 @@ async function wrap(credential='provider-secret',id=keyId,aadValue=`${PROTOCOL_V
 function headers(method,path,body,nonce='abcdefghijklmnop'){const timestamp=String(Date.now()),digest=sha256(body);return{'x-adt-protocol':PROTOCOL_VERSION,'x-adt-timestamp':timestamp,'x-adt-nonce':nonce,'x-adt-content-sha256':digest,'x-adt-signature':signature(auth,method,path,timestamp,nonce,digest),'content-type':'application/json'}}
 async function fixtureWith(extra={}){const observed={},model=new ScriptedModel([[assistantMessage('bounded output')]]),runtime=await createRuntimeServer({host:'127.0.0.1',port:0,authSecret:auth,privateKeyPem:privateKey,revision:'revision-test',...extra,factories:{client:c=>{observed.client=c;return new OpenAI(c)},provider:c=>{observed.provider=c;return{getModel:async()=>model,close:async()=>{observed.closed=true}}},runner:c=>{observed.runner=c;return new Runner(c)},agent:c=>{observed.agent=c;return new Agent(c)},...extra.factories}});await runtime.listen();const address=runtime.server.address(),base=`http://127.0.0.1:${address.port}`;return{runtime,base,observed,model}}
 async function fixture(){return fixtureWith()}
+test('signed readiness preserves the PostgreSQL probe cause and a derived reference',async t=>{
+ const events=[];
+ let probe=()=>false;
+ const f=await fixtureWith({operationalDatabaseReady:async()=>probe(),logger:event=>events.push(event)});
+ t.after(()=>f.runtime.close());
+ const health=await fetch(f.base+'/healthz');
+ assert.equal(health.status,503);
+ assert.deepEqual(await health.json(),{ok:false});
+ for(const cause of ['postgres_installation_invalid','postgres_permission_denied']){
+  if(cause==='postgres_permission_denied')probe=()=>{throw new PostgresOperationError(cause,Error('private schema text'))};
+  const requestNonce=crypto.randomUUID();
+  const response=await fetch(f.base+READINESS_PATH,{headers:headers('GET',READINESS_PATH,'',requestNonce)});
+  assert.equal(response.status,503);
+  const wire=await response.json();
+  assert.deepEqual(wire.error.evidence,{component:'adt_runtime',operation:'runtime_readiness',cause,outcome:'not_started'});
+  assert.equal(wire.error.providerExecutionEntered,false);
+  assert.equal(events.at(-1).cause,cause);
+  assert.equal(events.at(-1).requestId,sha256(requestNonce).slice(0,32));
+  assert.doesNotMatch(JSON.stringify([wire,events]),/private schema text/);
+  assert.ok(!JSON.stringify([wire,events]).includes(requestNonce));
+ }
+});
+test('response stream storage failure records a bounded cause independently of successful execution',async t=>{
+ const events=[];
+ const f=await fixtureWith({logger:event=>events.push(event),responseStreams:{writer:async()=>{
+  throw new PostgresOperationError('postgres_permission_denied',Error('private stream SQL'));
+ }}});
+ t.after(()=>f.runtime.close());
+ const body=JSON.stringify({...request,credential:await wrap()});
+ const response=await fetch(f.base+EXECUTE_PATH,{method:'POST',headers:headers('POST',EXECUTE_PATH,body),body});
+ assert.equal(response.status,200);
+ assert.equal((await response.json()).result.outputText,'bounded output');
+ const diagnostic=events.find(event=>event.event==='runtime_response_stream_unavailable');
+ assert.equal(diagnostic.stage,'admission');
+ assert.equal(diagnostic.cause,'postgres_permission_denied');
+ assert.equal(diagnostic.requestId,request.requestId);
+ assert.doesNotMatch(JSON.stringify(events),/private stream SQL|provider-secret/);
+});
 test('image-owned build revision takes precedence while local development retains an explicit fallback',()=>{assert.equal(runtimeBuildRevision({ADT_RUNTIME_REVISION:'operator-stale-secret'},()=> 'built-sha\n'),'built-sha');assert.equal(runtimeBuildRevision({ADT_RUNTIME_REVISION:'local-revision'},()=>{throw new Error('no image file')}),'local-revision');assert.equal(runtimeBuildRevision({},()=>{throw new Error('no image file')}),'development')});
 test('official SDK boundary preserves isolated hardened invocation settings',async()=>{const observed={},model=new ScriptedModel([[assistantMessage('  exact SDK output  ')]]);const output=await executeOpenAIAgents({...request,credential:await wrap()},'one-secret',{client:c=>{observed.client=c;return new OpenAI(c)},provider:c=>({getModel:async()=>model,close:async()=>{observed.closed=true}}),runner:c=>{observed.runner=c;return new Runner(c)},agent:c=>{observed.agent=c;return new Agent(c)}});assert.equal(output,'  exact SDK output  ');assert.deepEqual(observed.client,{apiKey:'one-secret',maxRetries:0});assert.equal(observed.runner.tracingDisabled,true);assert.deepEqual(observed.agent.modelSettings,{store:false,parallelToolCalls:false,timeoutMs:30000,maxTokens:321,reasoning:{effort:'high'},text:{verbosity:'low'}});assert.equal(MAX_TURNS,6);assert.equal(MODEL_TIMEOUT_MS,30000);const custom={};await executeOpenAIAgents({...request,executionTimeoutMs:120000,credential:await wrap()},'one-secret',{client:c=>new OpenAI(c),provider:()=>({}),runner:()=>({run:async()=>({finalOutput:'ok'})}),agent:c=>{custom.settings=c.modelSettings;return {}}});assert.equal(custom.settings.timeoutMs,120000);assert.equal(observed.closed,true)});
 test('authenticated encrypted HTTP execution succeeds without plaintext credential transport',async t=>{const f=await fixture();t.after(()=>f.runtime.close());const empty='',ready=await fetch(f.base+READINESS_PATH,{method:'GET',headers:headers('GET',READINESS_PATH,empty,'readiness-nonce-1')}),readiness=await ready.json();assert.equal(readiness.protocolVersion,PROTOCOL_VERSION);assert.equal(readiness.runtimeRevision,'revision-test');assert.equal(readiness.runtimeReleaseRevision,expectedRelease.releaseRevision);assert.ok(readiness.capabilities.includes('mcp:streamable-http:discover'));assert.ok(readiness.capabilities.includes('mcp:streamable-http:call'));assert.equal(readiness.credentialWrappingKeyId,keyId);const payload={...request,credential:await wrap()},body=JSON.stringify(payload);assert.doesNotMatch(body,/provider-secret/);const response=await fetch(f.base+EXECUTE_PATH,{method:'POST',headers:headers('POST',EXECUTE_PATH,body,'execution-nonce-1'),body});assert.equal(response.status,200);assert.equal((await response.json()).result.outputText,'bounded output');assert.equal(f.observed.client.apiKey,'provider-secret');assert.equal(f.observed.client.maxRetries,0)});
@@ -54,7 +93,7 @@ test('redeploy logs each dispatch before fetch and preserves safe completion and
 });
 
 test('replay cache is bounded and credential envelope rejects the wrong key identity',async t=>{const cache=new ReplayCache(3);for(let i=0;i<20;i++)assert.equal(cache.accept(`nonce-${i}`),true);assert.equal(cache.size,3);assert.equal(MAX_NONCES,10000);const f=await fixture();t.after(()=>f.runtime.close());const body=JSON.stringify({...request,credential:await wrap('private-provider-text','wrong-key')});const response=await fetch(f.base+EXECUTE_PATH,{method:'POST',headers:headers('POST',EXECUTE_PATH,body,'wrong-key-nonce-1'),body}),text=await response.text();assert.equal(response.status,400);assert.doesNotMatch(text,/private-provider-text|provider-secret/)});
-test('SDK failures are safe, trusted classifications and provider retry is disabled',async()=>{for(const [error,category] of [[new ModelTimeoutError({timeoutMs:30000}),'provider_timeout'],[new ModelRefusalError('private refusal'),'provider_rejected'],[Object.assign(new Error('private'),{status:401}),'authentication_failed'],[Object.assign(new Error('private'),{status:403}),'permission_denied'],[Object.assign(new Error('private'),{status:429}),'rate_limited'],[Object.assign(new Error('private'),{status:503}),'provider_unavailable'],[Object.assign(new Error('private'),{category:'authentication_failed'}),'internal_error']])await assert.rejects(executeOpenAIAgents({...request,credential:await wrap()},'secret',{provider:()=>({getModel:async()=>new ScriptedModel([{type:'error',error}])})}),e=>e.category===category&&e.retryable===false&&!e.safeMessage.includes('private'));let calls=0;await assert.rejects(executeOpenAIAgents({...request,credential:await wrap()},'secret',{client:c=>new OpenAI({...c,fetch:async()=>{calls++;return Response.json({error:{message:'private'}},{status:429})}})}));assert.equal(calls,1)});
+test('SDK failures are safe, trusted classifications and provider retry is disabled',async()=>{for(const [error,category,cause] of [[new ModelTimeoutError({timeoutMs:30000}),'provider_timeout','timeout'],[new ModelRefusalError('private refusal'),'provider_rejected','provider_refusal'],[Object.assign(new Error('private'),{status:401}),'authentication_failed','http_rejected'],[Object.assign(new Error('private'),{status:403}),'permission_denied','http_rejected'],[Object.assign(new Error('private'),{status:429}),'rate_limited','http_rejected'],[Object.assign(new Error('private'),{status:503}),'provider_unavailable','http_rejected'],[Object.assign(new Error('private'),{category:'authentication_failed'}),'internal_error','unexpected_model_failure']])await assert.rejects(executeOpenAIAgents({...request,credential:await wrap()},'secret',{provider:()=>({getModel:async()=>new ScriptedModel([{type:'error',error}])})}),e=>e.category===category&&e.evidence?.cause===cause&&e.retryable===false&&!e.safeMessage.includes('private'));let calls=0;await assert.rejects(executeOpenAIAgents({...request,credential:await wrap()},'secret',{client:c=>new OpenAI({...c,fetch:async()=>{calls++;return Response.json({error:{message:'private'}},{status:429})}})}));assert.equal(calls,1)});
 test('wrapping fingerprint is derived from the loaded private key and logs stay structured and secret free',async t=>{const events=[],f=await fixtureWith({logger:event=>events.push(event)});t.after(()=>f.runtime.close());assert.equal(f.runtime.keyId,keyId);const body=JSON.stringify({...request,instructions:'sensitive-prompt-fixture',input:'sensitive-input-fixture',credential:await wrap('sensitive-credential-fixture','wrong-key')});const response=await fetch(f.base+EXECUTE_PATH,{method:'POST',headers:headers('POST',EXECUTE_PATH,body,'logging-nonce-value'),body});assert.equal(response.status,400);assert.ok(events.some(event=>event.event==='runtime_request_rejected'&&event.result==='credential_invalid'&&event.providerExecutionEntered===false));const logged=JSON.stringify(events);assert.doesNotMatch(logged,/sensitive-prompt-fixture|sensitive-input-fixture|sensitive-credential-fixture|wrong-key|wrappedKey|ciphertext|x-adt-signature/)});
 test('UTF-8 output bounds accept the byte limit and reject multibyte overflow safely',async()=>{for(const [output,category] of [['é'.repeat(131072),undefined],['é'.repeat(131073),'output_too_large']]){const model=new ScriptedModel([[assistantMessage(output)]]),call=executeOpenAIAgents({...request,credential:await wrap()},'secret',{provider:()=>({getModel:async()=>model}),runner:c=>new Runner(c),agent:c=>new Agent(c)});if(category)await assert.rejects(call,error=>error.category===category&&error.retryable===false);else assert.equal(Buffer.byteLength(await call,'utf8'),262144)}});
 
@@ -153,6 +192,7 @@ test('Runtime management preserves known operation codes and keeps internal fail
     [publish, 'repository_publish_result_unknown', 503],
     [tools, 'permission_denied', 403],
     [tools, 'run_not_found', 404],
+    [publish, 'vault_decryption_failed', 503],
   ];
   let failure;
   const logs = [];
@@ -181,9 +221,33 @@ test('Runtime management preserves known operation codes and keeps internal fail
     failure = code;
     await check(command, code, status, 'operation_rejected');
   }
-  for (failure of ['internal_provider_marker', 'SELECT private data with credential', 'vault_decryption_failed',
+  for (failure of ['internal_provider_marker', 'SELECT private data with credential',
     'conversation_source_conflict', 'provider_task_conflict', 'diagnostic_mutation_conflict', 'agent_activation_conflict', 'agent_tool_budget_exceeded']) {
     await check(publish, 'runtime_unavailable', 503, 'management_unavailable');
   }
   assert.doesNotMatch(JSON.stringify(logs), /private-credential-reference|private workflow input|SELECT|internal_provider_marker/);
+});
+
+test('Runtime key reads distinguish unavailable storage from invalid protected key data', async () => {
+  const { mkdtemp, rm, symlink, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { loadRuntimeRootKey, loadRuntimeWrappingPrivateKey } = await import('../dist/runtime-key.js');
+  const directory = await mkdtemp(join(tmpdir(), 'adt-runtime-key-observation-'));
+  const key = join(directory, 'root.key');
+  try {
+    await assert.rejects(loadRuntimeRootKey(key, false), { code: 'root_key_missing' });
+    await assert.rejects(loadRuntimeRootKey(join(directory, 'x'.repeat(300)), false), { code: 'root_key_storage_unavailable' });
+    await writeFile(join(directory, 'invalid'), 'synthetic-private-key-data', { mode: 0o600 });
+    await symlink(join(directory, 'invalid'), key);
+    await assert.rejects(loadRuntimeRootKey(key, false), { code: 'root_key_invalid' });
+    await writeFile(join(directory, 'wrapping.pem'), 'synthetic-private-key-data', { mode: 0o600 });
+    await assert.rejects(loadRuntimeWrappingPrivateKey(key), error => {
+      assert.equal(error.message, 'private_key_invalid');
+      assert.doesNotMatch(String(error.stack), /synthetic-private-key-data/);
+      return true;
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

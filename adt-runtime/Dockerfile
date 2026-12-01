@@ -9,6 +9,7 @@ COPY adt-runtime/application-inputs.json ./application-inputs.json
 COPY lib ../lib
 COPY tsconfig.json ../tsconfig.json
 COPY codex-runner/release.json ../codex-runner/release.json
+COPY codex-runner/src/runner-failure-contract.ts ../codex-runner/src/runner-failure-contract.ts
 RUN npm run build && npm prune --omit=dev
 
 FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5

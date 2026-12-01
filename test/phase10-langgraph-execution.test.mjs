@@ -3,6 +3,29 @@ const connection={key:'deterministic-test',name:'Test',adapter:'deterministic-te
 async function fixture(id,runtime){const storage=new InMemoryWorkflowRunStorage(),run=newLangGraphWorkflowRun({id,workflow,executionPlan:plan,revision:'workflow-sha',agents,agentRevisions:Object.fromEntries(agents.map(a=>[a.id,`${a.id}-sha`])),connections:[connection],initialInput:'initial'});run.currentStepId='c';await storage.createRun(run);return{storage,turn:async(nodeId,inputText,activationId=`task-${nodeId}`)=>{await storage.ensureGraphActivation(id,nodeId,activationId);return executeDurableGraphNodeTurn({runId:id,nodeId,inputText,activationId,storage,runtimes:new AgentRuntimeRegistry([runtime]),resolveConnection:async()=>({...connection,credential:'secret'})})}}}
 test('engine-v2 node admission follows semantic dependencies and reuses durable success despite stale compatibility cursor',async()=>{const calls=[],runtime={kind:'deterministic-test',start:async call=>{calls.push(call.stepId);return{state:'completed',outputText:`${call.inputText}|${call.stepId}`}},check:async()=>{throw Error('unused')},cancel:async()=> 'unsupported'},f=await fixture('graph-stale-cursor',runtime);assert.deepEqual(await f.turn('a','initial'),{state:'completed',outputText:'initial|a'});assert.deepEqual(await f.turn('a','initial'),{state:'completed',outputText:'initial|a'});assert.deepEqual(await f.turn('b','initial|a'),{state:'completed',outputText:'initial|a|b'});assert.deepEqual(calls,['a','b'])});
 test('existing asynchronous provider identity is checked rather than recreated',async()=>{let starts=0,checks=0;const runtime={kind:'deterministic-test',start:async()=>{starts++;return{state:'pending',taskId:'task-1',pollAfterMs:1}},check:async task=>{checks++;assert.equal(task,'task-1');return{state:'completed',outputText:'async-output'}},cancel:async()=> 'unsupported'},f=await fixture('graph-async-reconcile',runtime);assert.equal((await f.turn('a','initial')).state,'pending');assert.deepEqual(await f.turn('a','initial'),{state:'completed',outputText:'async-output'});assert.equal(starts,1);assert.equal(checks,1)});
+test('Workflow retains observation failures on the admitted attempt until Runner status is verified',async()=>{
+ const id='graph-poll-evidence',diagnostic={component:'codex_runner',operation:'provider_poll',outcome:'unconfirmed',stage:'response',
+  runnerRequest:{origin:'executor',failureCause:'executor_request_timeout',incidentId:'12345678-1234-1234-1234-123456789abc'}};
+ let starts=0,checks=0;
+ const runtime={kind:'deterministic-test',
+  start:async()=>{starts++;return{state:'pending',taskId:'existing-task',pollAfterMs:1}},
+  check:async(task)=>{assert.equal(task,'existing-task');checks++;
+   if(checks===1)return{state:'pending',pollAfterMs:1,providerState:'runner_status_temporarily_unavailable',diagnostic};
+   if(checks===2)return{state:'pending',pollAfterMs:1,providerState:'running'};
+   return{state:'completed',outputText:'confirmed'};
+  },cancel:async()=> 'unsupported',
+ };
+ const f=await fixture(id,runtime),record=async()=>(await f.storage.getRun(id)).attempts[0];
+ await f.turn('a','initial');
+ assert.equal((await f.turn('a','initial')).state,'pending');
+ assert.deepEqual((await record()).failureDiagnostic,diagnostic);
+ assert.equal((await record()).providerTaskId,'existing-task');
+ assert.equal((await f.turn('a','initial')).state,'pending');
+ assert.equal((await record()).failureDiagnostic,undefined);
+ assert.deepEqual(await f.turn('a','initial'),{state:'completed',outputText:'confirmed'});
+ assert.equal(starts,1);
+ assert.equal(checks,3);
+});
 test('v2 cancellation blocks the next semantic node',async()=>{let starts=0;const runtime={kind:'deterministic-test',start:async()=>{starts++;return{state:'completed',outputText:'done'}},check:async()=>{throw Error('unused')},cancel:async()=> 'unsupported'},f=await fixture('graph-cancel',runtime);await f.storage.requestCancellation('graph-cancel');assert.equal((await f.turn('a','initial')).state,'cancelled');assert.equal(starts,0)});
 test('graph cancellation accounts for every admitted parallel provider task',async()=>{const cancelled=[],runtime={kind:'deterministic-test',start:async()=>{throw Error('unused')},check:async()=>({state:'pending',pollAfterMs:1000}),cancel:async taskId=>{cancelled.push(taskId);return 'cancelled'}},f=await fixture('graph-cancel-frontier',runtime);for(const node of ['a','b']){await f.storage.ensureGraphActivation('graph-cancel-frontier',node,`task-${node}`);const claimed=await f.storage.claimGraphNode('graph-cancel-frontier',node,'initial',`task-${node}`);await f.storage.persistProviderTask('graph-cancel-frontier',node,claimed.attempt.iteration,claimed.attempt.attempt,`task-${node}`,1000)}await f.storage.requestCancellation('graph-cancel-frontier');assert.equal((await f.turn('a','initial')).state,'cancelled');assert.deepEqual(cancelled.sort(),['task-a','task-b']);assert.equal((await f.storage.getRun('graph-cancel-frontier')).run.status,'cancelled')});
 

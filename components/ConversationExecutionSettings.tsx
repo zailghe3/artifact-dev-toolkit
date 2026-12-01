@@ -1,5 +1,6 @@
 "use client";
 
+import { apiErrorMessage } from "@/lib/api-request";
 import { useState } from "react";
 import { executionOverridesSchema, type ExecutionOverride } from "../adt-runtime/src/conversation-execution-contract";
 import { openAIReasoningEfforts, openAIVerbosities } from "../adt-runtime/src/openai-model-policy";
@@ -23,7 +24,7 @@ function AgentSettings({ option, value, change }: {
       const result = await conversationRequest<{ models: string[] }>(
         `/api/workflow-connections/${encodeURIComponent(option.connectionKey)}/models`, jsonTurnRequest({ connectionType: option.adapter }));
       setModels(result.models);
-    } catch (failure) { setError(failure instanceof Error ? failure.message : "Models could not be loaded."); }
+    } catch (failure) { setError(apiErrorMessage(failure, "Models could not be loaded.")); }
     finally { setLoading(false); }
   }
   return <fieldset className="grid min-w-0 gap-2 rounded-md border border-border p-2">
@@ -67,14 +68,14 @@ export function ConversationExecutionSettings({ target, values, persist, disable
     if (options) return;
     try { setOptions(await conversationRequest<ExecutionOption[]>(
       `/api/conversations/settings?${new URLSearchParams(target)}`)); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : "Settings could not be loaded."); }
+    catch (failure) { setError(apiErrorMessage(failure, "Settings could not be loaded.")); }
   }
   async function save(input: ExecutionOverride[]) {
     const parsed = executionOverridesSchema.safeParse(input);
     if (!parsed.success) { setError("Check the model and settings for each node."); return; }
     setBusy(true); setError("");
     try { await persist(parsed.data); setDraft(undefined); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : "Settings could not be saved."); }
+    catch (failure) { setError(apiErrorMessage(failure, "Settings could not be saved.")); }
     finally { setBusy(false); }
   }
   const current = draft ?? values;

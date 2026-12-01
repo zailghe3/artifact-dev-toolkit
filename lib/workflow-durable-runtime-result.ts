@@ -1,5 +1,8 @@
+import { executionFailureEvidenceSchema, type ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
+import { transportReasons } from "./safe-transport-exception.ts";
 import type { LangGraphAdvanceResult, RemoteRuntimeFailure } from "./adt-runtime-client.ts";
 import { failureCategories, type FailureCategory, type ProviderTransportDiagnostics } from "./workflow-adapter.ts";
+import { agentFailureEvidenceSchema } from "./workflow-agent-diagnostics.ts";
 import {
   parseRuntimeOrchestrationEvidence,
   runtimeSafeErrorCodes,
@@ -13,7 +16,7 @@ const MAX_SAFE_MESSAGE_BYTES = 512;
 const categories = new Set<string>(failureCategories);
 const runtimeCodes = new Set<string>(runtimeSafeErrorCodes);
 const outcomes = new Set(["response_received", "timeout", "network_error"]);
-const reasons = new Set(["cross_request_io", "platform_subrequest_limit", "invalid_request_context", "network_connection_lost", "aborted", "fetch_type_error", "unknown"]);
+const reasons = new Set<string>(transportReasons);
 const errorNames = new Set(["AbortError", "TypeError", "Error"]);
 
 export type DurableRuntimeFailure = {
@@ -22,6 +25,7 @@ export type DurableRuntimeFailure = {
   runtimeCode?: RuntimeSafeErrorCode;
   transportDiagnostics?: ProviderTransportDiagnostics;
   orchestration?: RuntimeOrchestrationEvidence;
+  execution?: ExecutionFailureEvidence;
 };
 export type DurableRuntimeRequestCounts={readiness:number;langgraphExecution:number};
 
@@ -48,30 +52,33 @@ function parseTransport(value: unknown): ProviderTransportDiagnostics | undefine
 
 function parseFailure(value: unknown): DurableRuntimeFailure | undefined {
   const failure = record(value);
-  if (!failure || !exact(failure, ["category", "safeMessage", "runtimeCode", "transportDiagnostics", "orchestration"]) ||
+  if (!failure || !exact(failure, ["category", "safeMessage", "runtimeCode", "transportDiagnostics", "orchestration", "execution"]) ||
     !categories.has(String(failure.category)) || typeof failure.safeMessage !== "string" || !failure.safeMessage || encoder.encode(failure.safeMessage).byteLength > MAX_SAFE_MESSAGE_BYTES ||
     failure.runtimeCode !== undefined && !runtimeCodes.has(String(failure.runtimeCode))) return;
   const transportDiagnostics = failure.transportDiagnostics === undefined ? undefined : parseTransport(failure.transportDiagnostics);
   const orchestration = failure.orchestration === undefined ? undefined : parseRuntimeOrchestrationEvidence(failure.orchestration);
+  const execution = executionFailureEvidenceSchema.safeParse(failure.execution).data;
+  if (failure.execution !== undefined && !execution) return;
   if (failure.transportDiagnostics !== undefined && !transportDiagnostics || failure.orchestration !== undefined && !orchestration) return;
-  const parsed = {category: failure.category, safeMessage: failure.safeMessage, ...(failure.runtimeCode === undefined ? {} : {runtimeCode: failure.runtimeCode}), ...(transportDiagnostics ? {transportDiagnostics} : {}), ...(orchestration ? {orchestration} : {})} as DurableRuntimeFailure;
+  const parsed = {category: failure.category, safeMessage: failure.safeMessage, ...(failure.runtimeCode === undefined ? {} : {runtimeCode: failure.runtimeCode}), ...(transportDiagnostics ? {transportDiagnostics} : {}), ...(orchestration ? {orchestration} : {}), ...(execution ? {execution} : {})} as DurableRuntimeFailure;
   return encoder.encode(JSON.stringify(parsed)).byteLength <= MAX_DURABLE_RUNTIME_FAILURE_BYTES ? parsed : undefined;
 }
 
 function parseResult(value: unknown): LangGraphAdvanceResult | undefined {
   const result = record(value);
   const states = new Set(["admission_required", "approval_required", "advanced", "completed", "pending", "failed", "cancelled", "execution_limit", "graph_failure"]);
-  if (!result || !exact(result, ["state", "outputText", "frontier", "interruptId", "nodeId", "activationId", "message", "text", "safeMessage", "failureCode", "retryAfterMs"]) || !states.has(String(result.state))) return;
+  if (!result || !exact(result, ["state", "outputText", "frontier", "interruptId", "nodeId", "activationId", "message", "text", "safeMessage", "failureCode", "retryAfterMs", "agentFailure"]) || !states.has(String(result.state))) return;
   for (const key of ["outputText", "interruptId", "nodeId", "activationId", "message", "text", "safeMessage"] as const) if (result[key] !== undefined && typeof result[key] !== "string") return;
   if (typeof result.outputText === "string" && encoder.encode(result.outputText).byteLength > 262_144 || typeof result.safeMessage === "string" && encoder.encode(result.safeMessage).byteLength > MAX_SAFE_MESSAGE_BYTES) return;
   if (result.frontier !== undefined && (!Array.isArray(result.frontier) || result.frontier.length > 3 || !result.frontier.every(item => {const entry=record(item);return Boolean(entry && exact(entry,["nodeId","activationId"]) && identifier(entry.nodeId) && identifier(entry.activationId));}))) return;
   if (result.failureCode !== undefined && !["output_too_large", "configuration_invalid"].includes(String(result.failureCode)) || result.retryAfterMs !== undefined && !integer(result.retryAfterMs, 1_000, 900_000)) return;
+  if (result.agentFailure !== undefined && (result.state !== "failed" || !agentFailureEvidenceSchema.safeParse(result.agentFailure).success)) return;
   return result as LangGraphAdvanceResult;
 }
 
 const parseCounts=(value:unknown):DurableRuntimeRequestCounts|undefined=>{const counts=record(value);return counts&&exact(counts,["readiness","langgraphExecution"])&&integer(counts.readiness,0,1)&&integer(counts.langgraphExecution,0,2)?counts as DurableRuntimeRequestCounts:undefined};
 export function durableRuntimeFailure(error: RemoteRuntimeFailure,requestCounts:DurableRuntimeRequestCounts={readiness:0,langgraphExecution:0}): DurableLangGraphStepResult {
-  const value = {kind: "runtime_failure", failure: {category: error.category, safeMessage: error.safeMessage, ...(error.runtimeCode ? {runtimeCode: error.runtimeCode} : {}), ...(error.transportDiagnostics ? {transportDiagnostics: error.transportDiagnostics} : {}), ...(error.orchestration ? {orchestration: error.orchestration} : {})},requestCounts};
+  const value = {kind: "runtime_failure", failure: {category: error.category, safeMessage: error.safeMessage, ...(error.runtimeCode ? {runtimeCode: error.runtimeCode} : {}), ...(error.transportDiagnostics ? {transportDiagnostics: error.transportDiagnostics} : {}), ...(error.orchestration ? {orchestration: error.orchestration} : {}), ...(error.executionEvidence ? {execution: error.executionEvidence} : {})},requestCounts};
   const parsed = parseDurableLangGraphStepResult(value);
   if (!parsed || parsed.kind !== "runtime_failure") throw new Error("invalid_runtime_failure");
   return parsed;

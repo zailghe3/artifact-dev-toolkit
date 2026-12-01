@@ -6,6 +6,11 @@ export class GitHubRequestTimeoutError extends Error {
   constructor() { super("github_request_timeout"); }
 }
 
+export class GitHubHttpError extends Error {
+  readonly status: number;
+  constructor(status: number) { super("github_http_error"); this.status = status; }
+}
+
 export async function withGitHubDeadline<T>(operation: (signal: AbortSignal) => Promise<T>, timeoutMs = GITHUB_REQUEST_TIMEOUT_MS, parent?: AbortSignal): Promise<T> {
   const controller = new AbortController();
   const cancel = () => controller.abort(parent?.reason);

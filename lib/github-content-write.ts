@@ -1,14 +1,18 @@
 import { z } from "zod";
-import { withGitHubDeadline } from "./github-request.ts";
+import { readResponseJson, ResponseJsonError } from "./bounded-json.ts";
+import { classifyTransportException } from "./safe-transport-exception.ts";
+import type {ExecutionFailureCause} from "../adt-runtime/src/provider-execution.ts";
+import { withGitHubDeadline, GitHubRequestTimeoutError } from "./github-request.ts";
 
 export class GitContentWriteError extends Error {
   readonly responseInvalid: boolean;
   readonly status?: number;
+  readonly causeCode?: ExecutionFailureCause;
   readonly code: "authentication" | "permission" | "conflict" | "uncertain";
   readonly stage: "mutation_put" | "mutation_response";
-  constructor(code: GitContentWriteError["code"], responseInvalid = false, status?: number, stage: GitContentWriteError["stage"] = "mutation_put") {
+  constructor(code: GitContentWriteError["code"], responseInvalid = false, status?: number, stage: GitContentWriteError["stage"] = "mutation_put", causeCode?:ExecutionFailureCause) {
     super(`git_content_${code}`);
-    this.code = code; this.responseInvalid = responseInvalid; this.status = status; this.stage = stage;
+    this.code = code; this.responseInvalid = responseInvalid; this.status = status; this.stage = stage; this.causeCode=causeCode;
   }
 }
 /** Shared single-attempt Contents mutation. Never retries a possibly successful write. */
@@ -28,15 +32,17 @@ export async function writeGitHubContents(input: { url: string; token: string; p
       status = response.status;
       if (!response.ok) {
         void response.body?.cancel().catch(() => undefined);
-        throw new GitContentWriteError(status === 401 ? "authentication" : status === 403 ? "permission" : [404, 409, 422].includes(status) ? "conflict" : "uncertain", false, status);
+        throw new GitContentWriteError(status === 401 ? "authentication" : status === 403 ? "permission" : [404, 409, 422].includes(status) ? "conflict" : "uncertain", false, status, "mutation_put", "http_rejected");
       }
       state.stage = "mutation_response";
-      const value = z.object({ content: z.object({ path: z.string(), sha: z.string().min(1) }), commit: z.object({ sha: z.string().min(1), html_url: z.string().url() }) }).parse(await response.json());
+      const value = z.object({ content: z.object({ path: z.string(), sha: z.string().min(1) }), commit: z.object({ sha: z.string().min(1), html_url: z.string().url() }) }).parse(await readResponseJson(response,131_072));
       if (value.content.path !== input.path) throw new Error("invalid_write_path");
       return { path: input.path, fileSha: value.content.sha, commitSha: value.commit.sha, commitUrl: value.commit.html_url, repositoryRevision: value.commit.sha };
     }, input.timeoutMs);
   } catch (error) {
     if (error instanceof GitContentWriteError) throw error;
-    throw new GitContentWriteError("uncertain", state.stage === "mutation_response", status, state.stage);
+    const causeCode=error instanceof GitHubRequestTimeoutError?"timeout":error instanceof ResponseJsonError?error.causeCode:
+      state.stage==="mutation_response"?"response_schema_invalid":classifyTransportException(error).reason;
+    throw new GitContentWriteError("uncertain",state.stage==="mutation_response",status,state.stage,causeCode);
   }
 }

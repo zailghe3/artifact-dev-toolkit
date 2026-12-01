@@ -1,5 +1,6 @@
 "use client";
 
+import { apiErrorMessage } from "@/lib/api-request";
 import { useEffect, useState } from "react";
 import { conversationReferenceSchema, MAX_CONVERSATION_REFERENCES, referenceKinds, type ConversationReference,
   type ReferenceOption, type ReferencePart } from "../adt-runtime/src/conversation-reference-contract";
@@ -40,13 +41,13 @@ export function QuotePassage({ label, getText, sourceText, onQuote }: { label: s
     if (!getText || loading || text !== undefined) return;
     setLoading(true);
     try { setLoaded(await getText()); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : "This passage is unavailable."); }
+    catch (failure) { setError(apiErrorMessage(failure, "This passage is unavailable.")); }
     finally { setLoading(false); }
   }
   function add(quote: string) {
     if (!quote.trim() || new TextEncoder().encode(quote).length > 4096) { setError("Select up to 4 KiB of exact text."); return; }
     try { onQuote(quote); setError(""); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : "The quote could not be added."); }
+    catch (failure) { setError(apiErrorMessage(failure, "The quote could not be added.")); }
   }
   const editor = <>
     {loading && <p role="status">Loading text…</p>}
@@ -83,7 +84,9 @@ export function ConversationReferences({ options, add, remove, disabled }: {
     const timer = setTimeout(() => {
       const params = new URLSearchParams({ kind, q: query });
       void conversationRequest<ReferenceOption[]>(`/api/conversations/resources?${params}`, { signal: controller.signal })
-        .then(items => { setResults(items); setError(""); }, failure => { if (!controller.signal.aborted) setError(failure.message); });
+        .then(items => { setResults(items); setError(""); }, failure => {
+          if (!controller.signal.aborted) setError(apiErrorMessage(failure, "References could not be loaded."));
+        });
     }, query ? 200 : 0);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [open, kind, query]);

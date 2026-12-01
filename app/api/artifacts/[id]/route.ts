@@ -6,7 +6,7 @@ import { artifactFrontMatterSchema, normalizeArtifactMetadata } from "@/lib/arti
 import { artifactWriteErrorResponse } from "@/lib/artifact-write-http";
 import { deleteArtifact, getArtifactWithRevision, updateArtifact } from "@/lib/artifacts";
 import { handleDirectDeletion } from "@/lib/deletion-route-handler";
-import { ArtifactRepositoryAccessError, ArtifactRepositoryUnavailableError } from "@/lib/artifact-repository";
+import { ArtifactRepositoryAccessError, ArtifactRepositoryContentError, ArtifactRepositoryUnavailableError, artifactReadDiagnostic } from "@/lib/artifact-repository";
 import { canonicalEditorSnapshot } from "@/lib/artifact-editor-helpers";
 import {createWorkflowDefinitionRepository} from "@/lib/workflow-services";
 
@@ -21,7 +21,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     return NextResponse.json(result, { headers: noStoreHeaders });
   } catch (error) {
     if (error instanceof ArtifactRepositoryAccessError) return NextResponse.json({ error: "Repository access denied", code: "repository_access_denied" }, { status: 403, headers: noStoreHeaders });
-    if (error instanceof ArtifactRepositoryUnavailableError) return NextResponse.json({ error: "Artifact repository temporarily unavailable", code: "repository_unavailable" }, { status: 503, headers: noStoreHeaders });
+    if (error instanceof ArtifactRepositoryUnavailableError) return NextResponse.json({ error: "Artifact repository temporarily unavailable", code: "repository_unavailable",executionDiagnostic:artifactReadDiagnostic(error) }, { status: 503, headers: noStoreHeaders });
+    if(error instanceof ArtifactRepositoryContentError)return NextResponse.json({error:"The Artifact could not be decoded.",
+      code:"artifact_repository_invalid",executionDiagnostic:artifactReadDiagnostic(error)},{status:422,headers:noStoreHeaders});
     return NextResponse.json({ error: "Artifact could not be read", code: "internal_error" }, { status: 500, headers: noStoreHeaders });
   }
 }

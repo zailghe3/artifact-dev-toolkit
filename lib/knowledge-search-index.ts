@@ -5,9 +5,12 @@ import { agentDigest } from "./agent-journal.ts";
 import { assertNoSecrets } from "./artifact-repository.ts";
 import type { GitHubKnowledgeRepository } from "./advisor-knowledge-repository.ts";
 import { knowledgeCandidates, knowledgeExcerpt, knowledgePage, searchKnowledge, type KnowledgeEntry, type KnowledgeQuery } from "./advisor-knowledge.ts";
-import { KNOWLEDGE_CHUNK_VERSION, type KnowledgeIndexStatus } from "../adt-runtime/src/knowledge-search-contract.ts";
+import { KNOWLEDGE_CHUNK_VERSION, classifyKnowledgeFailure, knowledgeExecutionEvidence, knowledgeFailureSchema,type KnowledgeFailure,type KnowledgeIndexStatus } from "../adt-runtime/src/knowledge-search-contract.ts";
 import type { KnowledgeEmbedder } from "./knowledge-embeddings.ts";
 
+function storedFailure(raw:unknown){
+ try{return knowledgeFailureSchema.safeParse(typeof raw==="string"?JSON.parse(raw):raw).data}catch{return undefined}
+}
 type KnowledgeSource = Pick<GitHubKnowledgeRepository, "read" | "search" | "snapshot" | "revision">;
 type VectorState = "usable" | Extract<KnowledgeIndexStatus["semantic"], `pgvector_${string}`>;
 type Chunk = { hash: string; position: number; content: string };
@@ -130,6 +133,7 @@ export class KnowledgeSearchIndex {
         chunk_version integer NOT NULL,
         embedding public.vector,
         status text NOT NULL CHECK (status IN ('indexing','ready','failed')),
+        last_failure jsonb,
         claim_id text,
         next_attempt_at timestamptz NOT NULL,
         updated_at timestamptz NOT NULL DEFAULT now(),
@@ -165,20 +169,25 @@ export class KnowledgeSearchIndex {
           claim, embedder.key, this.scope, embedder.batchSize)
         .all<{ knowledge_id: string; content_hash: string; content: string }>();
     });
-    if (!chunks.length) return true;
+    if (!chunks.length) return;
+    let stage: KnowledgeFailure["stage"]="secret_check";
     try {
       for (const chunk of chunks) assertNoSecrets(chunk.content);
+      stage="embedding";
       const vectors = await embedder.embed(chunks.map(chunk => chunk.content));
+      stage="index_write";
       await this.db.batch(chunks.map((chunk, index) => this.db.prepare(`UPDATE knowledge_embeddings SET
         status='ready',embedding=?::public.vector,claim_id=NULL,updated_at=now()
         WHERE repository_scope=? AND knowledge_id=? AND content_hash=? AND embedding_key=? AND claim_id=?`)
         .bind(JSON.stringify(vectors[index]), this.scope, chunk.knowledge_id, chunk.content_hash, embedder.key, claim)));
-      return true;
-    } catch {
-      await this.db.prepare(`UPDATE knowledge_embeddings SET status='failed',claim_id=NULL,
+    } catch(error) {
+      const failure=classifyKnowledgeFailure(error,stage,stage==="index_write"?"knowledge_index_write_failed":
+        stage==="secret_check"?"query_rejected_by_secret_safety":"embedding_request_failed");
+      try{await this.db.prepare(`UPDATE knowledge_embeddings SET status='failed',claim_id=NULL,last_failure=?::jsonb,
         next_attempt_at=now()+interval '30 seconds',updated_at=now() WHERE repository_scope=? AND claim_id=?`)
-        .bind(this.scope, claim).run();
-      return false;
+        .bind(JSON.stringify(failure),this.scope,claim).run();}
+      catch(error){return {...failure,secondaryCause:classifyKnowledgeFailure(error,"index_write","knowledge_index_recovery_failed").cause}}
+      return failure;
     }
   }
 
@@ -189,12 +198,15 @@ export class KnowledgeSearchIndex {
       ${key ? `, (SELECT count(*) FROM knowledge_embeddings WHERE repository_scope=? AND embedding_key=? AND status='ready') AS embedded,
         (SELECT count(*) FROM knowledge_embeddings WHERE repository_scope=? AND embedding_key=? AND status='failed') AS failed,
         (SELECT count(*) FROM knowledge_embeddings WHERE repository_scope=? AND embedding_key=? AND status='indexing' AND next_attempt_at>now()) AS indexing,
+        (SELECT last_failure FROM knowledge_embeddings WHERE repository_scope=? AND embedding_key=? AND last_failure IS NOT NULL
+          ORDER BY updated_at DESC,knowledge_id,content_hash LIMIT 1) AS last_failure,
         (SELECT min(next_attempt_at) FROM knowledge_embeddings WHERE repository_scope=? AND embedding_key=?
           AND status<>'ready' AND next_attempt_at>now()) AS retry_at` : ""}`)
-      .bind(this.scope, this.scope, ...(key ? [this.scope, key, this.scope, key, this.scope, key, this.scope, key] : []))
-      .first<{ documents: number; chunks: number; embedded?: number; failed?: number; indexing?: number; retry_at?: string }>();
+      .bind(this.scope, this.scope, ...(key ? [this.scope, key, this.scope, key, this.scope, key, this.scope, key, this.scope, key] : []))
+      .first<{ documents: number; chunks: number; embedded?: number; failed?: number; indexing?: number; retry_at?: string; last_failure?: unknown }>();
     return { documents: counts?.documents ?? 0, chunks: counts?.chunks ?? 0, embedded: counts?.embedded ?? 0,
       failed: counts?.failed ?? 0, indexing: counts?.indexing ?? 0,
+      lastIndexFailure: storedFailure(counts?.last_failure),
       retryAt: counts?.retry_at ? new Date(counts.retry_at).toISOString() : null };
   }
 
@@ -203,12 +215,14 @@ export class KnowledgeSearchIndex {
       .bind(this.scope).first<string>("revision");
     const base = { revision, indexedRevision: indexedRevision ?? null, lexical: "available" as const };
     let configuration: KnowledgeIndexStatus["configuration"] = null;
+    let failure: KnowledgeFailure | undefined;
     let vector: Awaited<ReturnType<KnowledgeSearchIndex["vectorState"]>>;
     try { configuration = this.configuration(); } catch { /* The resolver reports invalid configuration. */ }
     try { vector = await this.vectorState(action !== "status"); }
-    catch { vector = { state: "pgvector_inaccessible", initialized: false }; }
+    catch (error) { vector = { state: "pgvector_inaccessible", initialized: false };
+     failure=classifyKnowledgeFailure(error,"vector_readiness","knowledge_index_query_failed"); }
     if (vector.state !== "usable") {
-      return { status: { ...base, ...await this.counts(), configuration, semantic: vector.state }, embedder: undefined };
+      return { status: { ...base, ...await this.counts(), configuration, semantic: vector.state,...(failure?{failure}:{}) }, embedder: undefined };
     }
     let embedder: KnowledgeEmbedder | undefined;
     let mode: KnowledgeIndexStatus["semantic"] = "embedding_unavailable";
@@ -217,54 +231,81 @@ export class KnowledgeSearchIndex {
       else {
         if (configuration) configuration = { ...configuration, provider: embedder.provider };
         if (action === "rebuild") await this.db.prepare("DELETE FROM knowledge_embeddings WHERE repository_scope=?").bind(this.scope).run();
-        const available = action === "status" || await this.indexBatch(embedder);
+        if(action!=="status")failure=await this.indexBatch(embedder);
         const counts = await this.counts(vector.initialized ? embedder.key : undefined);
-        mode = !available || counts.failed > 0 ? "embedding_unavailable"
+        mode = failure || counts.failed > 0 ? "embedding_unavailable"
           : vector.initialized && revision && revision === indexedRevision && counts.chunks === counts.embedded ? "ready" : "index_incomplete";
-        return { status: { ...base, ...counts, configuration, semantic: mode }, embedder: mode === "ready" && counts.embedded ? embedder : undefined };
+        if(!failure&&counts.failed>0)failure=counts.lastIndexFailure;
+        return { status: { ...base, ...counts, configuration, semantic: mode,...(failure?{failure}:{}) }, embedder: mode === "ready" && counts.embedded ? embedder : undefined };
       }
-    } catch {
+    } catch(error) {
       mode = embedder ? "pgvector_inaccessible" : "embedding_unavailable";
+      failure=classifyKnowledgeFailure(error,embedder?"index_write":"embedding_configuration",embedder?"knowledge_index_write_failed":"embedding_configuration_invalid");
     }
-    return { status: { ...base, ...await this.counts(), configuration, semantic: mode }, embedder: undefined };
+    return { status: { ...base, ...await this.counts(), configuration, semantic: mode,...(failure?{failure}:{}) }, embedder: undefined };
   }
 
   async manage(action: "status" | "refresh" | "rebuild"): Promise<KnowledgeIndexStatus> {
-    const revision = action === "status" ? await this.source.revision().catch(() => null) : (await this.sync(action === "rebuild")).revision;
-    return (await this.semantic(revision, action)).status;
+    if (action !== "status") return (await this.semantic((await this.sync(action === "rebuild")).revision, action)).status;
+    let revision: string | null = null, revisionFailure: KnowledgeFailure | undefined;
+    try { revision = await this.source.revision(); }
+    catch (error) { revisionFailure = classifyKnowledgeFailure(error, "repository", "knowledge_repository_read_failed"); }
+    const { status } = await this.semantic(revision, action);
+    if (!revisionFailure) return status;
+    const secondaryCause = revisionFailure.secondaryCause ?? status.failure?.cause;
+    return { ...status, failure: { ...revisionFailure, ...(secondaryCause ? { secondaryCause } : {}) } };
   }
 
   read(id: string) { return this.source.read(id); }
 
-  async search(query: KnowledgeQuery) {
-    if (query.id) return this.source.search(query);
+  async search(query: KnowledgeQuery, includeDiagnostics = false) {
+    if (query.id) return this.source.search(query, includeDiagnostics);
     let snapshot: Awaited<ReturnType<KnowledgeSearchIndex["sync"]>>;
     try {
       snapshot = await this.sync();
-    } catch {
-      return { ...await this.source.search(query), retrieval: { mode: "lexical", semantic: "index_unavailable" } };
+    } catch(error) {
+      const failure=classifyKnowledgeFailure(error,"refresh","knowledge_index_refresh_failed");
+      try {
+        return { ...await this.source.search(query), retrieval: { mode: "lexical", semantic: "index_unavailable", reason: "index_refresh_failed", failure } };
+      } catch(fallbackError) {
+        const primary=knowledgeExecutionEvidence(failure);
+        const secondary=classifyKnowledgeFailure(fallbackError,"repository","knowledge_repository_read_failed");
+        throw Object.assign(new Error("knowledge_unavailable"),{
+          executionEvidence:{...primary,secondaryCause:primary.secondaryCause??secondary.cause},
+        });
+      }
     }
+    let failure:KnowledgeFailure|undefined;
     try {
       const text = query.query?.trim() ?? "";
       const indexed = await this.semantic(snapshot.revision, "status");
       let vector: string | undefined;
+      let reason: string | undefined;
+      failure=indexed.status.failure;
       let mode = indexed.status.semantic;
       if (text && indexed.embedder) {
         try {
+          reason = "query_rejected_by_secret_safety";
           assertNoSecrets(text);
+          reason = "embedding_request_failed";
           const [embedding] = await indexed.embedder.embed([text]);
           vector = JSON.stringify(embedding);
-        } catch {
+          reason = undefined;
+        } catch(error) {
           mode = "embedding_unavailable";
+          failure=classifyKnowledgeFailure(error,reason==="query_rejected_by_secret_safety"?"secret_check":"embedding",
+            reason==="query_rejected_by_secret_safety"?"query_rejected_by_secret_safety":"embedding_request_failed");
         }
       }
       const ranked = await this.ranked(query, snapshot.revision, snapshot.documents, text, vector,
         vector ? indexed.embedder!.key : undefined);
       return { ...ranked, revision: snapshot.revision, invalidCount: snapshot.invalidCount,
-        retrieval: { mode: vector ? "hybrid" : "lexical", semantic: mode } };
-    } catch {
+        retrieval: { mode: vector ? "hybrid" : "lexical", semantic: mode, ...(reason ? { reason } : {}),...(failure?{failure}:{}) } };
+    } catch(error) {
+      const queryFailure=classifyKnowledgeFailure(error,"query","knowledge_index_query_failed");
       return { ...searchKnowledge(snapshot.documents, query), revision: snapshot.revision, invalidCount: snapshot.invalidCount,
-        retrieval: { mode: "lexical", semantic: "index_unavailable" } };
+        retrieval: { mode: "lexical", semantic: "index_unavailable", reason: "index_query_failed",
+          failure:failure?{...failure,secondaryCause:failure.secondaryCause??queryFailure.cause}:queryFailure } };
     }
   }
 

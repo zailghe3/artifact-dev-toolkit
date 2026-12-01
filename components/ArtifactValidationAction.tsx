@@ -9,7 +9,10 @@ import { DiagnosticCopyActions } from "./DiagnosticCopyActions";
 import { useRuntimeDiagnosticDomains } from "./ADTRuntimeExecutionPathDiagnostic";
 import { operationalContributors, operationalOverall, withArtifactValidation, type DiagnosticDomain } from "@/lib/operational-diagnostics";
 import type { RepositoryDiagnostics } from "@/lib/repository-diagnostics";
-import { ARTIFACT_VALIDATION_TIMEOUT_MS, withGitHubDeadline } from "@/lib/github-request";
+import { apiErrorMessage, apiRequest } from "@/lib/api-request";
+import { failureCauseLabel } from "@/lib/failure-cause-label";
+import { executionFailureEvidenceSchema } from "../adt-runtime/src/provider-execution.ts";
+import { ARTIFACT_VALIDATION_TIMEOUT_MS, GitHubRequestTimeoutError, withGitHubDeadline } from "@/lib/github-request";
 
 type Validation = RepositoryDiagnostics["validation"];
 const ValidationContext = createContext<{
@@ -18,7 +21,7 @@ const ValidationContext = createContext<{
   pending: boolean;
   setPending: (pending: boolean) => void;
 } | null>(null);
-const validationSchema = z.object({state:z.enum(["valid","invalid","unavailable"]),revision:z.string().optional(),validCount:z.number().int().nonnegative().optional(),invalidCount:z.number().int().nonnegative().optional(),errors:z.array(z.object({path:z.string(),code:z.string(),message:z.string()})).max(50).optional(),omittedErrorCount:z.number().int().nonnegative().optional()});
+const validationSchema = z.object({state:z.enum(["valid","invalid","unavailable"]),revision:z.string().optional(),validCount:z.number().int().nonnegative().optional(),invalidCount:z.number().int().nonnegative().optional(),errors:z.array(z.object({path:z.string(),code:z.string(),message:z.string()})).max(50).optional(),omittedErrorCount:z.number().int().nonnegative().optional(),executionDiagnostic:executionFailureEvidenceSchema.optional()});
 export function ArtifactValidationProvider({ initial, children }: { initial?: Validation; children: React.ReactNode }) {
   const [validation, setValidation] = useState(initial);
   const [pending, setPending] = useState(false);
@@ -75,13 +78,25 @@ export function ArtifactValidationAction({ completed = false, initial, revision,
     const controller=new AbortController(); active.current=controller;setPending(true);context?.setPending(true);setMessage("");
     try {
       const value=await withGitHubDeadline(async signal=>{
-        const response=await fetch("/api/diagnostics/repository/validation",{cache:"no-store",signal});
-        if(!response.ok)throw new Error("validation_unavailable");
-        return z.object({validation:validationSchema}).parse(await response.json()).validation;
+        const result=await apiRequest("/api/diagnostics/repository/validation",{signal},undefined,
+          {schema:z.object({validation:validationSchema}),maxBytes:131_072});
+        return result.validation;
       }, ARTIFACT_VALIDATION_TIMEOUT_MS+5_000,controller.signal);
-      if(active.current===controller) {setValidation(value);if(value.state==="unavailable")setMessage("Repository validation is temporarily unavailable. Try again.");}
-    } catch {
-      if(active.current===controller){setValidation({state:"unavailable",revision});setMessage("Repository validation is temporarily unavailable. Try again.");}
+      if(active.current===controller) {
+        setValidation(value);
+        if(value.state==="unavailable"){
+          const evidence=value.executionDiagnostic;
+          setMessage(evidence
+            ? `Repository validation is unavailable. ${failureCauseLabel(evidence.cause)}${evidence.upstreamStatus===undefined?"":` (HTTP ${evidence.upstreamStatus})`}.`
+            : "Repository validation is temporarily unavailable.");
+        }
+      }
+    } catch (failure) {
+      if(active.current===controller){
+        setValidation({state:"unavailable",revision});
+        setMessage(failure instanceof GitHubRequestTimeoutError ? "Repository validation timed out."
+          : apiErrorMessage(failure,"Repository validation is temporarily unavailable."));
+      }
     } finally {
       if(active.current===controller){active.current=null;setPending(false);context?.setPending(false);}
     }

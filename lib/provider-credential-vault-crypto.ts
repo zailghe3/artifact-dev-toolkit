@@ -21,9 +21,11 @@ export type ProviderCredentialVaultErrorCode =
 
 export class ProviderCredentialVaultError extends Error {
   readonly code: ProviderCredentialVaultErrorCode;
+  readonly executionEvidence: {cause: ProviderCredentialVaultErrorCode};
   constructor(code: ProviderCredentialVaultErrorCode) {
     super(code);
     this.code = code;
+    this.executionEvidence={cause:code};
   }
 }
 

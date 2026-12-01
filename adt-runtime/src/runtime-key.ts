@@ -34,8 +34,9 @@ async function readProtectedFile(path: string, maxBytes: number) {
   try {
     file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw new RuntimeKeyError("root_key_invalid");
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return undefined;
+    throw new RuntimeKeyError(code === "ELOOP" ? "root_key_invalid" : "root_key_storage_unavailable");
   }
   try {
     const stat = await file.stat();
@@ -43,8 +44,11 @@ async function readProtectedFile(path: string, maxBytes: number) {
       throw new RuntimeKeyError("root_key_invalid");
     }
     return await file.readFile("utf8");
+  } catch (error) {
+    if (error instanceof RuntimeKeyError) throw error;
+    throw new RuntimeKeyError("root_key_storage_unavailable");
   } finally {
-    await file.close();
+    await file.close().catch(() => undefined);
   }
 }
 
@@ -103,6 +107,10 @@ export async function generateRuntimeWrappingPrivateKey(){
 // A replacement wrapping key affects in-flight transport only. The database still requires its original root key.
 export async function loadRuntimeWrappingPrivateKey(rootPath:string){
   const pem=await protectedFile(join(dirname(rootPath),"wrapping.pem"),16_384,generateRuntimeWrappingPrivateKey);
-  if(createPrivateKey(pem).asymmetricKeyType!=="rsa")throw new Error("private_key_invalid");
-  return pem;
+  try {
+    if (createPrivateKey(pem).asymmetricKeyType === "rsa") return pem;
+  } catch {
+    throw new Error("private_key_invalid");
+  }
+  throw new Error("private_key_invalid");
 }

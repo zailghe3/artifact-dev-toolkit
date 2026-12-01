@@ -112,7 +112,18 @@ jobs:
         run: |
           set -euo pipefail
           image=poulti/adt-codex-runner
-          if docker manifest inspect "$image:${TARGET_SHA}" >/dev/null 2>&1; then echo "Immutable SHA tag already exists; refusing overwrite."; exit 1; fi
+          reference="$image:${TARGET_SHA}"
+          if output=$(docker manifest inspect "$reference" 2>&1); then
+            echo "Immutable SHA tag already exists; refusing overwrite."
+            exit 1
+          fi
+          case "$output" in
+            "no such manifest: $reference"|"no such manifest: docker.io/$reference") ;;
+            *)
+              echo "Unable to verify that the immutable Runner tag is absent."
+              exit 1
+              ;;
+          esac
           docker tag adt-codex-runner:validated "$image:${TARGET_SHA}"
           docker tag adt-codex-runner:validated "$image:latest"
           docker push "$image:${TARGET_SHA}"
