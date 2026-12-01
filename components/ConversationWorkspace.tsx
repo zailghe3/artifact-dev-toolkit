@@ -66,7 +66,7 @@ function ConversationHistory({ view, id, refresh }: { view: ConversationView; id
   const [targetError, setTargetError] = useState("");
   const [list, setList] = useState<ConversationList>();
   const [error, setError] = useState("");
-  const [mobileOpen, setMobileOpen] = useState(!id);
+  const [mobileOpen, setMobileOpen] = useState(false);
   const [more, setMore] = useState(false);
   const queryRef = useRef(query);
   const requestRef = useRef<AbortController>(null);
