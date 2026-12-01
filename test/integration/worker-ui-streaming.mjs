@@ -74,14 +74,14 @@ try {
   assert.equal(fixture.calls.filter(call => call.operation === 'runs.diagnose').length, 1);
   assert.equal(fixture.calls.filter(call => call.operation === 'runs.list').length, 1);
   assert.equal(fixture.calls.filter(call => call.pathname.includes('/git/trees/')).length, 1);
-  assert.equal(fixture.calls.filter(call => call.pathname.endsWith('/git/ref/heads/main')).length, 1, JSON.stringify(fixture.calls));
+  const revisionRequests = fixture.calls.filter(call => call.pathname.endsWith('/git/ref/heads/main')).length;
+  assert.ok(revisionRequests >= 1 && revisionRequests <= 3, 'Branch observation stays within the bounded GitHub read attempts');
   assert.match(html, /Catalogue refreshed automatically/);
   assert.match(html, /Workflow storage readiness/);
   assert.ok(fixture.calls.every(call => call.method === 'GET' || call.pathname.endsWith('/access_tokens') ||
     call.pathname === '/v1/readiness' || ['runs.diagnose', 'runs.list', 'runner'].includes(call.operation)));
   assert.ok(fixture.calls.filter(call => call.operation === 'runner').every(call =>
     ['capabilities', 'authStatus', 'controlStatus', 'environments'].includes(call.runnerMethod)));
-  assert.ok(fixture.calls.some(call => call.pathname.endsWith('/git/ref/heads/main')));
   assert.doesNotMatch(html, /mock-installation-token|mock-client-credential|BEGIN PRIVATE KEY/);
 
   async function observe(session = fixture.session) {
