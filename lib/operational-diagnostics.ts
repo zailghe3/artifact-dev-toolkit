@@ -1,3 +1,4 @@
+import type { RuntimeExecutionPathObservation, RuntimeReadinessObservation } from "./diagnostic-observations.ts";
 import type { ADTRuntimeDiagnostic } from "./adt-runtime-client.ts";
 import type { RuntimeManagementDiagnostic } from "../adt-runtime/src/runtime-control-contract.ts";
 import type { RunnerAuthEnvironmentDiagnostics } from "./codex-runner-client.ts";
@@ -76,8 +77,10 @@ export function runtimeDiagnosticChecks(runtime: ADTRuntimeDiagnostic): Diagnost
   return checks;
 }
 
-export function runtimeManagementChecks(diagnostic?: RuntimeManagementDiagnostic): DiagnosticCheck[] {
-  const unknown = status("Not verified", "warning");
+export function runtimeManagementChecks(diagnostic?: RuntimeManagementDiagnostic, observation?: RuntimeExecutionPathObservation["state"]): DiagnosticCheck[] {
+  const unknown = observation === "authorization_required"
+    ? status("Repository authorization required", "warning", "Sign in again with current repository access, then retry.")
+    : status("Not verified", "warning");
   const management = diagnostic?.management;
   const managementStatus = !management || management.result === "not_configured" ? unknown
     : management.result === "ok" ? status("Available", "positive") : status("Unavailable", "negative",
@@ -93,18 +96,9 @@ export function runtimeManagementChecks(diagnostic?: RuntimeManagementDiagnostic
   return [
     { id: "runtime-management", label: "Management API readiness", status: managementStatus },
     { id: "runtime-workflow-storage", label: "Workflow storage readiness", status: workflowStatus },
-    ...(dependencies?.broker.status === "unavailable" && dependencies.broker.cause ? [{ id: "runtime-repository-broker",
-      label: "Repository credential broker", status: status("Unavailable", "warning", `${failureCauseLabel(dependencies.broker.cause)}.`), contributes: false }] : []),
+    ...(dependencies?.broker.status === "unavailable" ? [{ id: "runtime-repository-broker",
+      label: "Repository credential broker", status: status("Unavailable", "warning", dependencies.broker.cause ? `${failureCauseLabel(dependencies.broker.cause)}.` : undefined), contributes: false }] : []),
   ];
-}
-
-export function withRuntimeManagement(domains: DiagnosticDomain[], diagnostic?: RuntimeManagementDiagnostic): DiagnosticDomain[] {
-  return domains.map(domain => {
-    if (domain.key !== "adt-runtime") return domain;
-    const checks = [...domain.checks.filter(check => check.id !== "runtime-management" && check.id !== "runtime-workflow-storage"),
-      ...runtimeManagementChecks(diagnostic)];
-    return { ...domain, checks, state: checkState(checks) };
-  });
 }
 
 export function authEnvironmentStatusPresentation(auth: RunnerAuthEnvironmentDiagnostics): DiagnosticStatusPresentation {
@@ -248,9 +242,9 @@ export function repositoryDiagnosticDomains(repository: RepositoryDiagnostics | 
   return { authentication: authenticationDiagnosticDomain(repository), artifacts: artifactLibraryDiagnosticDomain(repository) };
 }
 
-export function runtimeDiagnosticDomain(runtime?: ADTRuntimeDiagnostic) {
+export function runtimeDiagnosticDomain(runtime?: RuntimeReadinessObservation) {
   const checks = runtime ? runtimeDiagnosticChecks(runtime) : [unavailableCheck("runtime-reachability", "Runtime readiness")];
-  return diagnosticDomain("adt-runtime", [...checks, ...runtimeManagementChecks()]);
+  return diagnosticDomain("adt-runtime", [...checks, ...runtimeManagementChecks(runtime?.executionPath?.diagnostic, runtime?.executionPath?.state)]);
 }
 
 export function runnerDiagnosticDomain(runner?: SafeRunnerDiagnostics) {

@@ -48,7 +48,7 @@ export interface ArtifactRepository {
   findById(id: string): Promise<Artifact | undefined>;
   findByIdWithRevision(id: string): Promise<ArtifactWithRevision | undefined>;
   getBaseRevision(): Promise<string>;
-  loadCatalogue(revision?: string): Promise<RepositoryCatalogue>;
+  loadCatalogue(revision?: string, maxArtifacts?: number): Promise<RepositoryCatalogue>;
   diagnoseCatalogue?(revision?: string): Promise<RepositoryValidationReport>;
   create(input: CreateArtifactInput): Promise<ArtifactWriteResult>;
   update(input: UpdateArtifactInput): Promise<ArtifactWriteResult>;
@@ -273,6 +273,9 @@ export class ArtifactRepositoryContentError extends Error {
   this.status = status;
  }
 }
+export class AutomaticCatalogueBudgetExceeded extends Error {
+  constructor() { super("The catalogue exceeds the automatic refresh budget."); }
+}
 export class ArtifactWriteValidationError extends Error { constructor() { super("Artifact metadata or content is invalid."); } }
 export class ArtifactWriteTooLargeError extends Error { constructor() { super("Artifact exceeds the maximum allowed size."); } }
 export class ArtifactSecretRejectedError extends Error { constructor() { super("Artifact content was rejected by the secret safety check."); } }
@@ -373,15 +376,15 @@ export class GitHubArtifactRepository implements ArtifactRepository {
   }
 
   private async resolveBranch(capability: RepositoryCredentialCapability, operation?: ArtifactOperation): Promise<string> {
-    const ref = await this.githubJson<{ object?: { sha?: string } }>(this.githubUrl(`/git/ref/heads/${encodeURIComponent(this.branch)}`), "tree", undefined, capability, "content", operation);
+    const ref = await this.githubJson<{ object?: { sha?: string } }>(this.githubUrl(`/git/ref/heads/${encodeURIComponent(this.branch)}`), "tree", undefined, capability, "content", operation, "no-store");
     if (typeof ref.object?.sha !== "string" || !/^[a-f0-9]{7,64}$/i.test(ref.object.sha)) throw new ArtifactRepositoryContentError();
     return ref.object.sha;
   }
 
-  async loadCatalogue(revision?: string): Promise<RepositoryCatalogue> {
+  async loadCatalogue(revision?: string, maxArtifacts?: number): Promise<RepositoryCatalogue> {
     const resolvedRevision = revision ?? await this.getBaseRevision();
     const tree = await this.fetchTree("read", resolvedRevision);
-    const artifacts = await this.artifactsFromTree(tree, "read");
+    const artifacts = await this.artifactsFromTree(tree, "read", undefined, maxArtifacts);
     const fileShas: Record<string, string> = {};
     for (const artifact of artifacts) {
       const sha = tree.find((entry) => entry.type === "blob" && entry.path === artifact.path)?.sha;
@@ -545,8 +548,9 @@ export class GitHubArtifactRepository implements ArtifactRepository {
     return target;
   }
 
-  private async artifactsFromTree(tree: GitHubTreeEntry[], capability: RepositoryCredentialCapability, operation?: ArtifactOperation) {
+  private async artifactsFromTree(tree: GitHubTreeEntry[], capability: RepositoryCredentialCapability, operation?: ArtifactOperation, maxArtifacts?: number) {
     const files = tree.filter((entry) => entry.type === "blob" && typeof entry.path === "string" && isArtifactMarkdownCandidate(entry.path, this.rootPath));
+    if (maxArtifacts !== undefined && files.length > maxArtifacts) throw new AutomaticCatalogueBudgetExceeded();
     const artifacts = await mapWithConcurrency(files, githubBlobConcurrency, async (file) => {
       if (!file.path || !file.sha) throw new ArtifactRepositoryContentError();
       const layout = classifyArtifactPath(file.path, this.rootPath);
@@ -630,7 +634,7 @@ export class GitHubArtifactRepository implements ArtifactRepository {
     return Math.min(githubMaximumRetryDelayMs, 100 * (2 ** (attempt - 1)));
   }
 
-  private async githubJson<T>(url: string, operation: "tree" | "blob", filePath?: string, capability: RepositoryCredentialCapability = "read", notFound: "branch" | "content" | "repository" = "content", trace?: ArtifactOperation): Promise<T> {
+  private async githubJson<T>(url: string, operation: "tree" | "blob", filePath?: string, capability: RepositoryCredentialCapability = "read", notFound: "branch" | "content" | "repository" = "content", trace?: ArtifactOperation, cache?: RequestCache): Promise<T> {
     const parentSignal = trace?.signal ?? this.config.signal;
     let credential: string;
     try {
@@ -652,7 +656,7 @@ export class GitHubArtifactRepository implements ArtifactRepository {
       try {
         const value = await withGitHubDeadline(async signal => {
           response = await this.fetchImpl(url, {
-            redirect: "manual", signal,
+            redirect: "manual", signal, ...(cache ? { cache } : {}),
             headers: { accept: "application/vnd.github+json", authorization: `Bearer ${credential}`, "user-agent": "artifact-dev-toolkit", "x-github-api-version": "2022-11-28" },
           });
           if (response.ok) return await readResponseJson(response,16 * 1024 * 1024) as T;

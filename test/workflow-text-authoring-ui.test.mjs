@@ -18,7 +18,7 @@ const {WorkflowTextAuthoring}=requireTsx('../components/WorkflowTextAuthoring.ts
 const agents=[{id:'available',name:'Available',adapter:'codex-runner',connectionKey:'private',environmentKey:'private-env',managedGit:true,publishEligible:true}],reusableWorkflows=[{id:'reusable',name:'Reusable',description:''}];
 const transfer=(id='imported',agentId='available',workflowId='reusable')=>({format:'adt-workflow-transfer',version:1,definition:{schemaVersion:2,id,name:'Imported workflow',description:'Imported description',status:'draft',runInputTemplate:'Input template',exposableAsBlock:true,nodes:[{id:'start',blockType:'agent',blockVersion:2,config:{agentId,context:{publishOutput:true,includeRunInput:true,includeNodeOutputs:[]}}},{id:'call',blockType:'subworkflow',blockVersion:1,config:{workflowId}},{id:'finish',blockType:'agent',blockVersion:3,config:{agentId,context:{publishOutput:false,includeRunInput:false,includeNodeOutputs:['start']},conversation:{sourceNodeId:'start'}}},{id:'publish',blockType:'publish-github-pr',blockVersion:1,config:{sourceNodeId:'finish',title:'Exact title',body:'Exact body',draft:false}}],edges:[{id:'one',source:'start',target:'call'},{id:'two',source:'call',target:'finish'},{id:'three',source:'finish',target:'publish',targetPort:'managed-result'}],limits:{maxStepExecutions:64}},layout:{schemaVersion:1,workflowId:id,positions:{start:{x:123,y:45}},edgeWaypoints:{one:[{x:10,y:20}]},viewport:{x:-33,y:77,zoom:1.8}}});
 const text=node=>node.findAll(item=>typeof item.type==='string').flatMap(item=>item.children).filter(item=>typeof item==='string').join(' ');
-const button=(view,label)=>view.root.findAllByType('button').find(item=>text(item)===label);
+const button=(view,label)=>view.root.findAllByType('button').find(item=>item.props['aria-label']===label||text(item)===label);
 const input=(view,name)=>view.root.findByProps({name});
 const graphNode=(view,id)=>view.root.findByType('mock-flow').props.nodes.find(node=>node.id===id);
 const pasteField=view=>view.root.findAllByType('textarea').find(item=>!item.props.name&&!item.props.readOnly);
@@ -87,4 +87,61 @@ test('persisted Workflow repair updates reusable node presentation and retains m
 test('clipboard copy is explicit and failure offers manual context selection; persisted editor excludes text import',async()=>{
  const descriptor=Object.getOwnPropertyDescriptor(globalThis,'navigator');let copies=0;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async text=>{copies++;assert.equal(text,'{"safe":true}');throw new Error('PRIVATE FAILURE')}}}});let view;
  try{view=await mount();assert.equal(copies,0);await act(async()=>button(view,'Copy authoring context').props.onClick());assert.equal(copies,1);assert.match(text(view.root),/copy the text manually/);assert.doesNotMatch(text(view.root),/PRIVATE FAILURE/);assert.equal(view.root.findByProps({'aria-label':'Workflow Authoring Context'}).props.readOnly,true);await act(async()=>view.unmount());view=await mount({initial:transfer().definition,fileSha:'saved'});assert.equal(button(view,'Load into editor'),undefined);assert.equal(button(view,'Copy authoring context'),undefined)}finally{if(descriptor)Object.defineProperty(globalThis,'navigator',descriptor);else delete globalThis.navigator;if(view)await act(async()=>view.unmount())}
+});
+
+test('registry inventory is represented by searchable palette entries with intentional version choices', () => {
+ const { workflowBlockRegistry } = requireTsx('../lib/workflow-block-registry.ts');
+ const { workflowPaletteBlocks } = requireTsx('../components/WorkflowGraphNodeStyles.ts');
+ const blocks = workflowPaletteBlocks();
+ assert.deepEqual(new Set(blocks.map(block => block.type)), new Set(workflowBlockRegistry.metadata().map(block => block.type)));
+ assert.equal(blocks.filter(block => block.type === 'agent').length, 1);
+ assert.deepEqual(blocks.filter(block => block.type === 'human-input').map(block => block.label), ['Human Input', 'Human form']);
+ assert.equal(blocks.find(block => block.type === 'publish-github-pr').category, 'Publication');
+ assert.ok(blocks.every(block => block.icon && block.description));
+});
+
+test('existing cards start collapsed and keep their data when independently expanded and collapsed', async t => {
+ const initial = transfer().definition;
+ const view = await mount({ initial, fileSha: 'semantic' });
+ t.after(() => act(() => view.unmount()));
+ const disclosure = id => view.root.findByProps({ id: `configure-${id}` });
+ assert.ok(initial.nodes.every(node => disclosure(node.id).props['aria-expanded'] === false));
+ await act(async () => button(view, 'Expand all').props.onClick());
+ assert.ok(initial.nodes.every(node => disclosure(node.id).props['aria-expanded'] === true));
+ const title = () => view.root.findByProps({ 'aria-label': 'publish PR title' });
+ await act(async () => title().props.onChange({ target: { value: 'Reviewed change' } }));
+ await act(async () => disclosure('publish').props.onClick());
+ assert.equal(disclosure('publish').props['aria-expanded'], false);
+ assert.equal(disclosure('start').props['aria-expanded'], true);
+ await act(async () => view.root.findByType('mock-flow').props.onNodeDoubleClick({}, { id: 'publish' }));
+ assert.equal(disclosure('publish').props['aria-expanded'], true);
+ assert.equal(title().props.value, 'Reviewed change');
+ await act(async () => button(view, 'Collapse all').props.onClick());
+ assert.ok(initial.nodes.every(node => disclosure(node.id).props['aria-expanded'] === false));
+});
+
+test('dropping a palette block uses the graph coordinate transform and opens its configuration', async t => {
+ const view = await mount();
+ t.after(() => act(() => view.unmount()));
+ const graph = () => view.root.findByType('mock-flow').props;
+ const viewport = { x: -120, y: 70, zoom: 1.5 };
+ const clientPoint = { x: 720, y: 370 };
+ const converted = { x: 410, y: 154 };
+ await act(async () => graph().onViewportChange(viewport));
+ graph().onInit({
+  screenToFlowPosition(point) { assert.deepEqual(point, clientPoint); return converted; },
+ });
+ const data = new Map();
+ await act(async () => button(view, 'Add Condition block').props.onDragStart({
+  dataTransfer: { setData: (type, value) => data.set(type, value) },
+ }));
+ const target = view.root.find(item => typeof item.props.onDrop === 'function');
+ await act(async () => target.props.onDrop({ clientX: clientPoint.x, clientY: clientPoint.y,
+  dataTransfer: { getData: type => data.get(type) }, preventDefault() {} }));
+ const [node] = graph().nodes;
+ assert.equal(node.type, 'condition');
+ assert.deepEqual(node.position, converted);
+ assert.equal(node.data.operator, 'contains');
+ assert.equal(view.root.findByProps({ id: `configure-${node.id}` }).props['aria-expanded'], true);
+ assert.deepEqual(graph().viewport, viewport);
 });

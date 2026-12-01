@@ -5,12 +5,12 @@ import { ExecutionNotifications } from "./ExecutionNotifications";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {
   Activity, Blocks, BookOpen, Bot, ChevronDown, ChevronRight, CirclePlay, GitBranch, Layers3,
-  LogOut, Menu as MenuIcon, MessagesSquare, Moon, PanelLeftClose, PanelLeftOpen, Plug, ShieldCheck, Sun,
+  Lightbulb, LogOut, Menu as MenuIcon, MessagesSquare, Moon, PanelLeftClose, PanelLeftOpen, Plug, Settings, ShieldCheck, Sun,
   Workflow, Telescope,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { createContext, useId, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { applicationIdentity, primaryNavigationState, sidebarPreference } from "@/lib/app-navigation";
 import { workflowSectionState } from "@/lib/workflow-navigation";
 import { SidebarLink } from "@/components/ui/sidebar";
@@ -18,7 +18,7 @@ import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 import { Tooltip, TooltipProvider } from "@/components/ui/tooltip";
 import { useThemePreference } from "@/components/ThemeToggle";
 
-const primaryIcons = { "/": Layers3, "/conversations": MessagesSquare, "/workflows": Workflow, "/advisor": Telescope, "/diagnostics": Activity };
+const primaryIcons = { "/": Layers3, "/conversations": MessagesSquare, "/workflows": Workflow, "/advisor": Telescope, "/diagnostics": Activity, "/settings": Settings };
 const sectionIcons = new Map([
   ["/workflows/definitions", GitBranch],
   ["/workflows/runs", CirclePlay],
@@ -27,6 +27,7 @@ const sectionIcons = new Map([
   ["/tools", Blocks],
   ["/security", ShieldCheck],
   ["/advisor/knowledge", BookOpen],
+  ["/advisor/improvements", Lightbulb],
 ]);
 
 const advisorSections = [
@@ -114,7 +115,7 @@ function SidebarNavigation({ pathname, login, rail = false, onNavigate }: {
                 </div>
                 {group && (
                   <ul id={id} hidden={!rail && !open} aria-label={`${item.label} sections`}
-                    className={rail ? "mt-1 space-y-1" : "my-1 ml-4 space-y-0.5 border-l border-border pl-2"}>
+                    className={rail ? "adt-rail-children" : "my-1 ml-4 space-y-0.5 border-l border-border pl-2"}>
                     {groupSections.map(section => (
                       <li key={section.href}><SidebarLink {...section} icon={sectionIcons.get(section.href)!} rail={rail} onNavigate={onNavigate} /></li>
                     ))}
@@ -134,9 +135,10 @@ function SidebarNavigation({ pathname, login, rail = false, onNavigate }: {
 
 export const AuthorizedApplicationContext = createContext(false);
 
-export function ApplicationShell({ login, initialExpanded, children }: {
+export function ApplicationShell({ login, initialExpanded, footer, children }: {
   login: string;
   initialExpanded: boolean | undefined;
+  footer: React.ReactNode;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -144,6 +146,26 @@ export function ApplicationShell({ login, initialExpanded, children }: {
   const [expanded, setExpanded] = useState(initialExpanded ?? true);
   const [mobilePath, setMobilePath] = useState<string>();
   const rail = !expanded;
+  const conversation = pathname === "/conversations" || pathname === "/advisor";
+  const shell = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    const element = shell.current;
+    if (!conversation || !viewport || !element || !window.matchMedia("(pointer: coarse)").matches) return;
+    const resize = () => {
+      if (viewport.scale === 1 && viewport.height < window.innerHeight) {
+        element.style.setProperty("--conversation-viewport", `${viewport.height}px`);
+      } else {
+        element.style.removeProperty("--conversation-viewport");
+      }
+    };
+    resize();
+    viewport.addEventListener("resize", resize);
+    return () => {
+      viewport.removeEventListener("resize", resize);
+      element.style.removeProperty("--conversation-viewport");
+    };
+  }, [conversation]);
   const primary = primaryNavigationState(pathname).find(item => item.active);
   const { workflows, advisor } = navigationSections(pathname);
   const section = [...workflows, ...advisor].find(item => item.active);
@@ -156,12 +178,12 @@ export function ApplicationShell({ login, initialExpanded, children }: {
 
   return (
     <TooltipProvider delayDuration={250}>
-      <div className={`adt-shell ${rail ? "adt-shell-rail" : "adt-shell-expanded"}`}>
+      <div ref={shell} className={`adt-shell ${rail ? "adt-shell-rail" : "adt-shell-expanded"}${conversation ? " adt-shell-conversation" : ""}`}>
         <a href="#main-content" className="adt-button adt-button-primary sr-only z-[80] focus:not-sr-only focus:fixed focus:left-3 focus:top-3">Skip to content</a>
         <aside id="desktop-sidebar" className="adt-desktop-sidebar sticky top-0 hidden h-dvh min-w-0 flex-col self-start border-r border-border bg-sidebar text-sidebar-foreground md:flex">
           <SidebarNavigation pathname={pathname} login={login} rail={rail} />
         </aside>
-        <div className="min-w-0">
+        <div className="adt-shell-body min-w-0">
           <header className="adt-topbar sticky top-0 z-30 flex items-center gap-3 border-b border-border bg-background">
             <Tooltip label={rail ? "Expand sidebar" : "Collapse sidebar"}>
               <button type="button" className="adt-nav-action hidden size-9 justify-center md:inline-flex" onClick={toggle}
@@ -181,6 +203,7 @@ export function ApplicationShell({ login, initialExpanded, children }: {
             <ExecutionNotifications />
           </header>
           <main id="main-content" tabIndex={-1} className="adt-page min-w-0"><AuthorizedApplicationContext.Provider value>{children}</AuthorizedApplicationContext.Provider></main>
+          {footer}
         </div>
       </div>
     </TooltipProvider>

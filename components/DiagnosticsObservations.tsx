@@ -59,7 +59,7 @@ async function requestRunnerControl(action?: ControlAction): Promise<ControlObse
 
 const Context = createContext<{
   updates: Updates;
-  refresh: <K extends ObservationScope>(scope: K, previous: ObservationUpdate<DiagnosticValues[K]>) => void;
+  refresh: <K extends ObservationScope>(scope: K, previous: ObservationUpdate<DiagnosticValues[K]>, catalogueAlreadyRefreshed?: boolean) => void;
   controlEvidence?: ControlEvidence;
   controlAction?: ControlAction;
   queryControl: () => Promise<void>;
@@ -114,20 +114,19 @@ export function DiagnosticsObservations({ children }: { children: React.ReactNod
     return Boolean(result.value);
   }
 
-  const refreshers: Refreshers = {
-    repository: refreshRepositoryObservation,
-    runtime: refreshRuntimeObservation,
-    runner: async () => {
-      const request = ++controlRequests.current.issued;
-      const result = await refreshRunnerObservation().catch(unavailable);
-      acceptControlRead(request, observedRunnerControl(result));
-      return result;
-    },
-  };
-
-  async function refresh<K extends ObservationScope>(scope: K, previous: ObservationUpdate<DiagnosticValues[K]>) {
+  async function refresh<K extends ObservationScope>(scope: K, previous: ObservationUpdate<DiagnosticValues[K]>, catalogueAlreadyRefreshed?: boolean) {
     if (inFlight.current.has(scope)) return;
     inFlight.current.add(scope);
+    const refreshers: Refreshers = {
+      repository: () => refreshRepositoryObservation(catalogueAlreadyRefreshed),
+      runtime: refreshRuntimeObservation,
+      runner: async () => {
+        const request = ++controlRequests.current.issued;
+        const result = await refreshRunnerObservation().catch(unavailable);
+        acceptControlRead(request, observedRunnerControl(result));
+        return result;
+      },
+    };
     setUpdates(current => ({ ...current, [scope]: { ...previous, pending: true } }));
     let result: Observation<DiagnosticValues[K]>;
     try {
@@ -174,7 +173,7 @@ export function useDiagnosticObservation<K extends ObservationScope>(scope: K, i
   const context = useObservationContext();
   const original = use(initial);
   const update: ObservationUpdate<DiagnosticValues[K]> = context.updates[scope] ?? { result: original, lastGood: original };
-  return { ...update, original, refresh: () => context.refresh(scope, update) };
+  return { ...update, original, refresh: (catalogueAlreadyRefreshed?: boolean) => context.refresh(scope, update, catalogueAlreadyRefreshed) };
 }
 
 export function ObservationControls({ state, onRefresh, disabled }: {

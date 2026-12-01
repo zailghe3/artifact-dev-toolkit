@@ -1,10 +1,10 @@
 import { Suspense } from "react";
-import { RuntimeDiagnosticProvider } from "@/components/ADTRuntimeExecutionPathDiagnostic";
+import { headers } from "next/headers";
 import { ArtifactValidationProvider } from "@/components/ArtifactValidationAction";
 import { ContentLoading } from "@/components/ContentLoading";
 import {
-  ArtifactLibraryDomain, AuthenticationDomain, ControlPlaneDomain, DiagnosticDomainFrame,
-  DiagnosticsOverall, DiagnosticsOverallPanel, RunnerDomain, RuntimeDomain,
+  ArtifactCataloguePending, ArtifactLibraryDomain, AuthenticationDomain, ControlPlaneDomain, DiagnosticDomainFrame,
+  DiagnosticsOverall, DiagnosticsOverallPanel, RunnerDomain, RuntimeDomain, RuntimeInfrastructurePending,
 } from "@/components/DiagnosticsDomains";
 import { DiagnosticsMaintenanceProvider, MaintenanceDuePanel } from "@/components/DiagnosticsMaintenance";
 import { DiagnosticsObservations } from "@/components/DiagnosticsObservations";
@@ -14,8 +14,8 @@ import { requireDiagnosticsAccess } from "@/lib/auth";
 import { codexRunnerAttemptDigest, parseWorkflowAttemptCoordinates } from "@/lib/codex-runner-correlation";
 import { collectEssentialRunnerDiagnostics } from "@/lib/codex-runner-diagnostics";
 import { getDeploymentMetadata } from "@/lib/deployment-metadata.server";
-import { observe, startDiagnosticObservations } from "@/lib/diagnostic-observations";
-import { observeRuntimeReadiness } from "@/lib/diagnostic-readiness";
+import { observe } from "@/lib/diagnostic-observations";
+import { observeDiagnosticFreshness, startRuntimeReadiness } from "@/lib/diagnostic-readiness";
 import { diagnosticDomainTitles, type DomainKey } from "@/lib/operational-diagnostics";
 import { startRepositoryDiagnostics } from "@/lib/repository-diagnostics";
 import { getRuntimeCodexRunnerClient } from "@/lib/workflow-services";
@@ -31,26 +31,30 @@ function PendingDomain({ id }: { id: DomainKey }) {
 }
 
 export default async function DiagnosticsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const request = await headers();
+  if (request.has("next-router-prefetch") || request.has("next-router-segment-prefetch") ||
+    /\bprefetch\b/i.test(request.get("sec-purpose") ?? request.get("purpose") ?? "")) return null;
   const session = await requireDiagnosticsAccess();
   const deploymentMetadata = getDeploymentMetadata();
   const query = await searchParams;
   const coordinates = parseWorkflowAttemptCoordinates(query);
   const expectedDigest = coordinates ? codexRunnerAttemptDigest(coordinates) : undefined;
-  const validationRequested = query.validation === "run";
   const observedAt = new Date().toISOString();
-  const repository = startRepositoryDiagnostics(session, { includeValidation: validationRequested });
+  const repository = startRepositoryDiagnostics(session, { refreshCatalogue: true });
+  const runtime = startRuntimeReadiness(repository.executionAccess);
   const authentication = observe(() => repository.authentication);
-  const observations = startDiagnosticObservations({
-    repository: () => repository.report,
-    runtime: observeRuntimeReadiness,
-    runner: () => collectEssentialRunnerDiagnostics({ clientFactory: () => getRuntimeCodexRunnerClient(session.repositoryAuthorization.repositoryId!) }),
-  });
+  const observations = {
+    repository: observe(() => repository.report),
+    runtime: runtime.combined,
+    runner: observe(() => collectEssentialRunnerDiagnostics({ clientFactory: () => getRuntimeCodexRunnerClient(session.repositoryAuthorization.repositoryId!) })),
+  };
+  const freshness = observeDiagnosticFreshness(deploymentMetadata?.commitSha,
+    runtime.infrastructure.then(value => value.value), observations.runner.then(value => value.value));
 
   return (
     <DiagnosticsMaintenanceProvider>
       <DiagnosticsObservations key={observedAt}>
-        <RuntimeDiagnosticProvider>
-          <ArtifactValidationProvider>
+        <ArtifactValidationProvider>
         <PageHeader title="Diagnostics & maintenance" description="Check the application, artifact repository, and services that run your workflows." />
         <nav aria-label="Diagnostic domains" className="mb-5 flex flex-wrap gap-2">
           {Object.entries(diagnosticDomainTitles).map(([id, title]) => (
@@ -66,21 +70,30 @@ export default async function DiagnosticsPage({ searchParams }: { searchParams: 
           <Suspense fallback={<PendingDomain id="authentication-access" />}>
             <AuthenticationDomain initial={authentication} />
           </Suspense>
-          <Suspense fallback={<PendingDomain id="artifact-library" />}>
+          <Suspense fallback={
+            <Suspense fallback={<PendingDomain id="artifact-library" />}>
+              <ArtifactCataloguePending started={repository.catalogueRefreshStarted} />
+            </Suspense>
+          }>
             <ArtifactLibraryDomain initial={observations.repository} />
           </Suspense>
-          <ControlPlaneDomain deployment={deploymentMetadata} observedAt={observedAt} />
-          <Suspense fallback={<PendingDomain id="adt-runtime" />}>
+          <ControlPlaneDomain deployment={deploymentMetadata} observedAt={observedAt} freshness={freshness} />
+          <Suspense fallback={
+            <Suspense fallback={<PendingDomain id="adt-runtime" />}>
+              <RuntimeInfrastructurePending initial={runtime.infrastructure} />
+            </Suspense>
+          }>
             <RuntimeDomain initial={observations.runtime} />
           </Suspense>
           <Suspense fallback={<PendingDomain id="codex-runner" />}>
             <RunnerDomain initial={observations.runner} expectedDigest={expectedDigest} />
           </Suspense>
           <KnowledgeIndexStatusPanel />
-          <MaintenanceDuePanel />
+          <Suspense fallback={<MaintenanceDuePanel />}>
+            <MaintenanceDuePanel initial={freshness} />
+          </Suspense>
         </div>
-          </ArtifactValidationProvider>
-        </RuntimeDiagnosticProvider>
+        </ArtifactValidationProvider>
       </DiagnosticsObservations>
     </DiagnosticsMaintenanceProvider>
   );

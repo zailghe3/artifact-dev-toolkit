@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { installTsxHook } from "./render-tsx.mjs";
 const require = installTsxHook();
-const { authenticationDiagnosticChecks, authEnvironmentStatusPresentation, deriveOperationalDomains, operationalContributors, operationalOverall, runnerDiagnosticChecks, runtimeDiagnosticChecks, withRuntimeManagement } = require("../lib/operational-diagnostics.ts");
+const { authenticationDiagnosticChecks, authEnvironmentStatusPresentation, deriveOperationalDomains, operationalContributors, operationalOverall, runnerDiagnosticChecks, runtimeDiagnosticChecks, runtimeDiagnosticDomain } = require("../lib/operational-diagnostics.ts");
 const { collectSafeRunnerDiagnostics } = require("../lib/codex-runner-diagnostics.ts");
 const { CodexRunnerError } = require("../lib/codex-runner-client.ts");
 
@@ -64,8 +64,9 @@ test("Runtime requires configuration and both current-main capabilities with pre
 });
 
 test("Runtime aggregation requires an operational management and scoped storage observation", () => {
-  const domains = deriveOperationalDomains(repository(), runtime(), runner(), true);
-  const state = diagnostic => withRuntimeManagement(domains, diagnostic).find(domain => domain.key === "adt-runtime");
+  const state = diagnostic => runtimeDiagnosticDomain({
+    ...runtime(), executionPath: diagnostic ? { state: "observed", diagnostic } : undefined,
+  });
   const available = { status: "available" };
   const diagnostic = { management: { result: "ok" }, workflowHistory: { result: "ok" }, dependencies: {
     postgres: available, checkpoints: available, workflow: available, broker: { status: "unavailable" },

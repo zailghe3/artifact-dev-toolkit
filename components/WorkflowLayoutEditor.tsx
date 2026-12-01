@@ -9,12 +9,13 @@ import type {WorkflowDefinition} from "@/lib/workflow-definitions";
 import {normalizeWorkflowLayout,projectSequentialWorkflow,type WorkflowLayoutV1} from "@/lib/workflow-layout";
 import {PendingButtonContent} from "@/components/PendingButtonContent";
 import {workflowGraphNodeClass,type WorkflowGraphNodeKind} from "@/components/WorkflowGraphNodeStyles";
+import {WorkflowBlockLabel} from "@/components/WorkflowBlockLabel";
 import {WorkflowWaypointEdge} from "@/components/WorkflowWaypointEdge";
 import {ActionFeedback,type ActionFeedbackKind} from "@/components/ActionFeedback";
 type SavedLayout={definition:WorkflowLayoutV1;fileSha:string};
 function GraphNode({data}:{data:{label:string;detail?:string;kind:WorkflowGraphNodeKind;input:string;outputs:string[];missing?:boolean}}) {
  return <div className={workflowGraphNodeClass(data.kind,data.missing)}>
-  <Handle id={data.input} type="target" position={Position.Left}/><strong>{data.label}</strong>
+  <Handle id={data.input} type="target" position={Position.Left}/><WorkflowBlockLabel type={data.kind}>{data.label}</WorkflowBlockLabel>
   {data.detail&&<span className="block break-words text-xs">{data.detail}</span>}
   {data.outputs.map((port,index)=>data.outputs.length===1?<Handle key={port} id={port} type="source" position={Position.Right}/>
    :<span key={port} className="block text-right text-xs"><Handle id={port} type="source" position={Position.Right}
@@ -36,7 +37,7 @@ export function WorkflowLayoutEditor({workflow,workflowFileSha,agents,initialLay
   const label=blockType==="agent"?agents[agentId]??agentId:block.ui.label;
   const detail=typeof config.question==="string"?config.question:typeof config.message==="string"?config.message
    :typeof config.label==="string"?config.label:typeof config.workflowId==="string"?config.workflowId:undefined;
-  return {...node,type:"graph",data:{kind:blockType,label,detail,input,outputs}};
+  return {...node,type:"graph",data:{kind:blockType,label,detail,input,outputs,missing:blockType==="agent"&&!agents[agentId]}};
  }));
  const [edgeWaypoints,setEdgeWaypoints]=useState<Record<string,{x:number;y:number}[]>>(projected.edgeWaypoints);
  const edges=workflow.edges.map(edge=>{

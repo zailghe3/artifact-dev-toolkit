@@ -1,6 +1,6 @@
 import type { ArtifactOperationCategory } from "./artifact-operation.ts";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
-import { ArtifactCatalogueService, CatalogueCacheUnavailableError, type ArtifactCatalogueResult, type CatalogueCacheBinding } from "@/lib/artifact-catalogue";
+import { ArtifactCatalogueService, CatalogueCacheUnavailableError, type ArtifactCatalogueResult, type CatalogueCacheBinding, type ObservedCatalogueHead } from "@/lib/artifact-catalogue";
 import { createArtifactRepository, GitHubArtifactRepository, getArtifactRepositoryBackend, type ArtifactRepository, type Artifact, type CreateArtifactInput, type UpdateArtifactInput, type DeleteArtifactInput } from "@/lib/artifact-repository";
 import type { RepositoryAccessContext } from "@/lib/repository-authorization";
 import { completeWriteWithInvalidation } from "@/lib/artifact-cache-invalidation";
@@ -31,8 +31,8 @@ export async function inspectCatalogueCacheBinding(): Promise<"configured" | "mi
     return (context.env as CloudflareEnv & { ARTIFACT_CATALOGUE_CACHE?: unknown }).ARTIFACT_CATALOGUE_CACHE ? "configured" : "missing";
   } catch { return "invalid"; }
 }
-async function getService(access: RepositoryAccessContext) {
-  const repository = getRepository(access);
+async function getService(access: RepositoryAccessContext, signal?: AbortSignal) {
+  const repository = createArtifactRepository(access, { signal });
   const branch = process.env.GITHUB_ARTIFACT_REPOSITORY_BRANCH ?? "main";
   const root = DEFAULT_ARTIFACT_ROOT;
   return new ArtifactCatalogueService({ repository, cache: await getCache(), identity: { repositoryId: access.repositoryId, owner: access.owner, repository: access.repo, branch, root } });
@@ -43,6 +43,9 @@ export async function getArtifactCatalogue(access: RepositoryAccessContext): Pro
   return { ...await (await getService(access)).list(), cacheEnabled: true };
 }
 export async function refreshArtifactCatalogue(access: RepositoryAccessContext, full = false) { if (getArtifactRepositoryBackend() === "file") return undefined; return (await getService(access)).list({ force: true, full, manual: true }); }
+export async function refreshObservedArtifactCatalogue(access: RepositoryAccessContext, observedHead: ObservedCatalogueHead) {
+  return (await getService(access, AbortSignal.timeout(8_000))).list({ observedHead });
+}
 export async function inspectArtifactCatalogueCache(access: RepositoryAccessContext, revision?: string) { if (getArtifactRepositoryBackend() === "file") return { configured: false as const, state: "missing" as const }; try { return await (await getService(access)).inspect(revision); } catch (error) { if (error instanceof CatalogueCacheUnavailableError) return { configured: false as const, state: "unavailable" as const, reason: "cache_binding_missing" }; throw error; } }
 export async function getArtifactRepositoryDiagnostics(access: RepositoryAccessContext, revision?: string, signal?: AbortSignal) { const repository = createArtifactRepository(access, { signal }); if (!repository.diagnoseCatalogue) return undefined; return repository.diagnoseCatalogue(revision); }
 export async function getArtifactBaseRevision(access: RepositoryAccessContext) { return getRepository(access).getBaseRevision(); }

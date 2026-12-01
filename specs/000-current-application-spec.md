@@ -56,11 +56,15 @@
 ## 6. Diagnostics and operational experience
 
 - Authorised users have one protected Diagnostics & maintenance surface for bounded operational observations.
-- Diagnostics displays its domain headings while passive observations are in progress.
+- Diagnostics displays its domain headings while essential automatic readiness observations are in progress.
 - Authentication, Artifact Library, control-plane, Runtime, and Runner results appear as their dependencies complete. Other domains remain usable when an observation fails.
 - Overall health remains unconfirmed while required observations are pending. A previous result retains its observed time and is identified as stale when a refresh fails.
-- Passive observation, explicit active diagnostics, and state-changing maintenance actions are distinct.
-- Active diagnostics are bounded, intentional, and do not silently start model work or mutate application data unless the action explicitly says it will.
+- Opening Diagnostics automatically observes repository access and catalogue health, Runtime infrastructure and the authorised execution path, essential Runner readiness, and infrastructure freshness.
+- Runtime execution-path readiness includes management authentication, PostgreSQL queries, checkpoint reads, repository-scoped Workflow history, and credential broker evidence where supported.
+- Execution-path readiness uses current repository authority. Unverified authority limits the available observations.
+- A bounded, authorised normal refresh can repair stale or missing disposable catalogue data. Failed refreshes retain last-known-good evidence where available.
+- Automatic readiness never launches a Workflow, starts model work, or changes canonical repository data.
+- Full validation, full catalogue rebuild, advanced or model-executing probes, and maintenance operations require explicit user action.
 - Component reachability, authentication, compatibility, storage readiness, provider readiness, and execution readiness remain distinguishable where that distinction affects recovery.
 - A failed re-query does not present stale observations as current.
 - Runner readiness, execution controls, and copied reports use the same current control evidence. State-dependent controls require a confirmed latch state. After an uncertain control operation, a fresh observation is required to verify the current latch state.
@@ -76,10 +80,11 @@
 
 ## 7. Application interface
 
-- Protected pages share persistent navigation for Conversations, Advisor, Workflows, Artifacts, and Diagnostics.
+- Protected pages share persistent navigation for Conversations, Advisor, Workflows, Artifacts, Diagnostics, and Settings.
 - Workflow navigation includes runs, definitions, Agents, Connections, Tools, and Security. Advisor navigation includes the knowledge library.
-- Desktop navigation supports expanded and icon-only views and retains the chosen width. Mobile navigation opens in a dismissible drawer and closes when a destination is selected.
+- Desktop navigation supports expanded and icon-only views, keeps child destinations visually grouped, and retains the chosen width. Mobile navigation opens in a dismissible drawer and closes when a destination is selected.
 - Page headings and static actions appear while slow sections load when their authorization permits. Section failures preserve access to unrelated results and navigation.
+- Application configuration is available in Settings. Personal theme preferences and sign-out are available in the account menu.
 - The application supports light and dark themes with persistent user preference.
 - Interactive controls expose accessible labels, focus states, and semantic navigation.
 - Status and warnings combine text with visual treatment and do not dominate healthy workflows.
@@ -100,6 +105,7 @@
 ## 9. Conversations
 
 - Authorised repository users can start, rename, reopen, and continue Conversations.
+- The composer stays accessible while history and the message timeline scroll. Saved conversations remain accessible on narrow screens.
 - History searches titles, messages, committed responses, displayed results, recorded interactions, and writing drafts. Results open the matching exchange or section.
 - Pins, archived status, categories, and execution preferences are personal within a repository. History shows active or waiting Runs and supports filtering.
 - A conversation creator can confirm soft deletion after active execution ends. Legacy Conversations without a recorded creator can be archived. Run evidence and existing branches remain available.
@@ -124,6 +130,7 @@
 ## 10. Advisor and knowledge
 
 - Advisor opens the shared Conversations interface filtered to the designated `advisor` Workflow.
+- Settings identifies the designated Workflow, its availability, policy, Agents, and Connections and links to the relevant definition management pages.
 - Advisor uses the selected Agents and Connections from that Workflow and the same Git-defined execution policy as other entry points. Previously protected Advisor definitions need explicit configuration before they can start new Runs with standard authority.
 - An authorised Workflow can use a Knowledge Proposal block to offer later review of a selected output. The Workflow completes independently of the review.
 - The action opens an editable proposal with source Run and revision provenance. Approved knowledge lives in Git, while proposals and publication state live in Runtime.

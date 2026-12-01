@@ -1,10 +1,10 @@
 import type { SessionRecord } from "./auth-core.ts";
-import { decryptUserAccessToken } from "./auth.ts";
+import { decryptUserAccessToken, observeDiagnosticRepositoryAccess } from "./auth.ts";
 import { getRepositoryAuthorizationConfig, verifyRepositoryAuthorization, type RepositoryAccessContext } from "./repository-authorization.ts";
-import { getArtifactBaseRevision, getArtifactRepositoryDiagnostics, inspectArtifactCatalogueCache, inspectCatalogueCacheBinding } from "./artifacts.ts";
+import { getArtifactBaseRevision, getArtifactRepositoryDiagnostics, inspectArtifactCatalogueCache, inspectCatalogueCacheBinding, refreshObservedArtifactCatalogue } from "./artifacts.ts";
 import { validateGitHubAppPrivateKey, type RepositoryCredential, type RepositoryCredentialCapability } from "./github-app.ts";
 import { getPublicRepositoryConfiguration, storedRepositoryMatchesPublicConfiguration } from "./public-repository-configuration.ts";
-import { artifactReadDiagnostic, ArtifactRepositoryAccessError, ArtifactRepositoryContentError, ArtifactRepositoryUnavailableError } from "./artifact-repository.ts";
+import { artifactReadDiagnostic, AutomaticCatalogueBudgetExceeded, ArtifactRepositoryAccessError, ArtifactRepositoryContentError, ArtifactRepositoryUnavailableError } from "./artifact-repository.ts";
 import type { ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
 import { classifyCapabilityResult, unknownPermissionCheck as unknownCheck, type PermissionCheck } from "./diagnostics-model.ts";
 import { deriveOverallDiagnosticsState } from "./diagnostics-overall.ts";
@@ -21,7 +21,7 @@ export type RepositoryDiagnostics = {
   installation: { state: "detected" | "missing" | "unavailable" | "unknown"; repositoryId?: number; installationId?: number };
   permissions: { contentsRead: PermissionCheck; contentsWrite: PermissionCheck; checkedAt?: string };
   repositoryRevision: { state: "available" | "unavailable" | "unknown"; value?: string; reason?: string; executionDiagnostic?: ExecutionFailureEvidence };
-  cache: { configured: boolean; state: "fresh" | "stale" | "missing" | "degraded" | "corrupt" | "unavailable"; revision?: string; refreshedAt?: string; ageSeconds?: number; artifactCount?: number; currentRevisionMatches?: boolean | "unknown"; reason?: string; cacheDiagnostic?: ExecutionFailureEvidence };
+  cache: { configured: boolean; state: "fresh" | "stale" | "missing" | "degraded" | "corrupt" | "unavailable"; revision?: string; refreshedAt?: string; ageSeconds?: number; artifactCount?: number; currentRevisionMatches?: boolean | "unknown"; reason?: string; cacheDiagnostic?: ExecutionFailureEvidence; refresh?: "completed" | "failed" };
   validation: { state: "valid" | "invalid" | "unavailable" | "not_run"; revision?: string; validCount?: number; invalidCount?: number; errors?: Array<{ path: string; code: string; message: string }>; omittedErrorCount?: number; reason?: string; executionDiagnostic?: ExecutionFailureEvidence };
   overall: "healthy" | "degraded" | "misconfigured" | "unauthorized" | "invalid_content" | "unavailable";
 };
@@ -39,10 +39,8 @@ async function safeConfiguration() {
 export type RepositoryAuthenticationDiagnostics = Pick<RepositoryDiagnostics,
   "generatedAt" | "identity" | "configuration" | "authorization" | "installation" | "permissions">;
 
-async function observeRepositoryAccess(session: SessionRecord) {
-  const generatedAt = new Date().toISOString();
+async function verifyCurrentRepository(session: SessionRecord, verify = verifyRepositoryAuthorization) {
   const stored = session.repositoryAuthorization;
-  const configuration = await safeConfiguration();
   const publicConfig = getPublicRepositoryConfiguration();
   const repositoryMatches = storedRepositoryMatchesPublicConfiguration(stored, publicConfig);
   let config: ReturnType<typeof getRepositoryAuthorizationConfig> | undefined; try { config = getRepositoryAuthorizationConfig(); } catch { /* safe configuration still returned */ }
@@ -53,14 +51,22 @@ async function observeRepositoryAccess(session: SessionRecord) {
     try {
       const token = await decryptUserAccessToken(session);
       cause = "unknown";
-      live = await verifyRepositoryAuthorization({ id: session.githubId, login: session.login }, token, config);
+      live = await verify({ id: session.githubId, login: session.login }, token, config);
     } catch {
       liveFailure = {component: "worker", operation: "repository_authorization", cause};
     }
   }
+  const definitiveDenial = repositoryMatches === false || Boolean(live && !live.ok && live.reason !== "temporary_unavailable");
+  return { repositoryMatches, config, live, liveFailure, definitiveDenial };
+}
+
+async function observeRepositoryAccess(session: SessionRecord, verification = verifyCurrentRepository(session)) {
+  const generatedAt = new Date().toISOString();
+  const stored = session.repositoryAuthorization;
+  const [configuration, { repositoryMatches, config, live, liveFailure, definitiveDenial }] =
+    await Promise.all([safeConfiguration(), verification]);
   const liveState: RepositoryDiagnostics["authorization"]["liveState"] = live?.ok ? "authorized" :
     live ? (live.reason === "temporary_unavailable" ? "temporarily_unavailable" : "denied") : liveFailure ? "temporarily_unavailable" : "not_checked";
-  const definitiveDenial = repositoryMatches === false || (live && !live.ok && live.reason !== "temporary_unavailable");
   let access: RepositoryAccessContext | undefined = live?.ok ? live : undefined;
   if (!access && !definitiveDenial && repositoryMatches === true && config && stored.repositoryId && stored.installationId) {
     const { appId, privateKey } = config;
@@ -102,13 +108,19 @@ async function observeRepositoryAccess(session: SessionRecord) {
   return { foundation, access, definitiveDenial };
 }
 
-async function observeRepositoryCatalogue(base: ReturnType<typeof observeRepositoryAccess>, includeValidation: boolean, signal?: AbortSignal): Promise<RepositoryDiagnostics> {
+type DiagnosticRepositoryAccess = Awaited<ReturnType<typeof observeDiagnosticRepositoryAccess>>;
+const catalogueRefreshCooldownMs = 30_000;
+const recentCatalogueRefresh = new Map<string, { attemptedAt: number; failure?: RepositoryDiagnostics["cache"] }>();
+
+async function observeRepositoryCatalogue(base: ReturnType<typeof observeRepositoryAccess>, includeValidation: boolean, signal?: AbortSignal,
+  readinessAccess?: Promise<DiagnosticRepositoryAccess>, retry = false, onRefresh?: () => void): Promise<RepositoryDiagnostics> {
   const started = Date.now();
   const { foundation, access, definitiveDenial } = await base;
   const { permissions } = foundation;
+  const readStartedAt = Date.now();
   let revision: string | undefined; let revisionReason: string | undefined;
   let revisionDiagnostic: ExecutionFailureEvidence | undefined;
-  if (access && permissions.contentsRead.effective === true) {
+  if (access && foundation.configuration.backend === "github" && permissions.contentsRead.effective === true) {
     try {
       revision = await getArtifactBaseRevision(access);
     } catch (error) {
@@ -120,7 +132,45 @@ async function observeRepositoryCatalogue(base: ReturnType<typeof observeReposit
       }
     }
   }
-  const cache = access && !definitiveDenial ? await inspectArtifactCatalogueCache(access, revision) : { configured: foundation.configuration.cacheBinding === "configured", state: "unavailable" as const, reason: definitiveDenial ? "authorization_denied" : "repository_identity_invalid" };
+  let cache: RepositoryDiagnostics["cache"] = access && !definitiveDenial ? await inspectArtifactCatalogueCache(access, revision) : { configured: foundation.configuration.cacheBinding === "configured", state: "unavailable" as const, reason: definitiveDenial ? "authorization_denied" : "repository_identity_invalid" };
+  if (readinessAccess && access && revision && cache.configured && foundation.configuration.backend === "github" &&
+    permissions.contentsRead.effective === true && ["stale", "missing", "corrupt"].includes(cache.state)) {
+    const authority = await readinessAccess;
+    if (authority.state === "authorized") {
+      const key = JSON.stringify([authority.access.repositoryId, foundation.configuration.branch, foundation.configuration.artifactRoot, revision]);
+      const recent = recentCatalogueRefresh.get(key);
+      if (!retry && recent && Date.now() - recent.attemptedAt < catalogueRefreshCooldownMs) {
+        if (recent.failure && recent.failure.revision === cache.revision) {
+          cache = { ...cache, refresh: "failed", reason: recent.failure.reason, cacheDiagnostic: recent.failure.cacheDiagnostic };
+        }
+      } else {
+        onRefresh?.();
+        const attemptedAt = Date.now();
+        if (recentCatalogueRefresh.size >= 32) recentCatalogueRefresh.delete(recentCatalogueRefresh.keys().next().value!);
+        // Record only settled evidence. Concurrent loads share the catalogue service's normal flight.
+        try {
+          const refreshed = await refreshObservedArtifactCatalogue(access, { revision, readStartedAt });
+          if (refreshed.cacheState === "stale" || refreshed.cacheState === "degraded") {
+            cache = { ...cache, refresh: "failed",
+              reason: refreshed.staleReason ?? "cache_refresh_unavailable",
+              cacheDiagnostic: refreshed.staleDiagnostic ?? refreshed.cacheDiagnostic ?? cache.cacheDiagnostic };
+          } else {
+            revision = refreshed.revision;
+            cache = await inspectArtifactCatalogueCache(access, revision);
+            cache = cache.state === "fresh" ? { ...cache, refresh: "completed" }
+              : { ...cache, refresh: "failed", reason: "cache_refresh_unavailable" };
+          }
+        } catch (error) {
+          cache = { ...cache, refresh: "failed",
+            reason: error instanceof AutomaticCatalogueBudgetExceeded ? "automatic_refresh_budget"
+              : error instanceof ArtifactRepositoryUnavailableError && error.status === 429 ? "rate_limited" : "cache_refresh_unavailable",
+            cacheDiagnostic: error instanceof ArtifactRepositoryUnavailableError || error instanceof ArtifactRepositoryContentError
+              ? artifactReadDiagnostic(error) : cache.cacheDiagnostic };
+        }
+        recentCatalogueRefresh.set(key, { attemptedAt, ...(cache.refresh === "failed" ? { failure: cache } : {}) });
+      }
+    }
+  }
   const configuration = {
     ...foundation.configuration,
     cacheBinding: cache.configured ? "configured" as const
@@ -149,7 +199,7 @@ async function observeRepositoryCatalogue(base: ReturnType<typeof observeReposit
     repositoryRevision: revision ? { state: "available" as const, value: revision }
       : { state: access && !definitiveDenial ? "unavailable" as const : "unknown" as const,
         ...(revisionReason ? { reason: revisionReason } : {}), ...(revisionDiagnostic ? { executionDiagnostic: revisionDiagnostic } : {}) },
-    cache: cache as RepositoryDiagnostics["cache"],
+    cache,
     validation,
   };
   const result: RepositoryDiagnostics = { ...partial, overall: deriveOverallDiagnosticsState(partial) };
@@ -157,11 +207,31 @@ async function observeRepositoryCatalogue(base: ReturnType<typeof observeReposit
 }
 
 
-export function startRepositoryDiagnostics(session: SessionRecord, options: { includeValidation?: boolean } = {}) {
-  const base = observeRepositoryAccess(session);
+function repositoryDiagnosticAuthority(session: SessionRecord) {
+  let live: ReturnType<typeof verifyRepositoryAuthorization> | undefined;
+  const verify: typeof verifyRepositoryAuthorization = (...args) => (live ??= verifyRepositoryAuthorization(...args));
+  const verification = verifyCurrentRepository(session, verify);
+  const executionAccess = Promise.all([observeDiagnosticRepositoryAccess(session, verify), verification])
+    .then(([authority, { definitiveDenial }]) => definitiveDenial ? { state: "authorization_required" as const } : authority,
+      () => ({ state: "unavailable" as const }));
+  return { verification, executionAccess };
+}
+
+export function observeRuntimeDiagnosticAuthority(session: SessionRecord) {
+  return repositoryDiagnosticAuthority(session).executionAccess;
+}
+
+export function startRepositoryDiagnostics(session: SessionRecord, options: { refreshCatalogue?: boolean; retryCatalogue?: boolean } = {}) {
+  const { verification, executionAccess } = repositoryDiagnosticAuthority(session);
+  const base = observeRepositoryAccess(session, verification);
+  const catalogueRefresh = Promise.withResolvers<boolean>();
+  const report = observeRepositoryCatalogue(base, false, undefined,
+    options.refreshCatalogue ? executionAccess : undefined, options.retryCatalogue, () => catalogueRefresh.resolve(true));
   return {
     authentication: base.then(({ foundation }) => foundation),
-    report: observeRepositoryCatalogue(base, options.includeValidation === true),
+    executionAccess,
+    report: report.finally(() => catalogueRefresh.resolve(false)),
+    catalogueRefreshStarted: catalogueRefresh.promise,
   };
 }
 

@@ -13,14 +13,36 @@ const runnerRelease = require(root + '/codex-runner/release.json');
 const runtimeRelease = require(root + '/adt-runtime/release.json');
 
 export async function createFixture(scriptPath, {
-  runtimeGate, revisionGate, runtimeDelay = 0, runnerFails = false,
+  runtimeGate, managementGate, revisionGate, runtimeDelay = 0, runnerFails = false, advisorState = "available",
 } = {}) {
   const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const sessionSecret = randomBytes(32).toString('base64url');
   const session = randomBytes(48).toString('hex');
   const deniedSession = randomBytes(48).toString('hex');
+  const staleSession = randomBytes(48).toString('hex');
   const keyId = createHash('sha256').update(publicKey.export({ format: 'der', type: 'spki' })).digest('base64url');
   const calls = [];
+  const catalogue = { revision: 'c'.repeat(40), fail: false, files: [] };
+  const runner = { fail: runnerFails };
+  const advisor = { state: advisorState };
+  const advisorDefinition = {
+    schemaVersion: 2, id: 'advisor', name: 'Repository Advisor', description: 'Investigate and summarise project evidence.',
+    status: 'draft', executionPolicy: 'read-only',
+    nodes: [
+      { id: 'investigate', blockType: 'agent', blockVersion: 1, config: { agentId: 'research' } },
+      { id: 'present', blockType: 'display-output', blockVersion: 2, config: { label: 'Findings', presentation: { mode: 'markdown' } } },
+    ],
+    edges: [{ id: 'investigate-to-present', source: 'investigate', target: 'present' }],
+    limits: { maxStepExecutions: 8 },
+  };
+  const advisorAgent = {
+    schemaVersion: 2, id: 'research', name: 'Research Agent', description: '', status: 'draft',
+    executionPolicy: 'read-only', connectionKey: 'codex-primary',
+    prompt: { source: 'custom', text: 'Summarise findings.' }, adapterOptions: {},
+  };
+  const file = value => Response.json({
+    content: Buffer.from(JSON.stringify(value)).toString('base64'), sha: 'd'.repeat(40),
+  });
   const options = convertV4MiniflareOptions({
     name: 'adt-local-fixture',
     scriptPath,
@@ -69,8 +91,23 @@ export async function createFixture(scriptPath, {
         call.runnerMethod = command.method;
         const wire = result => Response.json({ protocolVersion: 'adt-runtime-v1', ok: true, result });
         if (command.operation === 'runs.list') return wire([]);
+        if (command.operation === 'runs.diagnose') {
+          if (managementGate) await managementGate;
+          const requestId = createHash('sha256').update(request.headers.get('x-adt-nonce')).digest('base64url').slice(0, 32);
+          const available = { status: 'available', elapsedMs: 1 };
+          return Response.json({
+            protocolVersion: 'adt-runtime-v1', ok: true,
+            result: { postgres: available, checkpoints: available, workflow: available, broker: available },
+            management: {
+              requestId, stage: 'complete', result: 'ok', authenticated: true, protocolCompatible: true,
+              noncePersisted: true, accepted: true, dispatched: true,
+            },
+          });
+        }
+        if (command.operation === 'conversations.list') return wire({ items: [] });
+        if (command.operation === 'notifications') return wire({ items: [], unread: 0 });
         if (command.operation === 'runner' && command.repositoryId === 42) {
-          if (runnerFails) return wire({ ok: false, failure: { category: 'runner_unavailable', transport: 'fetch_error', details: {} } });
+          if (runner.fail) return wire({ ok: false, failure: { category: 'runner_unavailable', transport: 'fetch_error', details: {} } });
           const responses = {
             capabilities: { ...runnerRelease, runnerVersion: 'b'.repeat(40), codexAvailable: true, deviceAuth: true, jobExecution: true, releaseMetadata: 'current' },
             authStatus: { connected: true },
@@ -87,9 +124,19 @@ export async function createFixture(scriptPath, {
         }
         if (pathname.endsWith('/git/ref/heads/main')) {
           if (revisionGate) await revisionGate;
-          return Response.json({ object: { sha: 'c'.repeat(40) } });
+          return Response.json({ object: { sha: catalogue.revision } });
         }
-        if (pathname.includes('/git/trees/')) return Response.json({ tree: [], truncated: false });
+        if (pathname.includes('/git/trees/')) return catalogue.fail ? Response.json({}, { status: 429 }) : Response.json({ tree: catalogue.files, truncated: false });
+        if (pathname.endsWith('/contents/workflows')) {
+          if (advisor.state === 'unavailable') return Response.json({}, { status: 503 });
+          return Response.json(advisor.state === 'missing' ? [] : [{ name: 'advisor.workflow.json', path: 'workflows/advisor.workflow.json' }]);
+        }
+        if (pathname.endsWith('/contents/workflows/advisor.workflow.json')) {
+          return file(advisor.state === 'invalid' ? { invalid: true } : advisorDefinition);
+        }
+        if (pathname.endsWith('/contents/agents')) return Response.json([{ name: 'research.agent.json', path: 'agents/research.agent.json' }]);
+        if (pathname.endsWith('/contents/agents/research.agent.json')) return file(advisorAgent);
+        if (pathname.endsWith('.layout.json')) return Response.json({}, { status: 404 });
         if (pathname.includes('/contents/') || pathname.endsWith('/contents')) return Response.json([]);
       }
       return Response.json({}, { status: 404 });
@@ -102,18 +149,18 @@ export async function createFixture(scriptPath, {
     await database.batch((await readFile(resolve(root, 'migrations/0002_rebuild_auth_sessions.sql'), 'utf8'))
       .replace(/^--.*$/gm, '').split(';').map(statement => statement.trim()).filter(Boolean).map(statement => database.prepare(statement)));
     const now = Date.now();
-    for (const [id, state] of [[session, 'authorized'], [deniedSession, 'denied']]) {
+    for (const [id, state] of [[session, 'authorized'], [deniedSession, 'denied'], [staleSession, 'authorized']]) {
       const signingKey = createHmac('sha256', sessionSecret).update('adt-web-session:v1:session-signature').digest('base64');
       const hash = createHmac('sha256', signingKey).update(id).digest('hex');
       await database.prepare(`INSERT INTO auth_sessions (id, github_id, login, expires_at, created_at, authorization_state,
         repository_owner, repository_name, repository_id, installation_id, authorization_checked_at)
         VALUES (?, 123, 'fixture-user', ?, ?, ?, 'fixture-owner', 'fixture-repository', 42, 61, ?)`)
-        .bind(hash, now + 3_600_000, now, state, now).run();
+        .bind(hash, now + 3_600_000, now, state, id === staleSession ? now - 3_600_000 : now).run();
     }
     // OpenNext opts out of Miniflare's buffering HTTP compression on localhost.
     const origin = new URL(await worker.ready);
     origin.hostname = 'localhost';
-    return { worker, session, deniedSession, calls, origin: origin.origin };
+    return { worker, session, deniedSession, staleSession, calls, catalogue, advisor, runner, origin: origin.origin };
   } catch (error) {
     await worker.dispose();
     throw error;

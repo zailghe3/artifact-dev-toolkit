@@ -9,6 +9,8 @@ export const MIN_CATALOGUE_FRESHNESS_SECONDS = 30;
 export const MAX_CATALOGUE_FRESHNESS_SECONDS = 3600;
 const schemaVersion = 2;
 const maxChunkBytes = 1_500_000;
+// Leave room within the Free Worker subrequest limit for access, retries and the other readiness domains.
+const automaticRefreshArtifactLimit = 8;
 
 export interface CatalogueCacheBinding { get(key: string): Promise<string | null>; put(key: string, value: string): Promise<void>; delete(key: string): Promise<void>; }
 export type CatalogueIdentity = { repositoryId: number; owner: string; repository: string; branch: string; root: string };
@@ -22,8 +24,9 @@ export type ArtifactCatalogueDetail = ArtifactWithRevision & { catalogue: Omit<A
 type CataloguePublicationResult = { state: "published" | "competing_publication" } | { state: "aborted"; reason: "generation_changed" | "revision_changed"; diagnostic: ExecutionFailureEvidence } | { state: "degraded"; reason: "cache_unavailable"; diagnostic: ExecutionFailureEvidence };
 type StoredArtifact = { artifact: Artifact; fileSha: string };
 type Snapshot = { revision: string; refreshedAt: string; entries: StoredArtifact[] };
-type RefreshOptions = { force?: boolean; full?: boolean; manual?: boolean };
-type Flight = { level: number; promise: Promise<ResolvedCatalogue> };
+export type ObservedCatalogueHead = { revision: string; readStartedAt: number };
+type RefreshOptions = { force?: boolean; full?: boolean; manual?: boolean; observedHead?: ObservedCatalogueHead };
+type Flight = { level: number; observedRevision?: string; promise: Promise<ResolvedCatalogue> };
 
 const shaSchema = z.string().regex(/^[a-f0-9]{7,64}$/i);
 const artifactSchema = artifactFrontMatterSchema.extend({ body: z.string(), excerpt: z.string(), path: z.string(), layout: z.literal("canonical").optional() });
@@ -38,7 +41,7 @@ export function catalogueFreshnessSeconds(value = process.env.ARTIFACT_CATALOGUE
 function scope(identity: CatalogueIdentity) { return `catalogue:v${schemaVersion}:repository:${identity.repositoryId}:${encodeURIComponent(identity.owner.toLowerCase())}:${encodeURIComponent(identity.repository.toLowerCase())}:${encodeURIComponent(identity.branch)}:${encodeURIComponent(identity.root)}`; }
 function pointerKey(identity: CatalogueIdentity) { return `${scope(identity)}:current`; }
 function generationKey(identity: CatalogueIdentity) { return `${scope(identity)}:generation`; }
-function requestLevel(options: RefreshOptions) { return options.full ? 2 : options.force ? 1 : 0; }
+function requestLevel(options: RefreshOptions) { return options.full ? 3 : options.force ? 2 : options.observedHead?.revision ? 1 : 0; }
 function safeLog(logger: Pick<Console, "info" | "error">, level: "info" | "error", event: string, identity: CatalogueIdentity, fields: Record<string, unknown> = {}) { logger[level](JSON.stringify({ event, repositoryId: identity.repositoryId, owner: identity.owner, repository: identity.repository, ...fields })); }
 function cacheFailure(cause: ExecutionFailureEvidence["cause"]): ExecutionFailureEvidence {
   return { component: "worker", cause };
@@ -89,27 +92,31 @@ export class ArtifactCatalogueService {
   private get logger() { return this.options.logger ?? console; }
   private resolve(options: RefreshOptions = {}): Promise<ResolvedCatalogue> {
     const key = scope(this.options.identity); const level = requestLevel(options); const existing = flights.get(key);
-    if (existing && existing.level >= level) return existing.promise;
+    if (existing && existing.level >= level &&
+      (existing.level > level || existing.observedRevision === options.observedHead?.revision)) return existing.promise;
     if (existing) {
       const queued = existing.promise.catch(() => undefined).then(() => this.load(options));
       const finalPromise: Promise<ResolvedCatalogue> = queued.finally(() => { if (flights.get(key)?.promise === finalPromise) flights.delete(key); });
-      const flight = { level, promise: finalPromise };
+      const flight = { level, observedRevision: options.observedHead?.revision, promise: finalPromise };
       flights.set(key, flight); return flight.promise;
     }
-    const work = this.load(options); const finalPromise: Promise<ResolvedCatalogue> = work.finally(() => { if (flights.get(key)?.promise === finalPromise) flights.delete(key); }); flights.set(key, { level, promise: finalPromise }); return finalPromise;
+    const work = this.load(options); const finalPromise: Promise<ResolvedCatalogue> = work.finally(() => { if (flights.get(key)?.promise === finalPromise) flights.delete(key); }); flights.set(key, { level, observedRevision: options.observedHead?.revision, promise: finalPromise }); return finalPromise;
   }
 
   private async load(options: RefreshOptions): Promise<ResolvedCatalogue> {
     const started = Date.now(); const now = (this.options.now ?? (() => new Date()))(); const key = scope(this.options.identity); const localGeneration = localGenerations.get(key) ?? 0;
     const generation = await this.readGeneration(); const cachedRead = await this.readSnapshot(); const generationMatches = cachedRead.generation === generation.value; const cached = invalidatedScopes.has(key) || !generationMatches ? undefined : cachedRead.snapshot; let diagnostic = generation.diagnostic ?? (cachedRead.failed ? cachedRead.diagnostic : undefined);
     if (options.manual) safeLog(this.logger, "info", "artifact_catalogue_manual_refresh", this.options.identity, { full: Boolean(options.full) });
-    if (cached && !options.force && !diagnostic && now.getTime() - Date.parse(cached.refreshedAt) < (this.options.freshnessSeconds ?? catalogueFreshnessSeconds()) * 1000) { safeLog(this.logger, "info", "artifact_catalogue_cache_hit", this.options.identity, { revision: cached.revision.slice(0, 12), count: cached.entries.length }); return this.result(cached, "fresh"); }
+    if (cached && !options.force && (!options.observedHead?.revision || cached.revision === options.observedHead?.revision) && !diagnostic && now.getTime() - Date.parse(cached.refreshedAt) < (this.options.freshnessSeconds ?? catalogueFreshnessSeconds()) * 1000) { safeLog(this.logger, "info", "artifact_catalogue_cache_hit", this.options.identity, { revision: cached.revision.slice(0, 12), count: cached.entries.length }); return this.result(cached, "fresh"); }
     if (!cached) safeLog(this.logger, "info", "artifact_catalogue_cache_miss", this.options.identity, { category: diagnostic ? "cache_unavailable" : "not_found" });
     try {
-      const revision = await this.options.repository.getBaseRevision();
+      // A catalogue published during this observation may have a newer head. Re-read the branch in that case.
+      const observedHead = options.observedHead;
+      const revision = observedHead && (!cached || Date.parse(cached.refreshedAt) < observedHead.readStartedAt)
+        ? observedHead.revision : await this.options.repository.getBaseRevision();
       let snapshot: Snapshot;
       if (cached && !options.full && revision === cached.revision) { snapshot = { ...cached, refreshedAt: now.toISOString() }; safeLog(this.logger, "info", "artifact_catalogue_revision_unchanged", this.options.identity, { revision: revision.slice(0, 12), count: cached.entries.length }); }
-      else { const loaded = await this.options.repository.loadCatalogue(revision); snapshot = { revision: loaded.revision, refreshedAt: now.toISOString(), entries: loaded.artifacts.map(artifact => ({ artifact, fileSha: loaded.fileShas[artifact.id] })) }; this.validateSnapshot(snapshot); }
+      else { const loaded = await this.options.repository.loadCatalogue(revision, options.observedHead ? automaticRefreshArtifactLimit : undefined); snapshot = { revision: loaded.revision, refreshedAt: now.toISOString(), entries: loaded.artifacts.map(artifact => ({ artifact, fileSha: loaded.fileShas[artifact.id] })) }; this.validateSnapshot(snapshot); }
       const publication = await this.publish(snapshot, generation.value, localGeneration);
       if (publication.state === "degraded" || publication.state === "aborted") {
         diagnostic = withSecondaryCause(publication.diagnostic, diagnostic?.cause);

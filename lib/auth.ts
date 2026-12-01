@@ -189,13 +189,14 @@ export async function requireRepositoryAuthorization(returnTo = "/") {
   return (await requireRepositoryAccess(returnTo)).session;
 }
 
-async function resolveRepositoryAccess(session: SessionRecord, now = Date.now(), forceRevalidation = false): Promise<{ session: SessionRecord; access?: RepositoryAccessContext; failure?: RepositoryAuthorizationStatus & { ok: false }; reauthenticate?: boolean; refreshed: boolean }> {
+async function resolveRepositoryAccess(session: SessionRecord, now = Date.now(), forceRevalidation = false, observation?: { verify: typeof verifyRepositoryAuthorization }): Promise<{ session: SessionRecord; access?: RepositoryAccessContext; failure?: RepositoryAuthorizationStatus & { ok: false }; reauthenticate?: boolean; refreshed: boolean }> {
   const config = getRepositoryAuthorizationConfig();
   const auth = session.repositoryAuthorization;
   const matches = storedAuthorizationMatchesConfig(session, config);
   const stale = forceRevalidation || authorizationRequiresRevalidation(auth, now);
   if (!matches) {
     const failure = { ok: false as const, reason: "configuration" as const, message: "Repository access is not authorised." };
+    if (observation) return { session, failure, refreshed: false };
     try {
       session.repositoryAuthorization = createDeniedAuthorizationRecord(session, "configuration", config, now);
       await persistAuthorization(session);
@@ -209,12 +210,15 @@ async function resolveRepositoryAccess(session: SessionRecord, now = Date.now(),
   let refreshed = false;
   if (stale) {
     if (!session.encryptedUserAccessToken || !session.tokenIv || !session.userAccessTokenExpiresAt || session.userAccessTokenExpiresAt <= now) {
-      await revokeSession(session.id);
+      if (!observation) await revokeSession(session.id);
       return { session, reauthenticate: true, refreshed: false };
     }
     let token: string;
-    try { token = await decryptUserAccessToken(session); } catch { await revokeSession(session.id); return { session, reauthenticate: true, refreshed: false }; }
-    status = await verifyRepositoryAuthorization({ id: session.githubId, login: session.login }, token, config, fetch, now);
+    try { token = await decryptUserAccessToken(session); } catch { if (!observation) await revokeSession(session.id); return { session, reauthenticate: true, refreshed: false }; }
+    status = await (observation?.verify ?? verifyRepositoryAuthorization)({ id: session.githubId, login: session.login }, token, config, fetch, now);
+    if (observation) return status.ok
+      ? { session, access: status, refreshed: true }
+      : { session, failure: status, refreshed: true };
     refreshed = true;
     session.repositoryAuthorization = status.ok ? createRepositoryAuthorizationRecord(status, now) : createDeniedAuthorizationRecord(session, status.reason, config, now);
     try {
@@ -245,6 +249,13 @@ async function resolveRepositoryAccess(session: SessionRecord, now = Date.now(),
     } };
   }
   return { session, access: status as RepositoryAccessContext, refreshed };
+}
+
+/** Resolve the same repository authority used by protected operations without modifying the session. */
+export async function observeDiagnosticRepositoryAccess(session: SessionRecord, verify = verifyRepositoryAuthorization) {
+  const result = await resolveRepositoryAccess(session, Date.now(), false, { verify });
+  return result.access ? { state: "authorized" as const, access: result.access }
+    : { state: result.failure?.reason === "temporary_unavailable" ? "unavailable" as const : "authorization_required" as const };
 }
 
 export async function requireRepositoryAccess(returnTo = "/") {

@@ -11,8 +11,6 @@ export default async function ApplicationLayout({ children }: { children: React.
   if (!session || !hasStoredDiagnosticsAccess(session)) return children;
   const preference = cookieStore.get(sidebarPreference)?.value;
   const initialExpanded = preference === "expanded" ? true : preference === "collapsed" ? false : undefined;
-  return <>
-    <ApplicationShell login={session.login} initialExpanded={initialExpanded}>{children}</ApplicationShell>
-    <DeploymentFooter metadata={getDeploymentMetadata()} />
-  </>;
+  return <ApplicationShell login={session.login} initialExpanded={initialExpanded}
+    footer={<DeploymentFooter metadata={getDeploymentMetadata()} />}>{children}</ApplicationShell>;
 }

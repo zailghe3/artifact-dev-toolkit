@@ -27,7 +27,7 @@ async function Catalogue({ data }: { data: ReturnType<typeof getArtifactCatalogu
       {warning && (
         <p role={catalogue.cacheState === "stale" ? "alert" : "status"} className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-500/50 dark:bg-amber-500/10 dark:text-amber-200">
           {warning} {diagnostic && <>{catalogueDiagnosticMessage(diagnostic)} </>}
-          <Link href="/diagnostics" className="underline underline-offset-4">View Diagnostics</Link>
+          <Link href="/diagnostics" prefetch={false} className="underline underline-offset-4">View Diagnostics</Link>
         </p>
       )}
       <ArtifactSearch artifacts={catalogue.artifacts} />
