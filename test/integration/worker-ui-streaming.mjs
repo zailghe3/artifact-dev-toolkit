@@ -7,6 +7,7 @@ const runtime = Promise.withResolvers();
 const revision = Promise.withResolvers();
 const management = Promise.withResolvers();
 const incrementalTree = Promise.withResolvers();
+const failingTree = Promise.withResolvers();
 const scriptPath = process.argv[2];
 const fixture = await createFixture(scriptPath, { runtimeGate: runtime.promise, managementGate: management.promise, revisionGate: revision.promise, runnerFails: true });
 const request = (path, session, extraHeaders = {}) => fetch(fixture.origin + path, {
@@ -99,6 +100,14 @@ try {
     assert.equal(response.status, 200);
     return { html: await response.text(), calls: fixture.calls.slice(start) };
   }
+  async function observeCatalogue() {
+    const start = fixture.calls.length;
+    const response = await request('/api/diagnostics/repository', fixture.session);
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.ok(fixture.calls.slice(start).every(call => !call.pathname.includes('/git/trees/') && !call.pathname.includes('/git/blobs/')));
+    return result;
+  }
   fixture.runner.fail = false;
   const fresh = await observe();
   assert.equal(fresh.calls.filter(call => call.pathname.includes('/git/trees/')).length, 0, 'Fresh catalogue needs no tree fetch');
@@ -128,8 +137,16 @@ try {
   })]);
   try {
     const concurrent = await observe();
-    assert.match(concurrent.html, /Another Diagnostics request is refreshing the catalogue/);
+    assert.match(concurrent.html, /Another Diagnostics request was refreshing the catalogue/);
+    assert.match(concurrent.html, /Last observed catalogue/);
+    assert.match(concurrent.html, />Check refresh status</);
+    assert.ok((concurrent.html.match(/>Refresh result pending</g) ?? []).length >= 2, 'Both Artifact Library and overall status are pending');
     assert.ok(concurrent.calls.every(call => !call.pathname.includes('/git/trees/')));
+    const pending = await observeCatalogue();
+    assert.equal(pending.overall, 'pending');
+    assert.equal(pending.cache.state, 'stale');
+    assert.equal(pending.cache.revision, 'd'.repeat(40));
+    assert.equal(pending.cache.refresh, 'in_progress');
     const browsing = await request('/', fixture.session);
     assert.match(await browsing.text(), /Entry 7/);
   } finally {
@@ -140,6 +157,11 @@ try {
   assert.match(incremental.html, /Catalogue refreshed automatically/);
   assert.match(incremental.html, /Artifacts:.*12/);
   assert.deepEqual(incremental.calls.filter(call => call.pathname.includes('/git/blobs/')).map(call => call.pathname.split('/').at(-1)), [changed.sha]);
+  const completed = await observeCatalogue();
+  assert.equal(completed.cache.refresh, 'completed');
+  assert.equal(completed.cache.state, 'fresh');
+  assert.equal(completed.cache.revision, 'b'.repeat(40));
+  assert.notEqual(completed.overall, 'pending');
   assert.equal((await observe()).calls.filter(call => call.pathname.includes('/git/trees/')).length, 0);
   fixture.catalogue.revision = 'a'.repeat(40);
   for (let index = 0; index < 8; index++) fixture.catalogue.files[index] = catalogueFile(index, 'budgeted');
@@ -150,11 +172,28 @@ try {
     'Eight changed blobs, one tree and two HEAD checks are the only additional upstream requests');
   fixture.catalogue.revision = 'e'.repeat(40);
   fixture.catalogue.fail = true;
-  const stale = await observe();
+  const failureStarted = Promise.withResolvers();
+  fixture.catalogue.treeGate = () => { failureStarted.resolve(); return failingTree.promise; };
+  const failure = observe();
+  await Promise.race([failureStarted.promise, failure.then(() => {
+    throw new Error('Diagnostics completed without attempting the failing tree read');
+  })]);
+  try {
+    assert.equal((await observeCatalogue()).cache.refresh, 'in_progress');
+  } finally {
+    failingTree.resolve();
+    fixture.catalogue.treeGate = undefined;
+  }
+  const stale = await failure;
   assert.equal(stale.calls.filter(call => call.pathname.includes('/git/trees/')).length, 1, 'The automatic read stays single-attempt');
   assert.match(stale.html, /Automatic catalogue refresh failed/);
   assert.match(stale.html, /Last successful refresh/);
   assert.match(stale.html, /aaaaaaaaaaaa/);
+  const failed = await observeCatalogue();
+  assert.equal(failed.cache.refresh, 'failed');
+  assert.equal(failed.cache.refreshReason, 'rate_limited');
+  assert.equal(failed.cache.state, 'stale');
+  assert.notEqual(failed.overall, 'pending');
   const repeated = await observe();
   assert.ok(repeated.calls.every(call => !call.pathname.includes('/git/trees/')), 'Repeated open should respect refresh cooldown');
 
@@ -167,6 +206,41 @@ try {
   assert.match(oversized.html, /exceeds the automatic refresh budget/);
   assert.doesNotMatch(oversized.html, /Automatic catalogue refresh failed/);
   assert.ok(oversized.calls.every(call => !call.pathname.includes('/git/blobs/')), 'An oversized catalogue does not fetch blobs automatically');
+  const deferred = await observeCatalogue();
+  assert.equal(deferred.cache.refresh, 'deferred');
+  assert.equal(deferred.cache.integrity, 'verified');
+
+  fixture.catalogue.revision = '1'.repeat(40);
+  fixture.catalogue.files = Array.from({ length: 3 }, (_, index) => catalogueFile(index, 'x'.repeat(800_000)));
+  const largeRefresh = await post('/api/artifacts/refresh', fixture.session, fixture.origin, { full: true });
+  assert.equal(largeRefresh.status, 200);
+  assert.equal((await largeRefresh.json()).cacheState, 'refreshed');
+  const largeCurrent = await observe();
+  assert.match(largeCurrent.html, /Full snapshot inspection exceeded the automatic inspection limit/);
+  assert.doesNotMatch(largeCurrent.html, /exceeds the automatic refresh budget|Automatic catalogue refresh failed/);
+  const largeCurrentReport = await observeCatalogue();
+  assert.equal(largeCurrentReport.cache.state, 'fresh');
+  assert.equal(largeCurrentReport.cache.currentRevisionMatches, true);
+  assert.equal(largeCurrentReport.cache.integrity, 'inspection_limited');
+  assert.equal(largeCurrentReport.cache.artifactCount, undefined);
+  assert.equal(largeCurrentReport.cache.refresh, undefined);
+  fixture.catalogue.revision = '2'.repeat(40);
+  const largeStale = await observe();
+  assert.match(largeStale.html, /Full snapshot inspection exceeded the automatic inspection limit/);
+  assert.match(largeStale.html, /exceeds the automatic refresh budget/);
+  assert.ok(largeStale.calls.every(call => !call.pathname.includes('/git/trees/') && !call.pathname.includes('/git/blobs/')));
+  const largeDeferred = await observeCatalogue();
+  assert.equal(largeDeferred.cache.state, 'stale');
+  assert.equal(largeDeferred.cache.reason, 'revision_mismatch');
+  assert.equal(largeDeferred.cache.refresh, 'deferred');
+  assert.equal(largeDeferred.cache.refreshReason, 'automatic_refresh_budget');
+  const largeRebuilt = await post('/api/artifacts/refresh', fixture.session, fixture.origin, { full: false });
+  assert.equal(largeRebuilt.status, 200);
+  assert.equal((await largeRebuilt.json()).cacheState, 'refreshed');
+  const recheckedLarge = await observeCatalogue();
+  assert.equal(recheckedLarge.cache.state, 'fresh');
+  assert.equal(recheckedLarge.cache.revision, '2'.repeat(40));
+  assert.equal(recheckedLarge.cache.refresh, undefined);
 
   const staleAuthority = await observe(fixture.staleSession);
   assert.match(staleAuthority.html, /Repository authorization required/);
@@ -234,5 +308,6 @@ try {
   revision.resolve();
   management.resolve();
   incrementalTree.resolve();
+  failingTree.resolve();
   await fixture.worker.dispose();
 }

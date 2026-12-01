@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { installTsxHook } from "./render-tsx.mjs";
 const require = installTsxHook();
-const { authenticationDiagnosticChecks, authEnvironmentStatusPresentation, deriveOperationalDomains, operationalContributors, operationalOverall, runnerDiagnosticChecks, runtimeDiagnosticChecks, runtimeDiagnosticDomain } = require("../lib/operational-diagnostics.ts");
+const { authenticationDiagnosticChecks, authEnvironmentStatusPresentation, deriveOperationalDomains, operationalContributors, operationalOverall, runnerDiagnosticChecks, runtimeDiagnosticChecks, runtimeDiagnosticDomain, withArtifactValidation } = require("../lib/operational-diagnostics.ts");
+const { deriveOverallDiagnosticsState } = require("../lib/diagnostics-overall.ts");
 const { collectSafeRunnerDiagnostics } = require("../lib/codex-runner-diagnostics.ts");
 const { CodexRunnerError } = require("../lib/codex-runner-client.ts");
 
@@ -51,6 +52,31 @@ test("Artifact Library uses one repository presentation for domain and visible c
   const missingCache = repository(); missingCache.configuration.cacheBinding = "missing";
   library = domain(missingCache, runtime(), runner(), "artifact-library");
   assert.equal(library.state, "failed"); assert.ok(library.checks.some(check => check.id === "cache-binding"));
+});
+
+test("inspection limits leave current metadata healthy and a refresh outcome pending until re-observed", () => {
+  const catalogue = cache => repository({ cache, validation: { state: "not_run" } });
+  const library = value => domain(value, runtime(), runner(), "artifact-library");
+  const fresh = catalogue({ state: "fresh", integrity: "inspection_limited" });
+  assert.equal(library(fresh).state, "healthy");
+  assert.equal(operationalOverall([library(fresh)]).state, "healthy");
+  assert.equal(deriveOverallDiagnosticsState(fresh), "healthy");
+
+  const pending = catalogue({ state: "stale", refresh: "in_progress" });
+  assert.equal(deriveOverallDiagnosticsState(pending), "pending");
+  const pendingDomain = library(pending);
+  assert.equal(pendingDomain.state, "pending");
+  assert.equal(operationalOverall([pendingDomain]).state, "pending");
+  assert.deepEqual(operationalContributors([pendingDomain]).contributors, []);
+  assert.equal(withArtifactValidation([pendingDomain], { state: "valid" })[0].state, "pending");
+
+  for (const cache of [{ state: "stale", refresh: "deferred", integrity: "inspection_limited" },
+    { state: "stale", refresh: "failed" }, { state: "missing" }, { state: "degraded" }]) {
+    assert.equal(library(catalogue(cache)).state, "degraded");
+  }
+  const unavailable = catalogue({ state: "unavailable" });
+  assert.equal(library(unavailable).state, "failed");
+  assert.equal(deriveOverallDiagnosticsState(unavailable), "unavailable");
 });
 
 test("Runtime requires configuration and both current-main capabilities with prerequisite semantics", () => {

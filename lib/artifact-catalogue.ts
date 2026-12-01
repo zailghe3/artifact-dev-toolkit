@@ -18,7 +18,7 @@ export interface CatalogueCacheBinding { get(key: string): Promise<string | null
 export type CatalogueIdentity = { repositoryId: number; owner: string; repository: string; branch: string; root: string };
 export type CatalogueCacheState = "fresh" | "refreshed" | "stale" | "degraded";
 export type ArtifactCatalogueResult = { artifacts: Artifact[]; revision: string; refreshedAt: string; cacheState: CatalogueCacheState; staleReason?: "repository_unavailable" | "rate_limited"; staleDiagnostic?: ExecutionFailureEvidence; cacheDiagnostic?: ExecutionFailureEvidence; cacheEnabled?: boolean };
-export type CatalogueCacheDiagnostic = { configured: true; state: "fresh" | "stale" | "missing" | "degraded" | "corrupt"; revision?: string; refreshedAt?: string; ageSeconds?: number; artifactCount?: number; currentRevisionMatches?: boolean | "unknown"; reason?: string; cacheDiagnostic?: ExecutionFailureEvidence };
+export type CatalogueCacheDiagnostic = { configured: true; state: "fresh" | "stale" | "missing" | "degraded" | "corrupt"; integrity?: "verified" | "inspection_limited"; revision?: string; refreshedAt?: string; ageSeconds?: number; artifactCount?: number; currentRevisionMatches?: boolean | "unknown"; reason?: string; cacheDiagnostic?: ExecutionFailureEvidence };
 export class CatalogueCacheUnavailableError extends Error { constructor() { super("The catalogue KV binding is unavailable."); } }
 export class CatalogueSnapshotCorruptError extends Error { constructor() { super("The catalogue snapshot is corrupt."); } }
 export type ResolvedCatalogue = ArtifactCatalogueResult & { fileShas: Record<string, string> };
@@ -26,6 +26,11 @@ export type ArtifactCatalogueDetail = ArtifactWithRevision & { catalogue: Omit<A
 type CataloguePublicationResult = { state: "published" | "competing_publication" | "busy" } | { state: "aborted"; reason: "generation_changed" | "revision_changed"; diagnostic: ExecutionFailureEvidence } | { state: "degraded"; reason: "cache_unavailable"; diagnostic: ExecutionFailureEvidence };
 type StoredArtifact = CatalogueEntry;
 type Snapshot = { revision: string; refreshedAt: string; entries: StoredArtifact[] };
+type SnapshotRead = {
+  snapshot?: Snapshot; metadata?: Pick<Snapshot, "revision" | "refreshedAt">; inspectionLimited?: boolean;
+  generation?: string; publicationId?: string; rawPointer?: string; failed: boolean; corrupt?: boolean;
+  diagnostic?: ExecutionFailureEvidence;
+};
 export type ObservedCatalogueHead = { revision: string; readStartedAt: number };
 type RefreshOptions = { force?: boolean; full?: boolean; manual?: boolean; observedHead?: never } |
   { observedHead: ObservedCatalogueHead; force?: never; full?: never; manual?: never };
@@ -69,21 +74,22 @@ export class ArtifactCatalogueService {
   async inspect(currentRevision?: string): Promise<CatalogueCacheDiagnostic> {
     const key = scope(this.options.identity);
     const generation = await this.readGeneration();
-    const cached = await this.readSnapshot(diagnosticCacheChunkLimit).catch(error => {
-      if (!(error instanceof AutomaticCatalogueBudgetExceeded)) throw error;
-      return undefined;
-    });
-    if (generation.failed) return { configured: true, state: "degraded", reason: "cache_read_unavailable", cacheDiagnostic: generation.diagnostic };
-    if (!cached) return { configured: true, state: "degraded", reason: "automatic_refresh_budget" };
-    if (cached.failed) return { configured: true, state: "degraded", reason: "cache_read_unavailable", cacheDiagnostic: generation.diagnostic ?? cached.diagnostic };
-    if (cached.corrupt) return { configured: true, state: "corrupt", reason: "invalid_cache_snapshot", cacheDiagnostic: cached.diagnostic };
-    if (!cached.snapshot) return { configured: true, state: "missing" };
-    if (invalidatedScopes.has(key) || cached.generation !== generation.value) return { configured: true, state: "corrupt", reason: invalidatedScopes.has(key) ? "locally_invalidated" : "generation_mismatch" };
-    const snapshot = cached.snapshot;
-    const ageSeconds = Math.max(0, Math.floor(((this.options.now ?? (() => new Date()))().getTime() - Date.parse(snapshot.refreshedAt)) / 1000));
-    const matches = currentRevision ? currentRevision === snapshot.revision : "unknown";
+    const cached = await this.readSnapshot(diagnosticCacheChunkLimit);
+    const metadata = cached.metadata;
+    const currentGeneration = !generation.failed && !invalidatedScopes.has(key) && cached.generation === generation.value;
+    const ageSeconds = metadata && Math.max(0, Math.floor(((this.options.now ?? (() => new Date()))().getTime() - Date.parse(metadata.refreshedAt)) / 1000));
+    const matches: boolean | "unknown" = metadata && currentRevision ? currentRevision === metadata.revision : "unknown";
+    const evidence = { configured: true as const, ...(currentGeneration && metadata && {
+      ...metadata, ageSeconds, currentRevisionMatches: matches,
+    }) };
+    if (generation.failed || cached.failed) return { ...evidence, state: "degraded", reason: "cache_read_unavailable", cacheDiagnostic: generation.diagnostic ?? cached.diagnostic };
+    if (cached.corrupt) return { ...evidence, state: "corrupt", reason: "invalid_cache_snapshot", cacheDiagnostic: cached.diagnostic };
+    if (!metadata || ageSeconds === undefined) return { ...evidence, state: "missing" };
+    if (!currentGeneration) return { ...evidence, state: "corrupt", reason: invalidatedScopes.has(key) ? "locally_invalidated" : "generation_mismatch" };
     const fresh = ageSeconds < (this.options.freshnessSeconds ?? catalogueFreshnessSeconds()) && matches !== false;
-    return { configured: true, state: fresh ? "fresh" : "stale", revision: snapshot.revision, refreshedAt: snapshot.refreshedAt, ageSeconds, artifactCount: snapshot.entries.length, currentRevisionMatches: matches, ...(!fresh ? { reason: matches === false ? "revision_mismatch" : "age" } : {}) };
+    return { ...evidence, state: fresh ? "fresh" : "stale", ...(cached.snapshot
+        ? { integrity: "verified", artifactCount: cached.snapshot.entries.length } : { integrity: "inspection_limited" }),
+      ...(!fresh ? { reason: matches === false ? "revision_mismatch" : "age" } : {}) };
   }
 
   async invalidate(operationId?: string): Promise<boolean> {
@@ -124,7 +130,9 @@ export class ArtifactCatalogueService {
 
   private async load(options: RefreshOptions): Promise<ResolvedCatalogue> {
     const started = Date.now(); const now = (this.options.now ?? (() => new Date()))(); const key = scope(this.options.identity); const localGeneration = localGenerations.get(key) ?? 0;
-    const generation = await this.readGeneration(); const cachedRead = await this.readSnapshot(options.observedHead ? diagnosticCacheChunkLimit : undefined); const generationMatches = cachedRead.generation === generation.value; const cached = invalidatedScopes.has(key) || !generationMatches || options.observedHead && generation.failed ? undefined : cachedRead.snapshot; let diagnostic = generation.diagnostic ?? (cachedRead.failed ? cachedRead.diagnostic : undefined);
+    const generation = await this.readGeneration(); const cachedRead = await this.readSnapshot(options.observedHead ? diagnosticCacheChunkLimit : undefined);
+    if (cachedRead.inspectionLimited) throw new AutomaticCatalogueBudgetExceeded();
+    const generationMatches = cachedRead.generation === generation.value; const cached = invalidatedScopes.has(key) || !generationMatches || options.observedHead && generation.failed ? undefined : cachedRead.snapshot; let diagnostic = generation.diagnostic ?? (cachedRead.failed ? cachedRead.diagnostic : undefined);
     if (options.manual) safeLog(this.logger, "info", "artifact_catalogue_manual_refresh", this.options.identity, { full: Boolean(options.full) });
     if (cached && !options.force && (!options.observedHead?.revision || cached.revision === options.observedHead?.revision) && !diagnostic && now.getTime() - Date.parse(cached.refreshedAt) < (this.options.freshnessSeconds ?? catalogueFreshnessSeconds()) * 1000) { safeLog(this.logger, "info", "artifact_catalogue_cache_hit", this.options.identity, { revision: cached.revision.slice(0, 12), count: cached.entries.length }); return this.result(cached, "fresh"); }
     if (!cached) safeLog(this.logger, "info", "artifact_catalogue_cache_miss", this.options.identity, { category: diagnostic ? "cache_unavailable" : "not_found" });
@@ -197,6 +205,8 @@ export class ArtifactCatalogueService {
     if (pointer.repositoryId !== id.repositoryId || pointer.owner.toLowerCase() !== id.owner.toLowerCase() ||
       pointer.repository.toLowerCase() !== id.repository.toLowerCase() || pointer.branch !== id.branch ||
       pointer.root !== id.root) throw new Error("Catalogue pointer identity mismatch.");
+    const prefix = `${scope(id)}:snapshot:${pointer.revision}:chunk:`;
+    if (pointer.chunks.some((chunk, index) => chunk !== prefix + index)) throw new Error("Invalid catalogue chunk address.");
     return pointer;
   }
 
@@ -208,15 +218,29 @@ export class ArtifactCatalogueService {
       Date.parse(pointer.refreshedAt) > Date.parse(snapshot.refreshedAt)) return pointer;
   }
 
-  private async readSnapshot(maxChunks?: number): Promise<{ snapshot?: Snapshot; generation?: string; publicationId?: string; rawPointer?: string; failed: boolean; corrupt?: boolean; diagnostic?: ExecutionFailureEvidence }> {
+  private async readSnapshot(maxChunks?: number): Promise<SnapshotRead> {
     let raw: string | null; try { raw = await this.options.cache.get(pointerKey(this.options.identity)); } catch { safeLog(this.logger, "error", "artifact_catalogue_cache_read_failure", this.options.identity, { category: "pointer_read" }); return { failed: true, diagnostic: cacheFailure("catalogue_pointer_read_failed") }; }
     if (!raw) return { failed: false };
+    let evidence: Omit<SnapshotRead, "failed"> = {};
     try {
       const pointer = this.parsePointer(raw); const id = this.options.identity;
-      if (maxChunks !== undefined && pointer.chunks.length > maxChunks) throw new AutomaticCatalogueBudgetExceeded();
+      const metadata = { revision: pointer.revision, refreshedAt: pointer.refreshedAt };
+      evidence = { metadata, generation: pointer.generation, publicationId: pointer.publicationId, rawPointer: raw };
+      if (maxChunks !== undefined && pointer.chunks.length > maxChunks) {
+        return { ...evidence, inspectionLimited: true, failed: false };
+      }
       const chunks = await Promise.all(pointer.chunks.map(async (chunkKey, index) => { let value: string | null; try { value = await this.options.cache.get(chunkKey); } catch { throw new CatalogueChunkReadError(); } if (!value) throw new Error("missing chunk"); const chunk = chunkSchema.parse(JSON.parse(value)); if (chunk.repositoryId !== id.repositoryId || chunk.owner.toLowerCase() !== id.owner.toLowerCase() || chunk.repository.toLowerCase() !== id.repository.toLowerCase() || chunk.branch !== id.branch || chunk.root !== id.root || chunk.revision !== pointer.revision || chunk.index !== index) throw new Error("chunk mismatch"); return chunk.entries; }));
-      const snapshot = { revision: pointer.revision, refreshedAt: pointer.refreshedAt, entries: chunks.flat() }; this.validateSnapshot(snapshot); return { snapshot, generation: pointer.generation, publicationId: pointer.publicationId, rawPointer: raw, failed: false };
-    } catch (error) { if (error instanceof AutomaticCatalogueBudgetExceeded) throw error; if (error instanceof CatalogueChunkReadError) { safeLog(this.logger, "error", "artifact_catalogue_cache_read_failure", this.options.identity, { category: "chunk_read" }); return { failed: true, diagnostic: cacheFailure("catalogue_chunk_read_failed") }; } safeLog(this.logger, "error", "artifact_catalogue_cache_corruption", this.options.identity, { category: "invalid_entry" }); return { failed: false, corrupt: true, diagnostic: cacheFailure("catalogue_snapshot_invalid") }; }
+      const snapshot = { ...metadata, entries: chunks.flat() };
+      this.validateSnapshot(snapshot);
+      return { ...evidence, snapshot, failed: false };
+    } catch (error) {
+      if (error instanceof CatalogueChunkReadError) {
+        safeLog(this.logger, "error", "artifact_catalogue_cache_read_failure", this.options.identity, { category: "chunk_read" });
+        return { ...evidence, failed: true, diagnostic: cacheFailure("catalogue_chunk_read_failed") };
+      }
+      safeLog(this.logger, "error", "artifact_catalogue_cache_corruption", this.options.identity, { category: "invalid_entry" });
+      return { ...evidence, failed: false, corrupt: true, diagnostic: cacheFailure("catalogue_snapshot_invalid") };
+    }
   }
   private async publish(snapshot: Snapshot, startingGeneration: string | undefined,
     startingLocalGeneration: number, readRevision: () => Promise<string>, maxChunks?: number,

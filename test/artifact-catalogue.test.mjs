@@ -30,6 +30,66 @@ test('stale unchanged revision refreshes metadata without a catalogue download',
   const result = await catalogue.list(); assert.equal(result.cacheState, 'refreshed'); assert.equal(result.refreshedAt, now.value); assert.equal(repo.calls.catalogues, 1); assert.equal(repo.calls.revisions, 6);
 });
 
+test('large catalogue inspection checks pointer metadata even when complete verification is outside the read budget', async () => {
+  const cache = new MemoryCatalogueCache();
+  const now = { value: '2026-08-02T00:00:00.000Z' };
+  const artifacts = ['one', 'two', 'three'].map(id => ({ ...artifact(id), body: 'x'.repeat(800_000) }));
+  const repo = repository('aaaaaaaa', artifacts);
+  const catalogue = service(repo, cache, now);
+  await catalogue.list({ force: true, full: true, manual: true });
+  assert.equal([...cache.values.keys()].filter(key => key.includes(':chunk:')).length, 3);
+
+  const reads = cache.reads;
+  const current = await catalogue.inspect('aaaaaaaa');
+  assert.deepEqual(current, { configured: true, state: 'fresh', integrity: 'inspection_limited',
+    revision: 'aaaaaaaa', refreshedAt: now.value, ageSeconds: 0, currentRevisionMatches: true });
+  assert.equal(cache.reads - reads, 2);
+  assert.deepEqual(await catalogue.inspect('bbbbbbbb'), { ...current, state: 'stale', reason: 'revision_mismatch', currentRevisionMatches: false });
+  now.value = '2026-08-02T00:06:00.000Z';
+  assert.equal((await catalogue.inspect('aaaaaaaa')).reason, 'age');
+  const explicit = await catalogue.list({ force: true, manual: true });
+  assert.equal(explicit.cacheState, 'refreshed');
+  assert.deepEqual(await catalogue.inspect('aaaaaaaa'), { ...current, refreshedAt: now.value });
+  assert.equal(repo.calls.catalogues, 1);
+
+  const chunk = [...cache.values.keys()].find(key => key.endsWith(':chunk:2'));
+  await cache.delete(chunk);
+  assert.equal((await catalogue.inspect('aaaaaaaa')).integrity, 'inspection_limited');
+  await catalogue.list();
+  assert.equal(repo.calls.catalogues, 2, 'Ordinary retrieval validates all chunks before serving them');
+});
+
+test('catalogue inspection distinguishes missing, corrupt and inaccessible evidence', async () => {
+  const cache = new MemoryCatalogueCache();
+  const now = { value: '2026-08-02T00:00:00.000Z' };
+  const catalogue = service(repository(), cache, now);
+  assert.deepEqual(await catalogue.inspect(), { configured: true, state: 'missing' });
+  await catalogue.list();
+  assert.equal((await catalogue.inspect()).integrity, 'verified');
+  const pointerKey = [...cache.values.keys()].find(key => key.endsWith(':current'));
+  const pointer = JSON.parse(cache.values.get(pointerKey));
+  const read = cache.get.bind(cache);
+  cache.get = async key => {
+    if (key === pointer.chunks[0]) throw new Error('private chunk failure');
+    return read(key);
+  };
+  const unavailableChunk = await catalogue.inspect('aaaaaaaa');
+  assert.equal(unavailableChunk.state, 'degraded');
+  assert.equal(unavailableChunk.cacheDiagnostic.cause, 'catalogue_chunk_read_failed');
+  assert.equal(unavailableChunk.currentRevisionMatches, true);
+  assert.equal(unavailableChunk.integrity, undefined);
+  cache.get = read;
+  await cache.put(pointerKey, JSON.stringify({ ...pointer, chunks: [...pointer.chunks, 'another-scope', 'unexpected-address'] }));
+  assert.equal((await catalogue.inspect()).state, 'corrupt');
+  await cache.put(pointerKey, JSON.stringify(pointer));
+  cache.get = async () => { throw new Error('private KV failure'); };
+  const unavailable = await catalogue.inspect();
+  assert.equal(unavailable.state, 'degraded');
+  assert.equal(unavailable.reason, 'cache_read_unavailable');
+  assert.equal(unavailable.integrity, undefined);
+  assert.doesNotMatch(JSON.stringify(unavailable), /private KV failure/);
+});
+
 test('changed revision publishes a new snapshot and detail SHA belongs to it', async () => {
   const cache = new MemoryCatalogueCache(); const now = { value: '2026-08-02T00:00:00.000Z' }; let revision = 'aaaaaaaa';
   const base = repository(); base.getBaseRevision = async () => (base.calls.revisions++, revision); base.loadCatalogue = async requested => (base.calls.catalogues++, { revision: requested, artifacts: [artifact(requested)], fileShas: { [requested]: requested === 'aaaaaaaa' ? 'bbbbbbbb' : 'dddddddd' } });

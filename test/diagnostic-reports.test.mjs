@@ -2,6 +2,22 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildDiagnosticReport } from "../lib/diagnostic-reports.ts";
 
+test("Artifact reports distinguish inspection limits from refresh outcomes and preserve historical evidence", () => {
+  const base = { domain: "artifact-library", observedAt: "2026-09-22T00:00:00.000Z", repository: "owner/repo",
+    branch: "main", validation: "not_run", validationCodes: [], cacheRevision: "a".repeat(40) };
+  const fresh = buildDiagnosticReport({ ...base, state: "healthy", catalogue: "fresh", snapshotIntegrity: "inspection_limited", cacheRevisionMatches: true });
+  assert.match(fresh.summary, /Full snapshot inspection exceeded the automatic inspection limit/);
+  assert.doesNotMatch(fresh.summary, /refresh deferred|failed/i);
+  assert.equal(JSON.parse(fresh.technical).technical.cacheRevisionMatches, true);
+  const pending = buildDiagnosticReport({ ...base, state: "pending", catalogue: "stale", cacheRefresh: "in_progress" });
+  assert.match(pending.summary, /Last observed catalogue was stale.*at the time of observation/);
+  assert.equal(JSON.parse(pending.technical).status, "pending");
+  const deferred = buildDiagnosticReport({ ...base, state: "degraded", catalogue: "stale", cacheRefresh: "deferred", cacheRefreshReason: "automatic_refresh_budget" });
+  assert.match(deferred.summary, /refresh deferred/);
+  assert.doesNotMatch(deferred.summary, /inspection|failed/i);
+  assert.throws(() => buildDiagnosticReport({ ...base, state: "degraded", catalogue: "stale", cacheRefreshReason: "private upstream error" }));
+});
+
 const runner = { domain: "codex-runner", observedAt: "2026-09-22T00:00:00.000Z", state: "failed", connection: "connected", protocol: "compatible", runnerRelease: "current", codexVersion: "current", runnerBuild: "a".repeat(40), emergencyStop: true, executorHealthy: false };
 test("domain report builder emits deterministic safe summary and technical fields", () => {
   const report = buildDiagnosticReport(runner);

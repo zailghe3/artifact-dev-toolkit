@@ -64,6 +64,8 @@
 - Execution-path readiness uses current repository authority. Unverified authority limits the available observations.
 - A bounded, authorised automatic refresh can repair disposable catalogue data. It reuses validated artifacts whose Git paths and blobs still match and retrieves added or changed files within the automatic budget.
 - Diagnostics distinguish automatic budget deferral from a refresh failure. Both retain last-known-good evidence where available. If the budget prevents a complete refresh, users can request an explicit refresh.
+- Diagnostics report catalogue freshness from available metadata and indicate whether the complete cached snapshot was verified. A current catalogue can exceed the automatic inspection limit.
+- When another request was refreshing the catalogue, Diagnostics show its outcome as pending and label earlier catalogue evidence. Users can check the outcome without starting another refresh.
 - Automatic readiness never launches a Workflow, starts model work, or changes canonical repository data.
 - Full validation, full catalogue rebuild, advanced or model-executing probes, and maintenance operations require explicit user action.
 - Component reachability, authentication, compatibility, storage readiness, provider readiness, and execution readiness remain distinguishable where that distinction affects recovery.

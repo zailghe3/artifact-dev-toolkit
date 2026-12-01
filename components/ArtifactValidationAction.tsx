@@ -37,7 +37,7 @@ export function useArtifactValidationDomains(domains: DiagnosticDomain[], revisi
 }
 export function ArtifactDomainStatus({domain}:{domain:DiagnosticDomain}) {
   const observed=useArtifactValidationDomains([domain])[0];
-  return <DiagnosticStatusBadge presentation={observed.state === "healthy" ? {label:"Healthy",tone:"positive"} : observed.state === "failed" ? {label:"Needs attention",tone:"negative"} : observed.state === "not-configured" ? {label:"Not configured",tone:"neutral"} : {label:"Degraded",tone:"warning"}} />;
+  return <DiagnosticStatusBadge presentation={observed.state === "healthy" ? {label:"Healthy",tone:"positive"} : observed.state === "failed" ? {label:"Needs attention",tone:"negative"} : observed.state === "not-configured" ? {label:"Not configured",tone:"neutral"} : observed.state === "pending" ? {label:"Refresh result pending",tone:"neutral"} : {label:"Degraded",tone:"warning"}} />;
 }
 export function OperationalHealthSummary({domains}:{domains:DiagnosticDomain[]}) {
   const observed=useArtifactValidationDomains(domains), overall=operationalOverall(observed), contributors=operationalContributors(observed);

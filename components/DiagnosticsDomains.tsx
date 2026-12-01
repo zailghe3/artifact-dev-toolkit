@@ -75,6 +75,7 @@ const domainBadges = {
   degraded: { label: "Degraded", tone: "warning" },
   "not-configured": { label: "Not configured", tone: "neutral" },
   pending: { label: "Checking", tone: "neutral" },
+  "refresh-result-pending": { label: "Refresh result pending", tone: "neutral" },
   refreshing: { label: "Refreshing", tone: "neutral" },
 } as const;
 
@@ -134,7 +135,7 @@ export function DiagnosticDomainFrame({
   children,
 }: {
   id: DomainKey;
-  state: DomainState | "pending" | "refreshing";
+  state: DomainState | "refreshing" | "refresh-result-pending";
   children: React.ReactNode;
 }) {
   return (
@@ -419,6 +420,7 @@ export function ArtifactLibraryDomain({
 }) {
   const observation = useDiagnosticObservation("repository", initial);
   const repository = observation.result.value;
+  const refreshResultPending = repository?.cache.refresh === "in_progress";
   const domain = artifactLibraryDiagnosticDomain(repository);
   const observed = useArtifactValidationDomains(
     [domain], repository?.repositoryRevision.value,
@@ -433,7 +435,7 @@ export function ArtifactLibraryDomain({
   return (
     <DiagnosticDomainFrame
       id={domain.key}
-      state={observation.pending || validating ? "refreshing" : observed.state}
+      state={observation.pending || validating ? "refreshing" : refreshResultPending ? "refresh-result-pending" : observed.state}
     >
       <ObservationControls
         state={
@@ -447,7 +449,8 @@ export function ArtifactLibraryDomain({
               }
             : observation
         }
-        onRefresh={() => observation.refresh()}
+        onRefresh={() => observation.refresh(refreshResultPending ? "observe" : "refresh")}
+        refreshLabel={refreshResultPending ? "Check refresh status" : undefined}
         disabled={validating}
       />
       {repository ? (
@@ -490,9 +493,14 @@ export function ArtifactLibraryDomain({
                 />
               </div>
               <Status
-                label="Catalogue"
+                label={refreshResultPending ? "Last observed catalogue" : "Catalogue"}
                 presentation={cacheStatusPresentation(repository.cache.state)}
               />
+              {repository.cache.integrity === "verified" && <p>Snapshot integrity verified.</p>}
+              {repository.cache.integrity === "inspection_limited" && <p>
+                Catalogue metadata checked. Full snapshot inspection exceeded the automatic inspection limit.
+              </p>}
+              {repository.cache.cacheDiagnostic && <p>{failureCauseLabel(repository.cache.cacheDiagnostic.cause)}.</p>}
               <p>
                 Artifacts: {repository.cache.artifactCount ?? "unknown"} · Age:{" "}
                 {repository.cache.ageSeconds ?? "unknown"}s
@@ -512,16 +520,18 @@ export function ArtifactLibraryDomain({
                     : "Unknown"}
               </p>
               {repository.cache.refresh === "completed" && <p role="status">Catalogue refreshed automatically.</p>}
-              {repository.cache.refresh === "in_progress" && <p role="status">Another Diagnostics request is refreshing the catalogue.</p>}
+              {refreshResultPending && <p role="status">
+                Another Diagnostics request was refreshing the catalogue when this check ran. Check refresh status for its latest outcome.
+              </p>}
               {repository.cache.refresh === "deferred" && <p role="status">
                 The catalogue exceeds the automatic refresh budget. Use Refresh to update it.
               </p>}
               {repository.cache.refresh === "failed" && <p role="alert" className="text-destructive">
                 Automatic catalogue refresh failed.{repository.cache.refreshedAt && <> Last successful refresh <LocalizedTime value={repository.cache.refreshedAt} />.</>}
-                {repository.cache.reason === "rate_limited" && " GitHub rate limited the refresh."}
-                {repository.cache.cacheDiagnostic && <> {failureCauseLabel(repository.cache.cacheDiagnostic.cause)}.</>}
+                {repository.cache.refreshReason === "rate_limited" && " GitHub rate limited the refresh."}
+                {repository.cache.refreshDiagnostic && <> {failureCauseLabel(repository.cache.refreshDiagnostic.cause)}.</>}
               </p>}
-              {!observation.pending && <CatalogueRefreshControls availability={refreshAvailability} onRefreshed={() => observation.refresh(true)} />}
+              {!observation.pending && <CatalogueRefreshControls availability={refreshAvailability} onRefreshed={() => observation.refresh("observe")} />}
             </Card>
           </div>
           <ArtifactValidationAction initial={repository.validation} revision={repository.repositoryRevision.value} disabled={observation.pending} />
@@ -535,7 +545,10 @@ export function ArtifactLibraryDomain({
               repositoryRevision: repository.repositoryRevision.value,
               catalogue: repository.cache.state,
               cacheRevision: repository.cache.revision,
+              cacheRevisionMatches: repository.cache.currentRevisionMatches,
+              snapshotIntegrity: repository.cache.integrity,
               cacheRefresh: repository.cache.refresh,
+              cacheRefreshReason: repository.cache.refreshReason,
               cacheRefreshedAt: repository.cache.refreshedAt,
               artifactCount: repository.cache.artifactCount,
               validation: repository.validation.state,

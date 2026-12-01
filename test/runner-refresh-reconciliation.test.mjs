@@ -13,7 +13,7 @@ Module._load = function (name, ...args) {
   if (name === '@/app/(application)/diagnostics/actions') return {
     refreshRunnerObservation: () => refreshRunner(),
     refreshRuntimeObservation: () => refreshRuntime(),
-    refreshRepositoryObservation: () => refreshRepository(),
+    refreshRepositoryObservation: mode => refreshRepository(mode),
   };
   return load.call(this, name, ...args);
 };
@@ -392,3 +392,35 @@ test('a failed catalogue refresh retires old validation controls and copy eviden
   lacks(current, 'Copy technical details');
   has(current, 'Retry observation');
 });
+
+for (const outcome of ['completed', 'failed', 'deferred']) {
+  test(`the catalogue status check reconciles a concurrent refresh that ${outcome}`, async t => {
+    const copies = clipboard(t);
+    const revision = repository.repositoryRevision.value;
+    const prior = { configured: true, state: 'stale', revision: 'a'.repeat(40), refreshedAt: time, integrity: 'verified' };
+    const tree = await mount(t, control(false), { repositoryResult: { ...repository, cache: { ...prior, refresh: 'in_progress' } } });
+    const library = () => section(tree, 'artifact-library-heading');
+    has(library(), 'Refresh result pending');
+    has(library(), /Last observed catalogue/);
+    has(overall(tree), 'Refresh result pending');
+    await click(library(), 'Copy technical details');
+    assert.equal(copies.at(-1).status, 'pending');
+    assert.equal(copies.at(-1).technical.cacheRevision, prior.revision);
+
+    const request = Promise.withResolvers();
+    const modes = [];
+    refreshRepository = mode => { modes.push(mode); return request.promise; };
+    await click(library(), 'Check refresh status');
+    assert.equal(button(library(), 'Check refresh status').props.disabled, true);
+    has(overall(tree), 'Waiting for required observations.');
+    const cache = { ...prior, refresh: outcome, ...(outcome === 'completed' && { state: 'fresh', revision, refreshedAt: later }) };
+    await act(async () => request.resolve(observe({ ...repository, generatedAt: later, cache }, later)));
+    assert.deepEqual(modes, ['observe']);
+    lacks(overall(tree), 'Refresh result pending');
+    lacks(library(), 'Check refresh status');
+    await click(library(), 'Copy technical details');
+    assert.equal(copies.at(-1).status, outcome === 'completed' ? 'healthy' : 'degraded');
+    assert.equal(copies.at(-1).technical.cacheRefresh, outcome);
+    assert.equal(copies.at(-1).observedAt, later);
+  });
+}

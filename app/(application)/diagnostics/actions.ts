@@ -7,10 +7,10 @@ import { startRuntimeReadiness } from "@/lib/diagnostic-readiness";
 import { getRuntimeCodexRunnerClient } from "@/lib/workflow-services";
 import { generateRepositoryDiagnostics, observeRuntimeDiagnosticAuthority, startRepositoryDiagnostics } from "@/lib/repository-diagnostics";
 
-export async function refreshRepositoryObservation(catalogueAlreadyRefreshed = false) {
+export async function refreshRepositoryObservation(mode: "refresh" | "observe" = "refresh") {
   const session = await requireDiagnosticsAccess();
   return observe(async () => {
-    if (catalogueAlreadyRefreshed) return generateRepositoryDiagnostics(session);
+    if (mode === "observe") return generateRepositoryDiagnostics(session);
     const repository = startRepositoryDiagnostics(session, { refreshCatalogue: true, retryCatalogue: true });
     const [report] = await Promise.all([repository.report, repository.authentication]);
     return report;
