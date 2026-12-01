@@ -1,3 +1,4 @@
+import type { RuntimeExecutionPathObservation, RuntimeReadinessObservation } from "./diagnostic-observations.ts";
 import type { ADTRuntimeDiagnostic } from "./adt-runtime-client.ts";
 import type { RuntimeManagementDiagnostic } from "../adt-runtime/src/runtime-control-contract.ts";
 import type { RunnerAuthEnvironmentDiagnostics } from "./codex-runner-client.ts";
@@ -8,7 +9,7 @@ import { failureCauseLabel } from "./failure-cause-label.ts";
 import { catalogueDiagnosticMessage } from "./catalogue-presentation.ts";
 
 export type DomainKey = "authentication-access" | "artifact-library" | "application-control-plane" | "adt-runtime" | "codex-runner";
-export type DomainState = "healthy" | "degraded" | "failed" | "not-configured";
+export type DomainState = "healthy" | "degraded" | "failed" | "not-configured" | "pending";
 export type DiagnosticCheck = { id: string; label: string; status: DiagnosticStatusPresentation; value?: string; guidance?: string; contributes?:boolean };
 export type DiagnosticDomain = { key: DomainKey; title: string; state: DomainState; checks: DiagnosticCheck[] };
 export type OperationalContributor = { id: string; message: string; href: string };
@@ -38,7 +39,9 @@ export function artifactLibraryDiagnosticChecks(d: RepositoryDiagnostics): Diagn
     { id: "artifact-repository", label: "Artifact repository", status: d.configuration.backend === "invalid" || (d.configuration.backend === "github" && (!d.configuration.owner || !d.configuration.repository)) ? status("Invalid", "negative") : status("Configured", "positive") },
     { id: "repository-revision", label: "Repository revision", status: revisionStatusPresentation(d.repositoryRevision.state), value: d.repositoryRevision.value?.slice(0, 12) },
     { id: "cache-binding", label: "Cache binding", status: configurationStatusPresentation(d.configuration.cacheBinding) },
-    { id: "catalogue-cache", label: "Catalogue/cache", status: cacheStatusPresentation(d.cache.state),
+    { id: "catalogue-cache", label: "Catalogue/cache", status: d.cache.refresh === "in_progress"
+      ? status("Refresh result pending", "neutral")
+      : cacheStatusPresentation(d.cache.state),
       ...(d.cache.cacheDiagnostic ? { value: catalogueDiagnosticMessage(d.cache.cacheDiagnostic) } : {}) },
     { id: "artifact-validation", label: "Content validation", status: validationStatusPresentation(d.validation.state), ...(d.validation.state === "not_run" ? { contributes: false } : {}) },
   ];
@@ -76,8 +79,10 @@ export function runtimeDiagnosticChecks(runtime: ADTRuntimeDiagnostic): Diagnost
   return checks;
 }
 
-export function runtimeManagementChecks(diagnostic?: RuntimeManagementDiagnostic): DiagnosticCheck[] {
-  const unknown = status("Not verified", "warning");
+export function runtimeManagementChecks(diagnostic?: RuntimeManagementDiagnostic, observation?: RuntimeExecutionPathObservation["state"]): DiagnosticCheck[] {
+  const unknown = observation === "authorization_required"
+    ? status("Repository authorization required", "warning", "Sign in again with current repository access, then retry.")
+    : status("Not verified", "warning");
   const management = diagnostic?.management;
   const managementStatus = !management || management.result === "not_configured" ? unknown
     : management.result === "ok" ? status("Available", "positive") : status("Unavailable", "negative",
@@ -93,18 +98,9 @@ export function runtimeManagementChecks(diagnostic?: RuntimeManagementDiagnostic
   return [
     { id: "runtime-management", label: "Management API readiness", status: managementStatus },
     { id: "runtime-workflow-storage", label: "Workflow storage readiness", status: workflowStatus },
-    ...(dependencies?.broker.status === "unavailable" && dependencies.broker.cause ? [{ id: "runtime-repository-broker",
-      label: "Repository credential broker", status: status("Unavailable", "warning", `${failureCauseLabel(dependencies.broker.cause)}.`), contributes: false }] : []),
+    ...(dependencies?.broker.status === "unavailable" ? [{ id: "runtime-repository-broker",
+      label: "Repository credential broker", status: status("Unavailable", "warning", dependencies.broker.cause ? `${failureCauseLabel(dependencies.broker.cause)}.` : undefined), contributes: false }] : []),
   ];
-}
-
-export function withRuntimeManagement(domains: DiagnosticDomain[], diagnostic?: RuntimeManagementDiagnostic): DiagnosticDomain[] {
-  return domains.map(domain => {
-    if (domain.key !== "adt-runtime") return domain;
-    const checks = [...domain.checks.filter(check => check.id !== "runtime-management" && check.id !== "runtime-workflow-storage"),
-      ...runtimeManagementChecks(diagnostic)];
-    return { ...domain, checks, state: checkState(checks) };
-  });
 }
 
 export function authEnvironmentStatusPresentation(auth: RunnerAuthEnvironmentDiagnostics): DiagnosticStatusPresentation {
@@ -241,16 +237,17 @@ export function authenticationDiagnosticDomain(repository: RepositoryAuthenticat
 
 export function artifactLibraryDiagnosticDomain(repository: RepositoryDiagnostics | null) {
   return diagnosticDomain("artifact-library", repository
-    ? artifactLibraryDiagnosticChecks(repository) : [unavailableCheck("artifact-library-diagnostics", "Artifact Library diagnostics")]);
+    ? artifactLibraryDiagnosticChecks(repository) : [unavailableCheck("artifact-library-diagnostics", "Artifact Library diagnostics")],
+  repository?.cache.refresh === "in_progress" ? "pending" : undefined);
 }
 
 export function repositoryDiagnosticDomains(repository: RepositoryDiagnostics | null) {
   return { authentication: authenticationDiagnosticDomain(repository), artifacts: artifactLibraryDiagnosticDomain(repository) };
 }
 
-export function runtimeDiagnosticDomain(runtime?: ADTRuntimeDiagnostic) {
+export function runtimeDiagnosticDomain(runtime?: RuntimeReadinessObservation) {
   const checks = runtime ? runtimeDiagnosticChecks(runtime) : [unavailableCheck("runtime-reachability", "Runtime readiness")];
-  return diagnosticDomain("adt-runtime", [...checks, ...runtimeManagementChecks()]);
+  return diagnosticDomain("adt-runtime", [...checks, ...runtimeManagementChecks(runtime?.executionPath?.diagnostic, runtime?.executionPath?.state)]);
 }
 
 export function runnerDiagnosticDomain(runner?: SafeRunnerDiagnostics) {
@@ -274,6 +271,9 @@ export function operationalOverall(domains: DiagnosticDomain[], pending = 0) {
   if (pending > 0) {
     return { state: "pending" as const, status: status("Checking", "neutral", "Waiting for required observations.") };
   }
+  if (domains.some(domain => domain.state === "pending")) {
+    return { state: "pending" as const, status: status("Refresh result pending", "neutral", "Check the Artifact Library to establish the outcome of the observed catalogue refresh.") };
+  }
   const applicable = domains.filter(domain => domain.state !== "not-configured");
   const state: DomainState = applicable.some(domain => domain.state === "failed") ? "failed" : applicable.some(domain => domain.state === "degraded") ? "degraded" : "healthy";
   return { state, status: state === "healthy" ? status("Healthy", "positive", "All applicable operational domains are healthy.") : state === "degraded" ? status("Degraded", "warning", "One or more applicable domains require attention or could not be verified.") : status("Needs attention", "negative", "One or more applicable operational domains are unavailable or unhealthy.") };
@@ -289,6 +289,6 @@ export function withArtifactValidation(domains: DiagnosticDomain[], validation: 
   return domains.map(domain => {
     if (domain.key !== "artifact-library") return domain;
     const checks = domain.checks.map(check => check.id === "artifact-validation" ? { ...check, status: validationStatusPresentation(validation.state), contributes: validation.state !== "not_run" } : check);
-    return { ...domain, checks, state: checkState(checks) };
+    return { ...domain, checks, state: domain.state === "pending" ? "pending" : checkState(checks) };
   });
 }

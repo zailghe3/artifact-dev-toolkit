@@ -32,7 +32,7 @@ const receipt = z.strictObject({
   cacheDiagnostic: executionFailureEvidenceSchema.optional(),
 });
 
-function AvailableCatalogueRefreshControls() {
+function AvailableCatalogueRefreshControls({ onRefreshed }: { onRefreshed?: () => void }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const router = useRouter();
@@ -50,7 +50,8 @@ function AvailableCatalogueRefreshControls() {
         setError("Repository data is available. " + (result.cacheDiagnostic
           ? catalogueDiagnosticMessage(result.cacheDiagnostic) : "The catalogue cache reported a problem."));
       }
-      router.refresh();
+      if (onRefreshed) onRefreshed();
+      else router.refresh();
     } catch (failure) {
       setError(apiErrorMessage(failure, "Catalogue refresh could not be verified.", "Check the catalogue observation before refreshing again."));
     }
@@ -59,7 +60,7 @@ function AvailableCatalogueRefreshControls() {
   return <div className="space-y-2"><div className="flex flex-wrap gap-2"><button disabled={pending} aria-busy={pending} onClick={() => refresh()} className={buttonStyles.primary}><PendingButtonContent pending={pending}>{pending ? "Refreshing…" : "Refresh"}</PendingButtonContent></button><button disabled={pending} aria-busy={pending} onClick={() => refresh(true)} className={buttonStyles.secondary}><PendingButtonContent pending={pending}>{pending?"Rebuilding…":"Full rebuild"}</PendingButtonContent></button></div>{error ? <p role="alert" className="text-sm font-semibold text-red-700 dark:text-red-300">{error}</p> : null}</div>;
 }
 
-export function CatalogueRefreshControls({ availability }: { availability: CatalogueRefreshAvailability }) {
+export function CatalogueRefreshControls({ availability, onRefreshed }: { availability: CatalogueRefreshAvailability; onRefreshed?: () => void }) {
   if (!availability.available) return <p className="rounded-xl bg-slate-100 p-3 text-sm font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200">{guidance[availability.reason]}</p>;
-  return <AvailableCatalogueRefreshControls />;
+  return <AvailableCatalogueRefreshControls onRefreshed={onRefreshed} />;
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowUp, GitBranch, History, MessageSquarePlus, Pencil, Pin, Search } from "lucide-react";
+import { ArrowUp, GitBranch, History, MessageSquarePlus, Pencil, Pin, Search, Settings } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
@@ -66,7 +66,7 @@ function ConversationHistory({ view, id, refresh }: { view: ConversationView; id
   const [targetError, setTargetError] = useState("");
   const [list, setList] = useState<ConversationList>();
   const [error, setError] = useState("");
-  const [mobileOpen, setMobileOpen] = useState(!id);
+  const [mobileOpen, setMobileOpen] = useState(false);
   const [more, setMore] = useState(false);
   const queryRef = useRef(query);
   const requestRef = useRef<AbortController>(null);
@@ -112,8 +112,8 @@ function ConversationHistory({ view, id, refresh }: { view: ConversationView; id
     } finally { setMore(false); }
   }
 
-  return <aside aria-label="Conversation history" className="min-w-0 border-b border-border bg-muted/30 lg:border-r lg:border-b-0">
-    <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+  return <aside aria-label="Conversation history" className="relative flex min-h-0 min-w-0 flex-col border-b border-border bg-muted/30 lg:border-r lg:border-b-0">
+    <div className="flex shrink-0 items-center justify-between gap-2 px-3 py-1.5">
       <button type="button" className={`${buttonStyles.subtle} lg:hidden`} aria-expanded={mobileOpen} aria-controls="conversation-history"
         onClick={() => setMobileOpen(value => !value)}><History className="size-4" aria-hidden="true" />History</button>
       <h2 className="hidden text-sm font-semibold lg:block">History</h2>
@@ -121,14 +121,14 @@ function ConversationHistory({ view, id, refresh }: { view: ConversationView; id
         <MessageSquarePlus className="size-4" aria-hidden="true" />New conversation
       </Link>
     </div>
-    <div id="conversation-history" className={`${mobileOpen ? "block" : "hidden"} px-3 pb-3 lg:block`}>
+    <div id="conversation-history" className={`${mobileOpen ? "flex" : "hidden"} adt-conversation-history min-h-0 flex-1 flex-col px-3 pb-3 lg:flex`}>
       <label className="relative block">
         <span className="sr-only">Search conversations</span>
         <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
         <input type="search" className="adt-field pl-8" placeholder="Search conversations" value={query} maxLength={120}
           onChange={event => { queryRef.current = event.target.value; setQuery(event.target.value); }} />
       </label>
-      <details className="mt-2 text-sm">
+      <details className="mt-2 max-h-[45%] shrink-0 overflow-y-auto text-sm">
         <summary className="cursor-pointer text-muted-foreground">Filters</summary>
         <div className="mt-2 grid gap-2">
           <label>History<select className="adt-field" value={filters.state ?? "current"}
@@ -152,7 +152,7 @@ function ConversationHistory({ view, id, refresh }: { view: ConversationView; id
       {error ? <p className="mt-3 text-sm text-destructive" role="alert">{error}</p> : !list
         ? <ContentLoading label="Loading conversations" rows={2} />
         : list.items.length === 0 && <p className="px-1 pt-4 text-sm text-muted-foreground">{query ? "No matching conversations." : "No conversations yet."}</p>}
-      <nav aria-label="Saved conversations" className="mt-2 max-h-64 overflow-y-auto lg:max-h-[calc(100dvh-19rem)]">
+      <nav aria-label="Saved conversations" tabIndex={0} className="relative mt-2 min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <ul className="space-y-0.5">
           {list?.items.map(item => <li key={item.id}>
             <Link href={conversationHref(view, item.id, undefined, item.match)} onNavigate={() => setMobileOpen(false)}
@@ -471,7 +471,12 @@ function ConversationThread({ view, id, preselected, draftScope, focus, onChange
     if (!turn) return;
     const element = (focus.sectionId && document.getElementById(`section-${turn.runId}-${focus.sectionId}`)) ||
       document.getElementById(`turn-${turn.id}`);
-    if (element) { didFocus.current = true; element.scrollIntoView({ block: "start" }); }
+    const timeline = pane.current;
+    if (element && timeline?.contains(element)) {
+      didFocus.current = true;
+      const offset = element.getBoundingClientRect().top - timeline.getBoundingClientRect().top;
+      timeline.scrollTop += offset;
+    }
   }, [data, focus]);
 
   function remember(submission?: ConversationSubmission) {
@@ -601,7 +606,7 @@ function ConversationThread({ view, id, preselected, draftScope, focus, onChange
 
   const earlier = data?.earlier;
   const turns = data?.turns ?? [];
-  return <section aria-label="Conversation" className="flex h-[max(26rem,calc(100dvh-12rem))] min-w-0 flex-col lg:h-[max(38rem,calc(100dvh-12rem))]">
+  return <section aria-label="Conversation" className="adt-conversation-thread flex min-h-0 min-w-0 flex-col">
     {id && data && <header className="flex min-w-0 items-center justify-between gap-2 border-b border-border px-4 py-2.5 sm:px-6">
       {rename === undefined ? <>
         <div className="min-w-0 flex-1">
@@ -643,16 +648,16 @@ function ConversationThread({ view, id, preselected, draftScope, focus, onChange
         <button type="button" className={buttonStyles.subtle} onClick={() => setRename(undefined)} disabled={renaming}>Cancel</button>
       </form>}
     </header>}
-    <div ref={pane} role="region" aria-label="Message timeline" tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain focus-visible:outline-ring"
+    <div ref={pane} role="region" aria-label="Message timeline" tabIndex={0} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain focus-visible:outline-ring"
       onScroll={event => { const { scrollTop, scrollHeight, clientHeight } = event.currentTarget; pinnedToBottom.current = scrollHeight - scrollTop - clientHeight < 96; }}>
       <div className="mx-auto w-full max-w-3xl px-4 py-5 sm:px-6">
-        {loadError && <p role="alert" className="rounded-lg border border-destructive/30 p-3 text-sm">{loadError}{id &&
+        {loadError && <p role="alert" className="rounded-lg border border-destructive/30 p-3 text-sm">{loadError}{advisor && !id && <> <Link className="underline" href="/settings#advisor">Review Advisor configuration</Link>.</>}{id &&
           <button type="button" className={buttonStyles.subtle} onClick={() => void reload()}>Refresh</button>}</p>}
         {id && !data && !loadError && <ContentLoading label="Loading conversation" rows={3} />}
         {!id && <div className="mx-auto max-w-md py-10 text-center sm:py-20">
           <h2 className="text-2xl font-semibold tracking-tight">{advisor ? "Ask Advisor" : "Start a conversation"}</h2>
           {targets && targets.length === 0 && <p className="mt-3 text-sm text-muted-foreground">
-            {advisor ? <>The repository has no <code>advisor</code> Workflow. <Link className="underline" href="/workflows/definitions">Open Workflow definitions</Link>.</>
+            {advisor ? <>The repository has no <code>advisor</code> Workflow. <Link className="underline" href="/settings#advisor">Configure Advisor</Link>.</>
               : <>Create an <Link href="/workflows/agents" className="underline">Agent</Link> or <Link href="/workflows/definitions" className="underline">Workflow</Link> before sending a message.</>}
           </p>}
           {selectedTarget && <p className="mt-2 text-sm text-muted-foreground">{selectedTarget.name} · {selectedTarget.kind === "agent" ? "Agent" : "Workflow"}</p>}
@@ -689,8 +694,9 @@ function ConversationThread({ view, id, preselected, draftScope, focus, onChange
         </div>
       </div>
     </div>
-    {(!id || data) && <form onSubmit={send} className="border-t border-border bg-background px-3 py-3 sm:px-6">
+    {(!id || data) && <form onSubmit={send} className="shrink-0 border-t border-border bg-background px-3 py-2 sm:px-6">
       <div className="mx-auto flex max-w-3xl flex-col gap-2">
+        <div className="adt-composer-options relative grid gap-1.5 overflow-y-auto overscroll-contain">
         {!id && !advisor && <label className="max-w-md text-sm font-medium">Agent or Workflow
           <select className="adt-field" value={target} disabled={Boolean(pending) || !targets}
             onChange={event => { setSettings(undefined); setTarget(event.target.value); }}>
@@ -707,10 +713,11 @@ function ConversationThread({ view, id, preselected, draftScope, focus, onChange
         <ConversationReferences options={references} add={addReference} remove={index => setReferences(previous => previous.filter((_, i) => i !== index))}
           disabled={Boolean(pending) || sending} />
         {exactTurns.length > 0 && <p className="text-xs text-muted-foreground">{exactTurns.length} exact {exactTurns.length === 1 ? "exchange" : "exchanges"} selected for the next message.</p>}
+        </div>
         <div className="flex min-w-0 items-end gap-2 rounded-xl border border-border bg-card px-2 py-1.5 focus-within:ring-2 focus-within:ring-ring">
           <label className="min-w-0 flex-1">
             <span className="sr-only">{id ? "Follow-up message" : "Message"}</span>
-            <textarea className="block max-h-72 min-h-12 w-full resize-y rounded-lg bg-transparent px-2 py-2 text-sm outline-none"
+            <textarea className="adt-composer-input block min-h-10 w-full resize-y rounded-lg bg-transparent px-2 py-1.5 text-base outline-none sm:text-sm"
               rows={2} maxLength={65_536} value={pending?.message ?? message} onChange={event => setDraft(event.target.value)}
               disabled={Boolean(pending) || waitingForLaunch || Boolean(active)} placeholder={active ? "Current turn in progress" : id ? "Ask a follow-up…" : "Enter a message…"}
               onKeyDown={event => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) event.currentTarget.form?.requestSubmit(); }} />
@@ -733,12 +740,15 @@ export function ConversationWorkspace({ view, id, preselected, draftScope, focus
   const [refresh, setRefresh] = useState(0);
   const refreshHistory = useCallback(() => setRefresh(value => value + 1), []);
   const advisor = view === "/advisor";
-  return <div className="mx-auto max-w-[90rem]">
-    <header className="mb-4 flex flex-wrap items-center justify-between gap-2">
+  return <div className="mx-auto flex min-h-0 w-full max-w-[90rem] flex-1 flex-col">
+    <header className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-x-3">
       <h1 className="text-2xl font-semibold tracking-tight">{advisor ? "Advisor" : "Conversations"}</h1>
-      <Link className={buttonStyles.subtle} href={advisor ? "/advisor/knowledge" : "/workflows/runs"}>{advisor ? "Knowledge library" : "Run history"}</Link>
+      <div className="flex flex-wrap gap-x-1">
+        <Link className={buttonStyles.subtle} href={advisor ? "/advisor/knowledge" : "/workflows/runs"}>{advisor ? "Knowledge library" : "Run history"}</Link>
+        {advisor && <Link className={buttonStyles.subtle} href="/settings#advisor"><Settings className="size-4" aria-hidden="true" />Configure Advisor</Link>}
+      </div>
     </header>
-    <div className="grid min-w-0 overflow-hidden rounded-xl border border-border bg-background lg:grid-cols-[16rem_minmax(0,1fr)] xl:grid-cols-[18rem_minmax(0,1fr)]">
+    <div className="adt-conversation-workspace grid min-h-0 min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)] rounded-xl border border-border bg-background lg:grid-cols-[16rem_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] xl:grid-cols-[18rem_minmax(0,1fr)]">
       <ConversationHistory view={view} id={id} refresh={refresh} />
       <ConversationThread key={id ? `${id}:${focus?.turnId ?? ""}:${focus?.sectionId ?? ""}` : (preselected ? targetKey(preselected) : "new")}
         view={view} id={id} preselected={preselected} focus={focus} draftScope={draftScope} onChanged={refreshHistory} />

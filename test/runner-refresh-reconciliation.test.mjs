@@ -13,13 +13,12 @@ Module._load = function (name, ...args) {
   if (name === '@/app/(application)/diagnostics/actions') return {
     refreshRunnerObservation: () => refreshRunner(),
     refreshRuntimeObservation: () => refreshRuntime(),
-    refreshRepositoryObservation: () => refreshRepository(),
+    refreshRepositoryObservation: mode => refreshRepository(mode),
   };
   return load.call(this, name, ...args);
 };
 const { ArtifactLibraryDomain, AuthenticationDomain, DiagnosticsOverall, RunnerDomain, RuntimeDomain } = require('../components/DiagnosticsDomains.tsx');
 const { DiagnosticsObservations } = require('../components/DiagnosticsObservations.tsx');
-const { RuntimeDiagnosticProvider } = require('../components/ADTRuntimeExecutionPathDiagnostic.tsx');
 Module._load = load;
 
 const time = '2026-11-26T12:00:00.000Z';
@@ -94,10 +93,10 @@ function lacks(node, text) {
   assert.equal(matchingText(node, text).length, 0, `Unexpected text ${text}`);
 }
 
-async function mount(t, initialControl, { repositoryResult = repository } = {}) {
+async function mount(t, initialControl, { repositoryResult = repository, runtimeResult = runtime } = {}) {
   const observations = {
     runner: Promise.resolve(observe(runner(initialControl))),
-    runtime: Promise.resolve(observe(runtime)),
+    runtime: Promise.resolve(observe(runtimeResult)),
     repository: Promise.resolve(observe(repositoryResult)),
   };
   const authentication = Promise.resolve(observe(repository));
@@ -105,7 +104,7 @@ async function mount(t, initialControl, { repositoryResult = repository } = {}) 
   let tree;
   await act(async () => {
     tree = create(React.createElement(DiagnosticsObservations, null,
-      React.createElement(RuntimeDiagnosticProvider, null,
+      React.createElement(React.Fragment, null,
         React.createElement(DiagnosticsOverall, props),
         React.createElement(AuthenticationDomain, { initial: authentication }),
         React.createElement(ArtifactLibraryDomain, { initial: observations.repository }),
@@ -153,7 +152,7 @@ test('passive Runner refreshes reconcile external stop, resume, and a structured
   refreshRunner = () => { passiveReads++; return pending.promise; };
   await click(runnerSection(tree), 'Refresh observation');
   has(overall(tree), 'Waiting for required observations.');
-  has(runtimeSection(tree), 'Test execution path');
+  has(runtimeSection(tree), 'Management API readiness');
   has(section(tree, 'artifact-library-heading'), 'Catalogue health');
   assert.equal(passiveReads, 1);
   await act(async () => { pending.resolve(observe(runner(control(true, later)), later)); });
@@ -349,24 +348,36 @@ test('the independently confirmed authorization remains available when the initi
   lacks(overall(tree), 'Authentication & access: Authentication diagnostics is unavailable.');
 });
 
-test('a delayed active Runtime response cannot re-verify an earlier readiness observation', async t => {
-  const active = Promise.withResolvers();
-  const calls = mockFetch(t, () => active.promise);
+test('a Runtime retry replaces infrastructure and execution-path evidence together', async t => {
+  const calls = mockFetch(t, () => assert.fail('Runtime readiness uses one scoped server observation'));
   const copies = clipboard(t);
-  const tree = await mount(t, control(false));
-  await click(runtimeSection(tree), 'Test execution path');
-  refreshRuntime = async () => observe({ ...runtime, runtimeRevision: 'd'.repeat(40) }, later);
-  await click(runtimeSection(tree), 'Refresh observation');
   const probe = { requestId: 'd'.repeat(32), stage: 'complete', result: 'ok', authenticated: true,
     protocolCompatible: true, noncePersisted: true, accepted: true, dispatched: true, elapsedMs: 5 };
   const dependencies = Object.fromEntries(['postgres', 'checkpoints', 'workflow', 'broker'].map(key => [key, { status: 'available' }]));
-  await act(async () => { active.resolve(Response.json({ schema: 'adt.runtime-management.v1', management: probe, workflowHistory: probe, dependencies })); });
-  has(runtimeSection(tree), 'The previous management check belongs to an earlier Runtime observation. Test the execution path to verify it again.');
+  const diagnostic = { schema: 'adt.runtime-management.v1', management: probe, workflowHistory: probe, dependencies };
+  const tree = await mount(t, control(false), {
+    runtimeResult: { ...runtime, executionPath: { state: 'observed', diagnostic, observedAt: time } },
+  });
+  has(runtimeSection(tree), 'Verified');
+  const issued = Promise.withResolvers();
+  let count = 0;
+  refreshRuntime = () => { count++; return issued.promise; };
+  await click(runtimeSection(tree), 'Refresh observation');
+  await click(runtimeSection(tree), 'Refresh observation');
+  assert.equal(count, 1);
+  has(overall(tree), 'Waiting for required observations.');
+  lacks(runtimeSection(tree), 'Copy technical details');
+  await act(async () => issued.resolve(observe({
+    ...runtime, runtimeRevision: 'd'.repeat(40), executionPath: { state: 'authorization_required', observedAt: later },
+  }, later)));
+  lacks(runtimeSection(tree), 'Verified');
+  has(runtimeSection(tree), 'Repository authorization required');
   await click(runtimeSection(tree), 'Copy technical details');
   assert.equal(copies.at(-1).technical.runtimeRevision, 'd'.repeat(40));
   assert.equal(copies.at(-1).technical.workflowStorageReadiness, 'not_verified');
   assert.equal(copies.at(-1).technical.managementDiagnostic, undefined);
-  assert.equal(calls.length, 1);
+  assert.equal(copies.at(-1).technical.executionPath, 'authorization_required');
+  assert.equal(calls.length, 0);
 });
 
 test('a failed catalogue refresh retires old validation controls and copy evidence', async t => {
@@ -381,3 +392,35 @@ test('a failed catalogue refresh retires old validation controls and copy eviden
   lacks(current, 'Copy technical details');
   has(current, 'Retry observation');
 });
+
+for (const outcome of ['completed', 'failed', 'deferred']) {
+  test(`the catalogue status check reconciles a concurrent refresh that ${outcome}`, async t => {
+    const copies = clipboard(t);
+    const revision = repository.repositoryRevision.value;
+    const prior = { configured: true, state: 'stale', revision: 'a'.repeat(40), refreshedAt: time, integrity: 'verified' };
+    const tree = await mount(t, control(false), { repositoryResult: { ...repository, cache: { ...prior, refresh: 'in_progress' } } });
+    const library = () => section(tree, 'artifact-library-heading');
+    has(library(), 'Refresh result pending');
+    has(library(), /Last observed catalogue/);
+    has(overall(tree), 'Refresh result pending');
+    await click(library(), 'Copy technical details');
+    assert.equal(copies.at(-1).status, 'pending');
+    assert.equal(copies.at(-1).technical.cacheRevision, prior.revision);
+
+    const request = Promise.withResolvers();
+    const modes = [];
+    refreshRepository = mode => { modes.push(mode); return request.promise; };
+    await click(library(), 'Check refresh status');
+    assert.equal(button(library(), 'Check refresh status').props.disabled, true);
+    has(overall(tree), 'Waiting for required observations.');
+    const cache = { ...prior, refresh: outcome, ...(outcome === 'completed' && { state: 'fresh', revision, refreshedAt: later }) };
+    await act(async () => request.resolve(observe({ ...repository, generatedAt: later, cache }, later)));
+    assert.deepEqual(modes, ['observe']);
+    lacks(overall(tree), 'Refresh result pending');
+    lacks(library(), 'Check refresh status');
+    await click(library(), 'Copy technical details');
+    assert.equal(copies.at(-1).status, outcome === 'completed' ? 'healthy' : 'degraded');
+    assert.equal(copies.at(-1).technical.cacheRefresh, outcome);
+    assert.equal(copies.at(-1).observedAt, later);
+  });
+}

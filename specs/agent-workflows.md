@@ -34,6 +34,8 @@
 - Semantic edges determine execution independently of node ordering and visual placement.
 - Layout positions, viewport state, and edge waypoints never alter execution order, topology, handoff, authority, limits, or results.
 - Semantic and layout mutations are persisted separately and use revision-aware Git writes.
+- Users can find and add supported graphical blocks through a grouped palette and inspect block settings in collapsible cards.
+- Collapsing a card retains its values and leaves configuration problems discoverable.
 - Authoring/import helpers may transfer safe Workflow semantics and presentation data, but never persist automatically or bypass normal validation.
 - Imported drafts cannot overwrite an existing Workflow without going through normal identity and persistence rules.
 - Clipboard/authoring formats are documented in [Workflow text authoring](../docs/workflow-text-authoring.md).

@@ -1,9 +1,13 @@
 "use client";
 
+import { Suspense, use } from "react";
+import type { ADTRuntimeDiagnostic } from "@/lib/adt-runtime-client";
+import type { InfrastructureFreshnessSnapshot } from "@/lib/infrastructure-freshness";
+
 import { CodexRunnerAdvancedDiagnostics } from "@/components/CodexRunnerAdvancedDiagnostics";
 import { CodexRunnerOperationalStatus } from "@/components/CodexRunnerOperationalStatus";
 import { DiagnosticCopyActions } from "@/components/DiagnosticCopyActions";
-import { ADTRuntimeExecutionPathDiagnostic, useRuntimeDiagnosticDomains } from "@/components/ADTRuntimeExecutionPathDiagnostic";
+import { ADTRuntimeExecutionPathDiagnostic } from "@/components/ADTRuntimeExecutionPathDiagnostic";
 import { ArtifactValidationAction, ArtifactValidationCopyActions, useArtifactValidationDomains, useArtifactValidationPending } from "@/components/ArtifactValidationAction";
 import { ApplicationControlPlaneDiagnostics } from "@/components/ApplicationControlPlaneDiagnostics";
 import { CodexRunnerTestDiagnostic } from "@/components/CodexRunnerTestDiagnostic";
@@ -71,6 +75,7 @@ const domainBadges = {
   degraded: { label: "Degraded", tone: "warning" },
   "not-configured": { label: "Not configured", tone: "neutral" },
   pending: { label: "Checking", tone: "neutral" },
+  "refresh-result-pending": { label: "Refresh result pending", tone: "neutral" },
   refreshing: { label: "Refreshing", tone: "neutral" },
 } as const;
 
@@ -130,7 +135,7 @@ export function DiagnosticDomainFrame({
   children,
 }: {
   id: DomainKey;
-  state: DomainState | "pending" | "refreshing";
+  state: DomainState | "refreshing" | "refresh-result-pending";
   children: React.ReactNode;
 }) {
   return (
@@ -221,19 +226,18 @@ export function DiagnosticsOverall({
   const runner = useDiagnosticObservation("runner", observations.runner);
   const access = useAuthenticationObservation(authentication);
   const control = useRunnerControl(runner.original);
-  const domains = useRuntimeDiagnosticDomains(useArtifactValidationDomains([
+  const domains = useArtifactValidationDomains([
     authenticationDiagnosticDomain(access.result.value),
     artifactLibraryDiagnosticDomain(repository.result.value),
     controlPlaneDiagnosticDomain(deploymentConfigured),
     runtimeDiagnosticDomain(runtime.result.value ?? undefined),
     runnerDiagnosticDomain(withCurrentRunnerControl(runner.result.value, control.current)),
-  ], repository.result.value?.repositoryRevision.value), runtime.result);
-  const validationPending = useArtifactValidationPending();
-  const pending = [repository.pending, runtime.pending, runner.pending, control.action, validationPending].filter(Boolean).length;
+  ], repository.result.value?.repositoryRevision.value);
+  const pending = [repository.pending, runtime.pending, runner.pending, control.action].filter(Boolean).length;
   const observedAt = [
     access.result.observedAt,
     repository.result.observedAt,
-    runtime.result.observedAt,
+    runtime.result.value?.executionPath?.observedAt ?? runtime.result.observedAt,
     runner.result.observedAt,
     control.observedAt,
   ]
@@ -402,6 +406,13 @@ export function AuthenticationDomain({
   );
 }
 
+export function ArtifactCataloguePending({ started }: { started: Promise<boolean> }) {
+  const refreshing = use(started);
+  return <DiagnosticDomainFrame id="artifact-library" state={refreshing ? "refreshing" : "pending"}>
+    <p className="mt-3 text-sm text-muted-foreground" role="status">{refreshing ? "Refreshing catalogue…" : "Checking repository and catalogue…"}</p>
+  </DiagnosticDomainFrame>;
+}
+
 export function ArtifactLibraryDomain({
   initial,
 }: {
@@ -409,6 +420,7 @@ export function ArtifactLibraryDomain({
 }) {
   const observation = useDiagnosticObservation("repository", initial);
   const repository = observation.result.value;
+  const refreshResultPending = repository?.cache.refresh === "in_progress";
   const domain = artifactLibraryDiagnosticDomain(repository);
   const observed = useArtifactValidationDomains(
     [domain], repository?.repositoryRevision.value,
@@ -423,7 +435,7 @@ export function ArtifactLibraryDomain({
   return (
     <DiagnosticDomainFrame
       id={domain.key}
-      state={observation.pending || validating ? "refreshing" : observed.state}
+      state={observation.pending || validating ? "refreshing" : refreshResultPending ? "refresh-result-pending" : observed.state}
     >
       <ObservationControls
         state={
@@ -437,7 +449,8 @@ export function ArtifactLibraryDomain({
               }
             : observation
         }
-        onRefresh={() => observation.refresh()}
+        onRefresh={() => observation.refresh(refreshResultPending ? "observe" : "refresh")}
+        refreshLabel={refreshResultPending ? "Check refresh status" : undefined}
         disabled={validating}
       />
       {repository ? (
@@ -480,9 +493,14 @@ export function ArtifactLibraryDomain({
                 />
               </div>
               <Status
-                label="Catalogue"
+                label={refreshResultPending ? "Last observed catalogue" : "Catalogue"}
                 presentation={cacheStatusPresentation(repository.cache.state)}
               />
+              {repository.cache.integrity === "verified" && <p>Snapshot integrity verified.</p>}
+              {repository.cache.integrity === "inspection_limited" && <p>
+                Catalogue metadata checked. Full snapshot inspection exceeded the automatic inspection limit.
+              </p>}
+              {repository.cache.cacheDiagnostic && <p>{failureCauseLabel(repository.cache.cacheDiagnostic.cause)}.</p>}
               <p>
                 Artifacts: {repository.cache.artifactCount ?? "unknown"} · Age:{" "}
                 {repository.cache.ageSeconds ?? "unknown"}s
@@ -501,7 +519,19 @@ export function ArtifactLibraryDomain({
                     ? "No"
                     : "Unknown"}
               </p>
-              {!observation.pending && <CatalogueRefreshControls availability={refreshAvailability} />}
+              {repository.cache.refresh === "completed" && <p role="status">Catalogue refreshed automatically.</p>}
+              {refreshResultPending && <p role="status">
+                Another Diagnostics request was refreshing the catalogue when this check ran. Check refresh status for its latest outcome.
+              </p>}
+              {repository.cache.refresh === "deferred" && <p role="status">
+                The catalogue exceeds the automatic refresh budget. Use Refresh to update it.
+              </p>}
+              {repository.cache.refresh === "failed" && <p role="alert" className="text-destructive">
+                Automatic catalogue refresh failed.{repository.cache.refreshedAt && <> Last successful refresh <LocalizedTime value={repository.cache.refreshedAt} />.</>}
+                {repository.cache.refreshReason === "rate_limited" && " GitHub rate limited the refresh."}
+                {repository.cache.refreshDiagnostic && <> {failureCauseLabel(repository.cache.refreshDiagnostic.cause)}.</>}
+              </p>}
+              {!observation.pending && <CatalogueRefreshControls availability={refreshAvailability} onRefreshed={() => observation.refresh("observe")} />}
             </Card>
           </div>
           <ArtifactValidationAction initial={repository.validation} revision={repository.repositoryRevision.value} disabled={observation.pending} />
@@ -515,6 +545,11 @@ export function ArtifactLibraryDomain({
               repositoryRevision: repository.repositoryRevision.value,
               catalogue: repository.cache.state,
               cacheRevision: repository.cache.revision,
+              cacheRevisionMatches: repository.cache.currentRevisionMatches,
+              snapshotIntegrity: repository.cache.integrity,
+              cacheRefresh: repository.cache.refresh,
+              cacheRefreshReason: repository.cache.refreshReason,
+              cacheRefreshedAt: repository.cache.refreshedAt,
               artifactCount: repository.cache.artifactCount,
               validation: repository.validation.state,
               validCount: repository.validation.validCount,
@@ -537,9 +572,11 @@ export function ArtifactLibraryDomain({
 export function ControlPlaneDomain({
   deployment,
   observedAt,
+  freshness,
 }: {
   deployment: DeploymentMetadata | null;
   observedAt: string;
+  freshness: Promise<InfrastructureFreshnessSnapshot>;
 }) {
   const domain = controlPlaneDiagnosticDomain(!!deployment);
   const deployed = deployment ? getDeploymentDisplayModel(deployment) : null;
@@ -568,7 +605,9 @@ export function ControlPlaneDomain({
           </Card>
         ) : null}
       </div>
+      <Suspense fallback={<p className="mt-3 text-sm text-muted-foreground" role="status">Checking infrastructure freshness…</p>}>
       <ApplicationControlPlaneDiagnostics
+        initial={freshness}
         observedAt={observedAt}
         deployment={{
           revision: deployment?.commitSha,
@@ -576,25 +615,42 @@ export function ControlPlaneDomain({
           deployedAt: deployment?.deployedAt,
         }}
       />
+      </Suspense>
     </DiagnosticDomainFrame>
   );
+}
+
+function runtimeInfrastructureReadiness(runtime: ADTRuntimeDiagnostic | null) {
+  return runtime?.readinessAccepted ? "available"
+    : runtime?.httpStatus && runtime.authenticationAccepted === null ? "not_verified" : "unavailable";
+}
+
+function RuntimeInfrastructureStatus({ runtime }: { runtime: ADTRuntimeDiagnostic | null }) {
+  const readiness = runtimeInfrastructureReadiness(runtime);
+  return <div className="mt-4 rounded-lg border border-border p-4">
+    <Status label="Infrastructure readiness" presentation={readiness === "available"
+      ? { label: "Available", tone: "positive" } : readiness === "unavailable"
+        ? { label: "Unavailable", tone: "negative" } : { label: "Not verified", tone: "warning" }} />
+  </div>;
+}
+
+export function RuntimeInfrastructurePending({ initial }: { initial: Promise<Observation<ADTRuntimeDiagnostic>> }) {
+  const runtime = use(initial);
+  return <DiagnosticDomainFrame id="adt-runtime" state="pending">
+    <RuntimeInfrastructureStatus runtime={runtime.value} />
+    <p className="mt-3 text-sm text-muted-foreground" role="status">Checking Runtime execution path…</p>
+  </DiagnosticDomainFrame>;
 }
 
 export function RuntimeDomain({ initial }: { initial: DiagnosticObservations["runtime"] }) {
   const observation = useDiagnosticObservation("runtime", initial);
   const runtime = observation.result.value;
   const domain = runtimeDiagnosticDomain(runtime ?? undefined);
-  const state = useRuntimeDiagnosticDomains([domain], observation.result)[0].state;
-  const infrastructureReadiness = runtime?.readinessAccepted ? "available"
-    : runtime?.httpStatus && runtime.authenticationAccepted === null ? "not_verified" : "unavailable";
+  const infrastructureReadiness = runtimeInfrastructureReadiness(runtime);
   return (
-    <DiagnosticDomainFrame id={domain.key} state={observation.pending ? "refreshing" : state}>
+    <DiagnosticDomainFrame id={domain.key} state={observation.pending ? "refreshing" : domain.state}>
       <ObservationControls state={observation} onRefresh={() => observation.refresh()} />
-      <div className="mt-4 rounded-lg border border-border p-4">
-        <Status label="Infrastructure readiness" presentation={infrastructureReadiness === "available"
-          ? { label: "Available", tone: "positive" } : infrastructureReadiness === "unavailable"
-            ? { label: "Unavailable", tone: "negative" } : { label: "Not verified", tone: "warning" }} />
-      </div>
+      <RuntimeInfrastructureStatus runtime={runtime} />
       {runtime && (
         <details className="mt-4 adt-panel">
           <summary className="cursor-pointer font-semibold">Readiness details</summary>
@@ -603,7 +659,7 @@ export function RuntimeDomain({ initial }: { initial: DiagnosticObservations["ru
           </div>
         </details>
       )}
-      <ADTRuntimeExecutionPathDiagnostic domain={domain} scope={observation.result} report={{
+      <ADTRuntimeExecutionPathDiagnostic observation={runtime?.executionPath} refreshing={observation.pending} report={{
         domain: "adt-runtime", observedAt: observation.result.observedAt, state: domain.state, infrastructureReadiness,
         configured: runtime?.configured ?? false, reachable: runtime?.reachable ?? false,
         authenticationAccepted: runtime?.authenticationAccepted ?? null, protocolCompatible: runtime?.protocolCompatible ?? false,

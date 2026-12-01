@@ -278,18 +278,73 @@ select:focus-visible {
   }
 
   .adt-page {
-    padding: 1.5rem max(1rem, env(safe-area-inset-right)) 2.5rem max(1rem, env(safe-area-inset-left));
+    padding: .875rem max(1rem, env(safe-area-inset-right)) 2rem max(1rem, env(safe-area-inset-left));
     overflow-wrap: anywhere;
   }
 
   @media (min-width: 40rem) {
-    .adt-page { padding: 2rem 1.5rem 3rem; }
+    .adt-page { padding: 1rem max(1.5rem, env(safe-area-inset-right)) 2rem max(1.5rem, env(safe-area-inset-left)); }
     .adt-topbar { padding-inline: 1.5rem; }
   }
 
   @media (min-width: 80rem) {
     .adt-page { padding-inline: 2rem; }
     .adt-topbar { padding-inline: 2rem; }
+  }
+
+  .adt-shell-body {
+    @apply flex min-h-0 flex-col;
+  }
+
+  .adt-shell-body > main {
+    flex: 1;
+  }
+
+  .adt-shell-conversation {
+    height: var(--conversation-viewport, 100dvh);
+    min-height: 23rem;
+  }
+
+  .adt-shell-conversation .adt-topbar {
+    flex: none;
+  }
+
+  .adt-shell-conversation .adt-page {
+    @apply flex min-h-0 flex-col;
+    padding-block: .5rem;
+  }
+
+  .adt-shell-conversation .adt-deployment-footer {
+    padding-bottom: max(.375rem, env(safe-area-inset-bottom));
+  }
+
+  .adt-conversation-workspace,
+  .adt-conversation-thread {
+    container-type: size;
+  }
+
+  .adt-composer-options {
+    max-height: min(13rem, 34cqh);
+    scrollbar-gutter: stable;
+  }
+
+  .adt-composer-input {
+    max-height: max(3rem, min(12rem, 25cqh));
+  }
+
+  @media (max-width: 63.999rem) {
+    .adt-conversation-history {
+      @apply absolute inset-x-0 top-full z-20 rounded-b-lg border border-border bg-background pt-2 shadow-lg;
+      height: min(20rem, 70cqh);
+    }
+  }
+
+  .adt-rail-children {
+    @apply my-1.5 space-y-0.5 border-l border-border pl-0.5;
+  }
+
+  .adt-rail-children .adt-nav-action svg {
+    @apply size-3.5;
   }
 
   .adt-nav-action {
@@ -310,6 +365,14 @@ select:focus-visible {
 
   .adt-menu-item {
     @apply flex cursor-default select-none items-center gap-2 rounded-md px-2 py-2 text-sm outline-none data-highlighted:bg-accent data-highlighted:text-accent-foreground;
+  }
+
+  .adt-workflow-tile:not(:disabled):hover {
+    @apply brightness-95 dark:brightness-125;
+  }
+
+  .workflow-graph .react-flow__node.selected > div {
+    @apply ring-2 ring-ring ring-offset-2 ring-offset-background;
   }
 
   .workflow-graph {

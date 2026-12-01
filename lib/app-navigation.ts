@@ -11,6 +11,7 @@ export const primaryNavigation = [
   { label: "Workflows", href: "/workflows", match: ["/workflows", "/tools", "/security"] },
   { label: "Artifacts", href: "/", match: ["/", "/artifacts"] },
   { label: "Diagnostics", href: "/diagnostics", match: ["/diagnostics"] },
+  { label: "Settings", href: "/settings", match: ["/settings"] },
 ] as const;
 
 export type PrimaryNavigationItem = (typeof primaryNavigation)[number];

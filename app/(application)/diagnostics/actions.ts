@@ -3,18 +3,23 @@
 import { requireDiagnosticsAccess } from "@/lib/auth";
 import { collectEssentialRunnerDiagnostics } from "@/lib/codex-runner-diagnostics";
 import { observe } from "@/lib/diagnostic-observations";
-import { observeRuntimeReadiness } from "@/lib/diagnostic-readiness";
+import { startRuntimeReadiness } from "@/lib/diagnostic-readiness";
 import { getRuntimeCodexRunnerClient } from "@/lib/workflow-services";
-import { generateRepositoryDiagnostics } from "@/lib/repository-diagnostics";
+import { generateRepositoryDiagnostics, observeRuntimeDiagnosticAuthority, startRepositoryDiagnostics } from "@/lib/repository-diagnostics";
 
-export async function refreshRepositoryObservation() {
+export async function refreshRepositoryObservation(mode: "refresh" | "observe" = "refresh") {
   const session = await requireDiagnosticsAccess();
-  return observe(() => generateRepositoryDiagnostics(session));
+  return observe(async () => {
+    if (mode === "observe") return generateRepositoryDiagnostics(session);
+    const repository = startRepositoryDiagnostics(session, { refreshCatalogue: true, retryCatalogue: true });
+    const [report] = await Promise.all([repository.report, repository.authentication]);
+    return report;
+  });
 }
 
 export async function refreshRuntimeObservation() {
-  await requireDiagnosticsAccess();
-  return observe(observeRuntimeReadiness);
+  const session = await requireDiagnosticsAccess();
+  return startRuntimeReadiness(observeRuntimeDiagnosticAuthority(session)).combined;
 }
 
 export async function refreshRunnerObservation() {

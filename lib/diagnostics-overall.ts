@@ -4,6 +4,7 @@ export function deriveOverallDiagnosticsState(input: Pick<RepositoryDiagnostics,
   const identityMissing = input.configuration.backend === "github" && (!input.configuration.owner || !input.configuration.repository);
   if (input.configuration.backend === "invalid" || identityMissing || Object.values(input.configuration.authSecrets).some(state => state !== "configured")) return "misconfigured";
   if (input.authorization.repositoryMatches === false || input.authorization.liveState === "denied") return "unauthorized";
+  if (input.cache.refresh === "in_progress") return "pending";
   if (input.validation.state === "invalid") return "invalid_content";
   if (input.permissions.contentsRead.effective === false) return "unauthorized";
   if (input.repositoryRevision.state === "unavailable" || input.cache.state === "degraded" || input.cache.state === "unavailable") return "unavailable";

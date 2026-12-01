@@ -1,9 +1,9 @@
 "use client";
-import { createContext, useContext, useMemo, useState } from "react";
+import { createContext, use, useContext, useMemo, useState } from "react";
 import { infrastructureFreshnessLabel, type InfrastructureFreshnessSnapshot } from "@/lib/infrastructure-freshness";
 
 export type MaintenanceItem = { id: string; message: string; href: string };
-type ContextValue = { infrastructure?: MaintenanceItem; setInfrastructureMaintenance: (item?: MaintenanceItem) => void };
+type ContextValue = { infrastructure?: MaintenanceItem | null; setInfrastructureMaintenance: (item?: MaintenanceItem | null) => void };
 const Context = createContext<ContextValue | undefined>(undefined);
 
 export function infrastructureMaintenanceItem(snapshot?: InfrastructureFreshnessSnapshot): MaintenanceItem | undefined {
@@ -11,13 +11,15 @@ export function infrastructureMaintenanceItem(snapshot?: InfrastructureFreshness
 }
 
 export function DiagnosticsMaintenanceProvider({ children }: { children: React.ReactNode }) {
-  const [infrastructure, setInfrastructureMaintenance] = useState<MaintenanceItem>();
+  const [infrastructure, setInfrastructureMaintenance] = useState<MaintenanceItem | null>();
   const value = useMemo(() => ({ infrastructure, setInfrastructureMaintenance }), [infrastructure]);
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 
-export function MaintenanceDuePanel() {
-  const item = useDiagnosticsMaintenance().infrastructure;
+export function MaintenanceDuePanel({ initial }: { initial?: Promise<InfrastructureFreshnessSnapshot> } = {}) {
+  const automatic = initial ? use(initial) : undefined;
+  const { infrastructure } = useDiagnosticsMaintenance();
+  const item = infrastructure === undefined ? infrastructureMaintenanceItem(automatic) : infrastructure;
   return (
     <section id="maintenance" aria-labelledby="maintenance-heading" className="adt-panel sm:p-5">
       <h2 id="maintenance-heading" className="text-lg font-semibold tracking-tight">{item ? "Maintenance due" : "Maintenance"}</h2>

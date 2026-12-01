@@ -8,6 +8,7 @@ import { isProposalBlock } from "../adt-runtime/src/advisor-proposal-contract";
 import { visualKinds, type DisplayPresentation } from "../adt-runtime/src/workflow-presentation-contract";
 import { workflowBlockRegistry } from "@/lib/workflow-block-registry";
 import { buttonStyles } from "@/components/Ui";
+import { WorkflowBlockLabel } from "@/components/WorkflowBlockLabel";
 import { workflowGraphNodeClass, type WorkflowGraphNodeKind } from "@/components/WorkflowGraphNodeStyles";
 
 type Option = { id: string; title: string; description?: string; value?: string };
@@ -24,7 +25,7 @@ export function WorkflowInteractiveGraphNode({ id, type, data }: NodeProps) {
   useEffect(() => { updateNodeInternals(id); }, [id, handles, updateNodeInternals]);
   return <div className={workflowGraphNodeClass(type as WorkflowGraphNodeKind)}>
     <Handle id="in" type="target" position={Position.Left} />
-    <strong>{block.ui.label}</strong>
+    <WorkflowBlockLabel type={type}>{block.ui.label}</WorkflowBlockLabel>
     {outputs.map((port, index) => outputs.length === 1
       ? <Handle key={port.id} id={port.id} type="source" position={Position.Right} />
       : <div className="relative pr-2 text-right text-xs" key={port.id}>

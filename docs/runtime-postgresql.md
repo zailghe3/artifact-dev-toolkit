@@ -24,8 +24,7 @@ The committed stack examples remain authoritative for exact variable names, secr
 
 - Deploy an immutable published Runtime image when performing an explicit production rollout; keep PostgreSQL and the Runtime key export attached to the intended service.
 - Runtime readiness requires a working database connection, compatible schema, and matching key material.
-- Use **Test ADT Runtime** for authenticated service compatibility.
-- Use **Test execution path** in Diagnostics to verify Runtime management/storage and the scoped GitHub broker without invoking a provider.
+- Open **Diagnostics & maintenance** to check Runtime service compatibility, management and storage, and scoped GitHub broker evidence.
 - Verify that Conversation history and the saved Codex environment list load in an authorised repository session.
 - Verify a representative durable Workflow operation after infrastructure changes, including persistence across a Runtime restart where practical.
 - Verify provider/tool/Runner integrations separately; one healthy dependency does not prove another is ready.
@@ -72,8 +71,8 @@ For recovery, roll back the Worker first. Keep the migrated schema on a compatib
 
 When Workflow history or management operations fail:
 
-1. Check passive Runtime readiness and expected release compatibility.
-2. Run **Test execution path** and inspect its bounded management/storage observations.
+1. Open **Diagnostics & maintenance** and check Runtime readiness and expected release compatibility.
+2. Inspect the automatic management and storage results. Use **Refresh observation** to retry after addressing a prerequisite.
 3. Retry the affected Workflow history view in the same authorised session.
 4. Use the safe correlation identifiers from the technical report to match Worker and Runtime structured logs.
 5. Diagnose Runner or provider readiness independently when the failure belongs to those boundaries.

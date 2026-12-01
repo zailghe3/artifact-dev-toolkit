@@ -11,7 +11,7 @@ const { PathnameContext } = requireTsx('next/dist/shared/lib/hooks-client-contex
 
 test('primary navigation exposes the stable product destinations', () => {
   assert.equal(applicationIdentity.name, 'Artifact Toolkit');
-  assert.deepEqual(primaryNavigation.map(({ label, href }) => [label, href]), [['Conversations', '/conversations'], ['Advisor', '/advisor'], ['Workflows', '/workflows'], ['Artifacts', '/'], ['Diagnostics', '/diagnostics']]);
+  assert.deepEqual(primaryNavigation.map(({ label, href }) => [label, href]), [['Conversations', '/conversations'], ['Advisor', '/advisor'], ['Workflows', '/workflows'], ['Artifacts', '/'], ['Diagnostics', '/diagnostics'], ['Settings', '/settings']]);
 });
 
 test('primary navigation resolves one active product area for nested routes', () => {
@@ -26,6 +26,7 @@ test('primary navigation resolves one active product area for nested routes', ()
     ['/conversations', 'Conversations'],
     ['/advisor/knowledge', 'Advisor'],
     ['/diagnostics', 'Diagnostics'],
+    ['/settings', 'Settings'],
   ];
   for (const [path, expected] of cases) {
     const state = primaryNavigationState(path);
@@ -44,7 +45,7 @@ test('expanded shell exposes all destinations and marks the active nested link',
   const html = renderShell('/security/example/edit', true);
   assert.match(html, /<nav aria-label="Primary"/);
   assert.match(html, /aria-current="page"[^>]*href="\/security"/);
-  for (const label of ['Artifacts', 'Conversations', 'Workflows', 'Definitions', 'Runs', 'Agents', 'Connections', 'Tools', 'Security', 'Advisor', 'Knowledge', 'Diagnostics']) {
+  for (const label of ['Artifacts', 'Conversations', 'Workflows', 'Definitions', 'Runs', 'Agents', 'Connections', 'Tools', 'Security', 'Advisor', 'Knowledge', 'Improvements', 'Diagnostics', 'Settings']) {
     assert.match(html, new RegExp(`>${label}<`));
   }
   assert.equal((html.match(/aria-current="page"/g) ?? []).length, 1);
@@ -58,6 +59,9 @@ test('expanded shell exposes all destinations and marks the active nested link',
 test('icon rail retains accessible destinations and an expand control', () => {
   const html = renderShell('/diagnostics', false);
   assert.match(html, /aria-label="Expand sidebar"/);
+  assert.match(html, /aria-label="Workflows sections" class="adt-rail-children"/);
+  assert.match(html, /aria-label="Advisor sections" class="adt-rail-children"/);
   assert.match(html, /aria-label="Definitions"/);
+  assert.match(html, /aria-label="Settings"/);
   assert.match(html, /aria-current="page" aria-label="Diagnostics"/);
 });

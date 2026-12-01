@@ -7,7 +7,8 @@ export type DiagnosticStatusPresentation = { label: string; tone: DiagnosticTone
 const presentation = (label: string, tone: DiagnosticTone, description?: string): DiagnosticStatusPresentation => ({ label, tone, ...(description ? { description } : {}) });
 
 export const overallStatusPresentation = (state: RepositoryDiagnostics["overall"]): DiagnosticStatusPresentation => ({
-  healthy: presentation("Healthy", "positive", "All required repository, permission, cache, and validation checks completed successfully."),
+  healthy: presentation("Healthy", "positive", "Required repository and catalogue readiness checks passed. See each observation for verification coverage."),
+  pending: presentation("Refresh result pending", "neutral", "Another request was refreshing the catalogue when Diagnostics observed it."),
   degraded: presentation("Degraded", "warning", "The application is usable, but one or more capabilities are impaired or could not be verified."),
   misconfigured: presentation("Misconfigured", "negative", "Required application or repository configuration is missing or invalid."),
   unauthorized: presentation("Unauthorized", "negative", "The current GitHub identity or App installation does not have the required repository access."),

@@ -6,7 +6,6 @@ import { PendingButtonContent } from "./PendingButtonContent";
 import { DiagnosticStatusBadge } from "./DiagnosticStatusBadge";
 import type { SafeDiagnosticReportInput } from "@/lib/diagnostic-reports";
 import { DiagnosticCopyActions } from "./DiagnosticCopyActions";
-import { useRuntimeDiagnosticDomains } from "./ADTRuntimeExecutionPathDiagnostic";
 import { operationalContributors, operationalOverall, withArtifactValidation, type DiagnosticDomain } from "@/lib/operational-diagnostics";
 import type { RepositoryDiagnostics } from "@/lib/repository-diagnostics";
 import { apiErrorMessage, apiRequest } from "@/lib/api-request";
@@ -37,11 +36,11 @@ export function useArtifactValidationDomains(domains: DiagnosticDomain[], revisi
   return validation && (!validation.revision || validation.revision === revision) ? withArtifactValidation(domains, validation) : domains;
 }
 export function ArtifactDomainStatus({domain}:{domain:DiagnosticDomain}) {
-  const observed=useRuntimeDiagnosticDomains(useArtifactValidationDomains([domain]))[0];
-  return <DiagnosticStatusBadge presentation={observed.state === "healthy" ? {label:"Healthy",tone:"positive"} : observed.state === "failed" ? {label:"Needs attention",tone:"negative"} : observed.state === "not-configured" ? {label:"Not configured",tone:"neutral"} : {label:"Degraded",tone:"warning"}} />;
+  const observed=useArtifactValidationDomains([domain])[0];
+  return <DiagnosticStatusBadge presentation={observed.state === "healthy" ? {label:"Healthy",tone:"positive"} : observed.state === "failed" ? {label:"Needs attention",tone:"negative"} : observed.state === "not-configured" ? {label:"Not configured",tone:"neutral"} : observed.state === "pending" ? {label:"Refresh result pending",tone:"neutral"} : {label:"Degraded",tone:"warning"}} />;
 }
 export function OperationalHealthSummary({domains}:{domains:DiagnosticDomain[]}) {
-  const observed=useRuntimeDiagnosticDomains(useArtifactValidationDomains(domains)), overall=operationalOverall(observed), contributors=operationalContributors(observed);
+  const observed=useArtifactValidationDomains(domains), overall=operationalOverall(observed), contributors=operationalContributors(observed);
   return <><div className="flex flex-wrap items-center gap-2"><h2 id="overall-heading" className="text-xl font-black">Overall health</h2><DiagnosticStatusBadge presentation={overall.status}/></div><p className="mt-2 text-sm">{overall.status.description}</p>{contributors.contributors.length ? <div className="mt-4"><h3 className="font-bold">Needs attention</h3><ul className="mt-1 list-disc space-y-1 pl-5 text-sm">{contributors.contributors.map(item=><li key={item.id}><a className="underline underline-offset-2" href={item.href}>{item.message}</a></li>)}</ul>{contributors.omittedCount ? <p className="mt-2 text-sm">And {contributors.omittedCount} more diagnostic checks.</p>:null}</div>:null}</>;
 }
 export function ArtifactValidationCopyActions({report,domain}:{report:Extract<SafeDiagnosticReportInput,{domain:"artifact-library"}>;domain:DiagnosticDomain}) {

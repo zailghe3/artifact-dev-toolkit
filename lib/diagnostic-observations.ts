@@ -2,14 +2,20 @@ import type { ADTRuntimeDiagnostic } from "./adt-runtime-client.ts";
 import type { SafeRunnerDiagnostics } from "./codex-runner-diagnostics.ts";
 import type { RepositoryDiagnostics } from "./repository-diagnostics.ts";
 import { executionFailureEvidenceSchema, recordedPostgresFailureCause, type ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
-import { managementObservationSchema } from "../adt-runtime/src/runtime-control-contract.ts";
+import { managementObservationSchema, type RuntimeManagementDiagnostic } from "../adt-runtime/src/runtime-control-contract.ts";
 import type { RunnerFailureEvidence } from "../codex-runner/src/runner-failure-contract.ts";
 import type { RunnerErrorCategory, RunnerOperationError, RunnerTransportReason } from "./codex-runner-client.ts";
 import { RuntimeManagementError } from "./runtime-service-client.ts";
 
+export type RuntimeExecutionPathObservation =
+  | { state: "observed"; diagnostic: RuntimeManagementDiagnostic; observedAt: string }
+  | { state: "authorization_required" | "unavailable"; diagnostic?: undefined; observedAt: string };
+
+export type RuntimeReadinessObservation = ADTRuntimeDiagnostic & { executionPath?: RuntimeExecutionPathObservation };
+
 export type DiagnosticValues = {
   repository: RepositoryDiagnostics;
-  runtime: ADTRuntimeDiagnostic;
+  runtime: RuntimeReadinessObservation;
   runner: SafeRunnerDiagnostics;
 };
 export type ObservationScope = keyof DiagnosticValues;
@@ -39,12 +45,4 @@ export async function observe<T>(read: () => Promise<T>): Promise<Observation<T>
   } catch (error) {
     return { value: null, observedAt: new Date().toISOString(), diagnostic: diagnosticObservationFailure(error) };
   }
-}
-
-export function startDiagnosticObservations(readers: { [K in ObservationScope]: () => Promise<DiagnosticValues[K]> }): DiagnosticObservations {
-  return {
-    repository: observe(readers.repository),
-    runtime: observe(readers.runtime),
-    runner: observe(readers.runner),
-  };
 }

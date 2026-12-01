@@ -1,4 +1,5 @@
 import "server-only";
+import type { ADTRuntimeDiagnostic } from "./adt-runtime-client.ts";
 import {getDeploymentMetadata} from "./deployment-metadata.server.ts";
 import {runnerReleaseFreshness} from "./codex-runner-compatibility.ts";
 import {RuntimeManagementError} from "./runtime-service-client.ts";
@@ -11,17 +12,18 @@ import {infrastructureFreshnessServerTtl,INFRASTRUCTURE_FRESHNESS_SERVER_TIMEOUT
 let cached:{expiresAt:number;snapshot:InfrastructureFreshnessSnapshot}|undefined,inFlight:Promise<InfrastructureFreshnessSnapshot>|undefined;
 let cacheGeneration=0;
 export const resolveRuntimeReleaseFreshness=(diagnostic:{runtimeRevision?:unknown;runtimeReleaseRevision?:unknown})=>adtRuntimeReleaseFreshness(diagnostic);
+export function runtimeFreshnessFromDiagnostic(diagnostic: ADTRuntimeDiagnostic) {
+ const freshness=resolveRuntimeReleaseFreshness(diagnostic);
+ const reason:InfrastructureFreshnessUnknownReason|undefined=diagnostic.configured===false?"configuration_missing":
+  diagnostic.authenticationAccepted===false?"authentication_rejected":diagnostic.reachable===false?"service_unreachable":
+  diagnostic.readinessFailure&&["response_body_unreadable","response_json_invalid","response_schema_invalid","response_too_large"].includes(diagnostic.readinessFailure.cause)?"response_invalid":
+  diagnostic.protocolCompatible===false?"protocol_incompatible":undefined;
+ return {...freshness,...(freshness.state==="unknown"&&reason?{unknownReason:reason}:{}),
+  redeployTargets:diagnostic.protocolCompatible?diagnostic.redeployTargets??[]:[]};
+}
 async function collectLiveInfrastructureFreshness(){
  return collectInfrastructureFreshness({workerRevision:getDeploymentMetadata()?.commitSha,
-  runtimeFreshness:async()=>{
-   const diagnostic=await diagnoseADTRuntime(),freshness=resolveRuntimeReleaseFreshness(diagnostic);
-   const reason:InfrastructureFreshnessUnknownReason|undefined=diagnostic.configured===false?"configuration_missing":
-    diagnostic.authenticationAccepted===false?"authentication_rejected":diagnostic.reachable===false?"service_unreachable":
-    diagnostic.readinessFailure&&["response_body_unreadable","response_json_invalid","response_schema_invalid","response_too_large"].includes(diagnostic.readinessFailure.cause)?"response_invalid":
-    diagnostic.protocolCompatible===false?"protocol_incompatible":undefined;
-   return {...freshness,...(freshness.state==="unknown"&&reason?{unknownReason:reason}:{}),
-    redeployTargets:diagnostic.protocolCompatible?diagnostic.redeployTargets??[]:[]};
-  },
+  runtimeFreshness:async()=>runtimeFreshnessFromDiagnostic(await diagnoseADTRuntime()),
   runnerFreshness:async()=>{
    try{return runnerReleaseFreshness(await workflowRuntimeCommand<RunnerCapabilities>({operation:"runner.release"}))}
    catch(error){

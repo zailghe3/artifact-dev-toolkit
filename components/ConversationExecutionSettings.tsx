@@ -81,7 +81,7 @@ export function ConversationExecutionSettings({ target, values, persist, disable
   const current = draft ?? values;
   return <details className="text-sm" onToggle={event => { if (event.currentTarget.open) void load(); }}>
     <summary className="cursor-pointer text-muted-foreground">Execution settings{values.length ? ` · ${values.length} configured` : ""}</summary>
-    <div className="mt-2 max-h-[36dvh] space-y-2 overflow-auto rounded-md border border-border p-2">
+    <div className="mt-2 space-y-2 rounded-md border border-border p-2">
       {!options && !error && <p role="status">Loading settings…</p>}
       {options?.length === 0 && <p className="text-muted-foreground">This target uses its configured settings.</p>}
       {options?.map(option => <AgentSettings option={option} key={option.nodeId}

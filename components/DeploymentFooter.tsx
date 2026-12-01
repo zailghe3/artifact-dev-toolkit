@@ -1,18 +1,20 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import { getDeploymentDisplayModel, type DeploymentMetadata } from "@/lib/deployment-metadata";
 import { InfrastructureFreshnessIndicator } from "@/components/InfrastructureFreshnessIndicator";
 import { LocalizedTime } from "@/components/LocalizedTime";
 
 export function DeploymentFooter({ metadata }: { metadata: DeploymentMetadata | null }) {
   return (
-    <footer className="mx-auto w-full max-w-5xl px-4 pb-5 text-center text-xs text-slate-500 dark:text-slate-400 sm:px-6 lg:px-8">
+    <footer className="adt-deployment-footer mx-auto w-full max-w-5xl px-4 pb-5 text-center text-xs text-slate-500 dark:text-slate-400 sm:px-6 lg:px-8">
       {metadata ? <DeploymentIdentity metadata={metadata} /> : <span>Development build</span>}
     </footer>
   );
 }
 
 function DeploymentIdentity({ metadata }: { metadata: DeploymentMetadata }) {
+  const showFreshness = usePathname() !== "/diagnostics";
   const display = getDeploymentDisplayModel(metadata);
 
   return (
@@ -31,7 +33,7 @@ function DeploymentIdentity({ metadata }: { metadata: DeploymentMetadata }) {
         <span className="sr-only">Commit </span>
         {display.shortCommitSha}
       </a>
-      <InfrastructureFreshnessIndicator />
+      {showFreshness && <InfrastructureFreshnessIndicator />}
     </p>
   );
 }

@@ -20,6 +20,7 @@ type ObservationUpdate<T> = {
 };
 type Updates = { [K in ObservationScope]?: ObservationUpdate<DiagnosticValues[K]> };
 type Refreshers = { [K in ObservationScope]: () => Promise<Observation<DiagnosticValues[K]>> };
+type RepositoryObservationMode = Parameters<typeof refreshRepositoryObservation>[0];
 type ControlAction = "emergency-stop" | "resume";
 type ControlObservation = Observation<RunnerControlStatus> & { failure?: string; unconfirmed?: boolean };
 type ConfirmedControl = { value: RunnerControlStatus; observedAt: string };
@@ -59,7 +60,7 @@ async function requestRunnerControl(action?: ControlAction): Promise<ControlObse
 
 const Context = createContext<{
   updates: Updates;
-  refresh: <K extends ObservationScope>(scope: K, previous: ObservationUpdate<DiagnosticValues[K]>) => void;
+  refresh: <K extends ObservationScope>(scope: K, previous: ObservationUpdate<DiagnosticValues[K]>, repositoryMode?: RepositoryObservationMode) => void;
   controlEvidence?: ControlEvidence;
   controlAction?: ControlAction;
   queryControl: () => Promise<void>;
@@ -114,20 +115,19 @@ export function DiagnosticsObservations({ children }: { children: React.ReactNod
     return Boolean(result.value);
   }
 
-  const refreshers: Refreshers = {
-    repository: refreshRepositoryObservation,
-    runtime: refreshRuntimeObservation,
-    runner: async () => {
-      const request = ++controlRequests.current.issued;
-      const result = await refreshRunnerObservation().catch(unavailable);
-      acceptControlRead(request, observedRunnerControl(result));
-      return result;
-    },
-  };
-
-  async function refresh<K extends ObservationScope>(scope: K, previous: ObservationUpdate<DiagnosticValues[K]>) {
+  async function refresh<K extends ObservationScope>(scope: K, previous: ObservationUpdate<DiagnosticValues[K]>, repositoryMode?: RepositoryObservationMode) {
     if (inFlight.current.has(scope)) return;
     inFlight.current.add(scope);
+    const refreshers: Refreshers = {
+      repository: () => refreshRepositoryObservation(repositoryMode),
+      runtime: refreshRuntimeObservation,
+      runner: async () => {
+        const request = ++controlRequests.current.issued;
+        const result = await refreshRunnerObservation().catch(unavailable);
+        acceptControlRead(request, observedRunnerControl(result));
+        return result;
+      },
+    };
     setUpdates(current => ({ ...current, [scope]: { ...previous, pending: true } }));
     let result: Observation<DiagnosticValues[K]>;
     try {
@@ -174,13 +174,14 @@ export function useDiagnosticObservation<K extends ObservationScope>(scope: K, i
   const context = useObservationContext();
   const original = use(initial);
   const update: ObservationUpdate<DiagnosticValues[K]> = context.updates[scope] ?? { result: original, lastGood: original };
-  return { ...update, original, refresh: () => context.refresh(scope, update) };
+  return { ...update, original, refresh: (repositoryMode?: RepositoryObservationMode) => context.refresh(scope, update, repositoryMode) };
 }
 
-export function ObservationControls({ state, onRefresh, disabled }: {
+export function ObservationControls({ state, onRefresh, disabled, refreshLabel }: {
   state: ObservationUpdate<unknown>;
   onRefresh?: () => void;
   disabled?: boolean;
+  refreshLabel?: string;
 }) {
   const stale = !state.result.value && state.lastGood.value;
   const time = state.lastGood.value ? state.lastGood.observedAt : state.result.observedAt;
@@ -200,7 +201,7 @@ export function ObservationControls({ state, onRefresh, disabled }: {
       {onRefresh && (
         <button type="button" className={buttonStyles.subtle} disabled={state.pending || disabled} onClick={onRefresh}>
           <RefreshCw className="size-3.5" aria-hidden="true" />
-          {state.result.value ? "Refresh observation" : "Retry observation"}
+          {refreshLabel ?? (state.result.value ? "Refresh observation" : "Retry observation")}
         </button>
       )}
     </div>

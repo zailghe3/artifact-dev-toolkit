@@ -1,34 +1,11 @@
 "use client";
 
-import { createContext, useContext, useRef, useState } from "react";
-import { runtimeManagementDiagnosticSchema, type RuntimeManagementDiagnostic } from "@/adt-runtime/src/runtime-control-contract";
-import { apiErrorMessage, apiRequest } from "@/lib/api-request";
-import type { ADTRuntimeDiagnostic } from "@/lib/adt-runtime-client";
-import type { Observation as PassiveObservation } from "@/lib/diagnostic-observations";
+import type { RuntimeManagementDiagnostic } from "@/adt-runtime/src/runtime-control-contract";
+import type { RuntimeExecutionPathObservation } from "@/lib/diagnostic-observations";
 import type { SafeDiagnosticReportInput } from "@/lib/diagnostic-reports";
-import { runtimeManagementChecks, withRuntimeManagement, type DiagnosticDomain } from "@/lib/operational-diagnostics";
+import { runtimeManagementChecks } from "@/lib/operational-diagnostics";
 import { DiagnosticCopyActions } from "./DiagnosticCopyActions";
 import { DiagnosticStatusBadge } from "./DiagnosticStatusBadge";
-import { PendingButtonContent } from "./PendingButtonContent";
-import { buttonStyles } from "./Ui";
-
-type RuntimeScope = PassiveObservation<ADTRuntimeDiagnostic>;
-type Observation = { diagnostic: RuntimeManagementDiagnostic; observedAt: string; scope?: RuntimeScope };
-const RuntimeDiagnosticContext = createContext<{
-  observation?: Observation;
-  setObservation: (value?: Observation) => void;
-} | null>(null);
-
-export function RuntimeDiagnosticProvider({ children }: { children: React.ReactNode }) {
-  const [observation, setObservation] = useState<Observation>();
-  return <RuntimeDiagnosticContext.Provider value={{ observation, setObservation }}>{children}</RuntimeDiagnosticContext.Provider>;
-}
-
-export function useRuntimeDiagnosticDomains(domains: DiagnosticDomain[], scope?: RuntimeScope) {
-  const context = useContext(RuntimeDiagnosticContext);
-  const observation = context?.observation;
-  return observation && observation.scope === scope ? withRuntimeManagement(domains, observation.diagnostic) : domains;
-}
 
 const results: Record<RuntimeManagementDiagnostic["management"]["result"], string> = {
   ok: "Management request completed",
@@ -53,52 +30,23 @@ const labels = {
 const dependencyLabels = { available: "Available", unavailable: "Unavailable", not_verified: "Not verified" };
 const outcome = (value: boolean | null) => value === null ? "Not verified" : value ? "Yes" : "No";
 
-export function ADTRuntimeExecutionPathDiagnostic({ domain, report, scope }: {
-  domain: DiagnosticDomain;
-  scope?: RuntimeScope;
+export function ADTRuntimeExecutionPathDiagnostic({ observation, report, refreshing }: {
+  observation?: RuntimeExecutionPathObservation;
   report: Extract<SafeDiagnosticReportInput, { domain: "adt-runtime" }>;
+  refreshing?: boolean;
 }) {
-  const context = useContext(RuntimeDiagnosticContext);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const inFlight = useRef(false);
-  const previous = context?.observation;
-  const observation = previous?.scope === scope ? previous : undefined;
   const diagnostic = observation?.diagnostic;
   const management = diagnostic?.management;
   const history = diagnostic?.workflowHistory;
-  const checks = runtimeManagementChecks(diagnostic);
-  const observed = useRuntimeDiagnosticDomains([domain], scope)[0];
-  async function run() {
-    if (inFlight.current || !context) return;
-    inFlight.current = true;
-    setBusy(true);
-    setError("");
-    context.setObservation(undefined);
-    try {
-      const diagnostic = await apiRequest("/api/workflow-connections/adt-runtime/execution-path", {
-        method: "POST", signal: AbortSignal.timeout(40_000), headers: { "content-type": "application/json" }, body: "{}",
-      }, undefined, { readOnly: true, schema: runtimeManagementDiagnosticSchema, maxBytes: 32_768 });
-      context.setObservation({ diagnostic, observedAt: new Date().toISOString(), scope });
-    } catch (failure) {
-      setError(apiErrorMessage(failure, "The execution path diagnostic could not be completed."));
-    } finally {
-      inFlight.current = false;
-      setBusy(false);
-    }
-  }
+  const checks = runtimeManagementChecks(diagnostic, observation?.state);
   return <section className="mt-4 rounded-xl border border-slate-200 p-4 dark:border-slate-700">
     <div className="grid gap-2 text-sm">
       {checks.map(check => <div id={check.id} key={check.id} className="flex flex-wrap items-center gap-2">
         <b>{check.label}</b><DiagnosticStatusBadge presentation={check.status} />
       </div>)}
     </div>
-    <p className="mt-3 text-sm">The active check reads Workflow storage and requests a repository read credential. It starts no Workflow or provider work.</p>
-    <button type="button" disabled={busy} aria-busy={busy} onClick={run} className={`${buttonStyles.secondary} mt-3`}>
-      <PendingButtonContent pending={busy}>{busy ? "Testing execution path…" : "Test execution path"}</PendingButtonContent>
-    </button>
-    {error && <p role="alert" className="mt-3">{error}</p>}
-    {previous && !observation && <p className="mt-3 text-sm">The previous management check belongs to an earlier Runtime observation. Test the execution path to verify it again.</p>}
+    {observation?.state === "authorization_required" && <p className="mt-3 text-sm">Sign in with current repository access, then retry the Runtime observation.</p>}
+    {observation?.state === "unavailable" && <p className="mt-3 text-sm">The execution path could not be verified. Retry the Runtime observation.</p>}
     {diagnostic && management && <div className="mt-4 text-sm" aria-live="polite">
       <p className="font-bold">{results[management.result]} · {management.elapsedMs} ms</p>
       {diagnostic.dependencies.broker.status === "unavailable" && <p>GitHub credential broker unavailable.</p>}
@@ -129,11 +77,11 @@ export function ADTRuntimeExecutionPathDiagnostic({ domain, report, scope }: {
         </dl>
       </details>
     </div>}
-    <DiagnosticCopyActions report={{
-      ...report, state: observed.state,
+    {!refreshing && <DiagnosticCopyActions report={{
+      ...report, executionPath: observation?.state,
       managementReadiness: checks[0].status.tone === "positive" ? "available" : checks[0].status.tone === "negative" ? "unavailable" : "not_verified",
       workflowStorageReadiness: checks[1].status.tone === "positive" ? "available" : checks[1].status.tone === "negative" ? "unavailable" : "not_verified",
-      ...(observation ? { managementDiagnostic: observation.diagnostic, managementObservedAt: observation.observedAt } : {}),
-    }} />
+      ...(diagnostic ? { managementDiagnostic: diagnostic, managementObservedAt: observation?.observedAt } : {}),
+    }} />}
   </section>;
 }

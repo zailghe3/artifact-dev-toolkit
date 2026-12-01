@@ -9,6 +9,6 @@ export function OperationalState({ state, diagnostics = true }: { state: State; 
     <p className="text-xs font-bold uppercase tracking-[0.25em]">Operational issue</p><h1 className="mt-2 text-2xl font-black">{state.title}</h1>
     <p className="mt-3">{state.explanation}</p><p className="mt-2 font-semibold">{state.guidance}</p>
     {evidence && <p className="mt-2">{failureCauseLabel(evidence.cause)}{evidence.upstreamStatus !== undefined && ` (HTTP ${evidence.upstreamStatus})`}.</p>}
-    <div className="mt-5 flex gap-4">{state.retry ? <Link href="" className="font-bold underline">Retry</Link> : null}{diagnostics ? <Link href="/diagnostics" className="font-bold underline">View diagnostics</Link> : null}</div>
+    <div className="mt-5 flex gap-4">{state.retry ? <Link href="" className="font-bold underline">Retry</Link> : null}{diagnostics ? <Link href="/diagnostics" prefetch={false} className="font-bold underline">View diagnostics</Link> : null}</div>
   </section>;
 }

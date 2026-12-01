@@ -9,17 +9,18 @@ import { signManagedRepositoryAuthorities } from "./runtime-repository-authority
 import { vaultOperations, runnerOperations, type RuntimeControlCommand } from "../adt-runtime/src/runtime-control-contract.ts";
 import type { RunDetail, WorkflowRun } from "./workflow-storage.ts";
 import type {McpPolicyAuthority,McpPolicyContext} from "./mcp-policy-authority.ts";
-import { getCloudflareContext } from "@opennextjs/cloudflare";
+import { adtRuntimeConfiguration, getWorkflowEnvironment, workflowRuntimeCommand } from "./worker-runtime-service.ts";
+export { adtRuntimeConfiguration, getWorkflowEnvironment, workflowRuntimeCommand } from "./worker-runtime-service.ts";
 import type { RepositoryAccessContext } from "./repository-authorization.ts";
-import { GitHubWorkflowDefinitionRepository } from "./workflow-definition-repository.ts";
+import { githubContentsRequest, createWorkflowConnectionDefinitionRepository } from "./workflow-definition-access.ts";
+export { createWorkflowDefinitionRepository, createWorkflowConnectionDefinitionRepository } from "./workflow-definition-access.ts";
 import {listConnectionDescriptors,codexRunnerDescriptor,assertUniqueConnectionDescriptors} from "./workflow-connections.ts";
 import {codexEnvironmentInputSchema,type CodexEnvironmentDescriptor} from "../adt-runtime/src/operational-settings-contract.ts";
 import type {RunnerEnvironmentDescriptor,RunnerModelDescriptor} from "./codex-runner-client.ts";
-import {GitHubWorkflowConnectionDefinitionRepository} from "./workflow-connection-definition-repository.ts";
 import {runtimeProviderClient,runtimeProviderConnectionStore} from "./runtime-provider-client.ts";
 import {diagnosticObservationFailure,type ObservationFailure} from "./diagnostic-observations.ts";
 import {readRunnerFailureEvidence} from "../codex-runner/src/runner-failure-contract.ts";
-import {RemoteOpenAIAgentsRuntime,requestRuntimeRedeploy,requestRuntimeOperationalSettings,type ADTRuntimeConfiguration} from "./adt-runtime-client.ts";
+import {RemoteOpenAIAgentsRuntime,requestRuntimeRedeploy,requestRuntimeOperationalSettings} from "./adt-runtime-client.ts";
 import type {D1ProviderCredentialVault} from "./provider-credential-vault.ts";
 
 import {GitHubWorkflowLayoutRepository} from "./workflow-layout-repository.ts";
@@ -29,11 +30,6 @@ import {getGitHubAppIdentityConfig} from "./repository-authorization.ts";
 import {GitHubToolDefinitionRepository} from "./tool-definition-repository.ts";
 import {GitHubSecurityProfileDefinitionRepository} from "./security-profile-definition-repository.ts";
 
-function githubContentsRequest(access:RepositoryAccessContext){const branch=process.env.GITHUB_ARTIFACT_REPOSITORY_BRANCH??"main";return async(path:string,init?:RequestInit)=>{const capability=init?.method&&init.method!=="GET"?"write":"read",credential=await access.installationCredentialProvider(capability);const url=new URL(`https://api.github.com/repos/${encodeURIComponent(access.owner)}/${encodeURIComponent(access.repo)}${path}`);if(!init?.method||init.method==="GET")url.searchParams.set("ref",branch);let body=init?.body;if(init?.method&&init.method!=="GET"&&typeof body==="string"){const value=JSON.parse(body) as Record<string,unknown>;body=JSON.stringify({...value,branch});}return fetch(url,{...init,body,headers:{accept:"application/vnd.github+json",authorization:`Bearer ${credential.token}`,"user-agent":"artifact-dev-toolkit",...init?.headers}});}}
-
-export function createWorkflowDefinitionRepository(access:RepositoryAccessContext){
- return new GitHubWorkflowDefinitionRepository(githubContentsRequest(access));
-}
 export function createToolDefinitionRepository(access:RepositoryAccessContext){return new GitHubToolDefinitionRepository(githubContentsRequest(access));}
 export function createSecurityProfileDefinitionRepository(access:RepositoryAccessContext){return new GitHubSecurityProfileDefinitionRepository(githubContentsRequest(access));}
 export async function safeSecurityProfile<T extends {definition:import("./security-profile-definitions.ts").SecurityProfileDefinition}>(
@@ -59,11 +55,6 @@ export async function listSafeSecurityProfiles(access:RepositoryAccessContext){
  return Promise.all(items.map(item=>safeSecurityProfile(access.repositoryId,item,vault)));
 }
 export function createWorkflowLayoutRepository(access:RepositoryAccessContext){return new GitHubWorkflowLayoutRepository(githubContentsRequest(access));}
-export async function getWorkflowEnvironment(){const {env}=await getCloudflareContext({async:true});return env as CloudflareEnv;}
-export async function workflowRuntimeCommand<T>(command:RuntimeControlCommand):Promise<T>{
- const env=await getWorkflowEnvironment();
- return runtimeControl(adtRuntimeConfiguration(env as unknown as Record<string,unknown>),command);
-}
 export async function getWorkflowRunStorage(repositoryId:number){
  const env=await getWorkflowEnvironment(),config=adtRuntimeConfiguration(env as unknown as Record<string,unknown>);
  const launch=async<T>(run:WorkflowRun,conversation?:ConversationSubmission,initiatorId?:number,
@@ -103,7 +94,6 @@ export async function getProviderCredentialVault(repositoryId:number){
  return Object.fromEntries(vaultOperations.map(method=>[method,(...parameters:unknown[])=>runtimeControl(config,
   {operation:"vault",method,repositoryId,arguments:parameters})])) as Pick<D1ProviderCredentialVault,(typeof vaultOperations)[number]>;
 }
-export function createWorkflowConnectionDefinitionRepository(access:RepositoryAccessContext){return new GitHubWorkflowConnectionDefinitionRepository(githubContentsRequest(access))}
 export async function getProviderModelService(repositoryId:number){return runtimeProviderClient(repositoryId,workflowRuntimeCommand)}
 export async function getWorkflowProviderConnectionStore(access:RepositoryAccessContext){
  return runtimeProviderConnectionStore(createWorkflowConnectionDefinitionRepository(access),await getProviderModelService(access.repositoryId));
@@ -118,7 +108,6 @@ export async function getWorkflowCodexEnvironmentStore(repositoryId:number){
   },
  };
 }
-export function adtRuntimeConfiguration(env:Record<string,unknown>):ADTRuntimeConfiguration{return{baseUrl:typeof env.ADT_RUNTIME_BASE_URL==="string"?env.ADT_RUNTIME_BASE_URL:undefined,authSecret:typeof env.ADT_RUNTIME_AUTH_SECRET==="string"?env.ADT_RUNTIME_AUTH_SECRET:undefined}}
 export async function diagnoseADTRuntime(){const env=await getWorkflowEnvironment();return new RemoteOpenAIAgentsRuntime(adtRuntimeConfiguration(env as unknown as Record<string,unknown>)).diagnose()}
 export async function diagnoseADTRuntimeExecutionPath(access:RepositoryAccessContext){
  const config=adtRuntimeConfiguration(await getWorkflowEnvironment() as unknown as Record<string,unknown>);
