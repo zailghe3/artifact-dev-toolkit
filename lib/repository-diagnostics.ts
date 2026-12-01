@@ -4,7 +4,8 @@ import { getRepositoryAuthorizationConfig, verifyRepositoryAuthorization, type R
 import { getArtifactBaseRevision, getArtifactRepositoryDiagnostics, inspectArtifactCatalogueCache, inspectCatalogueCacheBinding, refreshObservedArtifactCatalogue } from "./artifacts.ts";
 import { validateGitHubAppPrivateKey, type RepositoryCredential, type RepositoryCredentialCapability } from "./github-app.ts";
 import { getPublicRepositoryConfiguration, storedRepositoryMatchesPublicConfiguration } from "./public-repository-configuration.ts";
-import { artifactReadDiagnostic, AutomaticCatalogueBudgetExceeded, ArtifactRepositoryAccessError, ArtifactRepositoryContentError, ArtifactRepositoryUnavailableError } from "./artifact-repository.ts";
+import { artifactReadDiagnostic, ArtifactRepositoryAccessError, ArtifactRepositoryContentError, ArtifactRepositoryUnavailableError } from "./artifact-repository.ts";
+import { AutomaticCatalogueBudgetExceeded } from "./diagnostic-catalogue-source.ts";
 import type { ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
 import { classifyCapabilityResult, unknownPermissionCheck as unknownCheck, type PermissionCheck } from "./diagnostics-model.ts";
 import { deriveOverallDiagnosticsState } from "./diagnostics-overall.ts";
@@ -21,7 +22,7 @@ export type RepositoryDiagnostics = {
   installation: { state: "detected" | "missing" | "unavailable" | "unknown"; repositoryId?: number; installationId?: number };
   permissions: { contentsRead: PermissionCheck; contentsWrite: PermissionCheck; checkedAt?: string };
   repositoryRevision: { state: "available" | "unavailable" | "unknown"; value?: string; reason?: string; executionDiagnostic?: ExecutionFailureEvidence };
-  cache: { configured: boolean; state: "fresh" | "stale" | "missing" | "degraded" | "corrupt" | "unavailable"; revision?: string; refreshedAt?: string; ageSeconds?: number; artifactCount?: number; currentRevisionMatches?: boolean | "unknown"; reason?: string; cacheDiagnostic?: ExecutionFailureEvidence; refresh?: "completed" | "failed" };
+  cache: { configured: boolean; state: "fresh" | "stale" | "missing" | "degraded" | "corrupt" | "unavailable"; revision?: string; refreshedAt?: string; ageSeconds?: number; artifactCount?: number; currentRevisionMatches?: boolean | "unknown"; reason?: string; cacheDiagnostic?: ExecutionFailureEvidence; refresh?: "completed" | "failed" | "deferred" | "in_progress" };
   validation: { state: "valid" | "invalid" | "unavailable" | "not_run"; revision?: string; validCount?: number; invalidCount?: number; errors?: Array<{ path: string; code: string; message: string }>; omittedErrorCount?: number; reason?: string; executionDiagnostic?: ExecutionFailureEvidence };
   overall: "healthy" | "degraded" | "misconfigured" | "unauthorized" | "invalid_content" | "unavailable";
 };
@@ -110,7 +111,9 @@ async function observeRepositoryAccess(session: SessionRecord, verification = ve
 
 type DiagnosticRepositoryAccess = Awaited<ReturnType<typeof observeDiagnosticRepositoryAccess>>;
 const catalogueRefreshCooldownMs = 30_000;
-const recentCatalogueRefresh = new Map<string, { attemptedAt: number; failure?: RepositoryDiagnostics["cache"] }>();
+const recentCatalogueRefresh = new Map<string, { attemptedAt: number; evidence?: RepositoryDiagnostics["cache"] }>();
+// Only the request that claims a revision performs I/O. Other requests report its progress.
+const activeCatalogueRefreshes = new Set<string>();
 
 async function observeRepositoryCatalogue(base: ReturnType<typeof observeRepositoryAccess>, includeValidation: boolean, signal?: AbortSignal,
   readinessAccess?: Promise<DiagnosticRepositoryAccess>, retry = false, onRefresh?: () => void): Promise<RepositoryDiagnostics> {
@@ -133,22 +136,27 @@ async function observeRepositoryCatalogue(base: ReturnType<typeof observeReposit
     }
   }
   let cache: RepositoryDiagnostics["cache"] = access && !definitiveDenial ? await inspectArtifactCatalogueCache(access, revision) : { configured: foundation.configuration.cacheBinding === "configured", state: "unavailable" as const, reason: definitiveDenial ? "authorization_denied" : "repository_identity_invalid" };
+  if (readinessAccess && cache.reason === "automatic_refresh_budget") {
+    cache = { ...cache, refresh: "deferred" };
+  }
   if (readinessAccess && access && revision && cache.configured && foundation.configuration.backend === "github" &&
     permissions.contentsRead.effective === true && ["stale", "missing", "corrupt"].includes(cache.state)) {
     const authority = await readinessAccess;
     if (authority.state === "authorized") {
       const key = JSON.stringify([authority.access.repositoryId, foundation.configuration.branch, foundation.configuration.artifactRoot, revision]);
       const recent = recentCatalogueRefresh.get(key);
-      if (!retry && recent && Date.now() - recent.attemptedAt < catalogueRefreshCooldownMs) {
-        if (recent.failure && recent.failure.revision === cache.revision) {
-          cache = { ...cache, refresh: "failed", reason: recent.failure.reason, cacheDiagnostic: recent.failure.cacheDiagnostic };
+      if (activeCatalogueRefreshes.has(key)) {
+        cache = { ...cache, refresh: "in_progress" };
+      } else if (!retry && recent && Date.now() - recent.attemptedAt < catalogueRefreshCooldownMs) {
+        const evidence = recent.evidence;
+        if (evidence && evidence.revision === cache.revision) {
+          cache = { ...cache, refresh: evidence.refresh, reason: evidence.reason, cacheDiagnostic: evidence.cacheDiagnostic };
         }
       } else {
-        onRefresh?.();
+        activeCatalogueRefreshes.add(key);
         const attemptedAt = Date.now();
-        if (recentCatalogueRefresh.size >= 32) recentCatalogueRefresh.delete(recentCatalogueRefresh.keys().next().value!);
-        // Record only settled evidence. Concurrent loads share the catalogue service's normal flight.
         try {
+          onRefresh?.();
           const refreshed = await refreshObservedArtifactCatalogue(access, { revision, readStartedAt });
           if (refreshed.cacheState === "stale" || refreshed.cacheState === "degraded") {
             cache = { ...cache, refresh: "failed",
@@ -161,13 +169,17 @@ async function observeRepositoryCatalogue(base: ReturnType<typeof observeReposit
               : { ...cache, refresh: "failed", reason: "cache_refresh_unavailable" };
           }
         } catch (error) {
-          cache = { ...cache, refresh: "failed",
-            reason: error instanceof AutomaticCatalogueBudgetExceeded ? "automatic_refresh_budget"
+          const deferred = error instanceof AutomaticCatalogueBudgetExceeded;
+          cache = { ...cache, refresh: deferred ? "deferred" : "failed",
+            reason: deferred ? "automatic_refresh_budget"
               : error instanceof ArtifactRepositoryUnavailableError && error.status === 429 ? "rate_limited" : "cache_refresh_unavailable",
             cacheDiagnostic: error instanceof ArtifactRepositoryUnavailableError || error instanceof ArtifactRepositoryContentError
               ? artifactReadDiagnostic(error) : cache.cacheDiagnostic };
+        } finally {
+          activeCatalogueRefreshes.delete(key);
         }
-        recentCatalogueRefresh.set(key, { attemptedAt, ...(cache.refresh === "failed" ? { failure: cache } : {}) });
+        if (recentCatalogueRefresh.size >= 32) recentCatalogueRefresh.delete(recentCatalogueRefresh.keys().next().value!);
+        recentCatalogueRefresh.set(key, { attemptedAt, ...(cache.refresh !== "completed" ? { evidence: cache } : {}) });
       }
     }
   }

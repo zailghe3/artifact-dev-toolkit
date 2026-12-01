@@ -512,10 +512,12 @@ export function ArtifactLibraryDomain({
                     : "Unknown"}
               </p>
               {repository.cache.refresh === "completed" && <p role="status">Catalogue refreshed automatically.</p>}
+              {repository.cache.refresh === "in_progress" && <p role="status">Another Diagnostics request is refreshing the catalogue.</p>}
+              {repository.cache.refresh === "deferred" && <p role="status">
+                The catalogue exceeds the automatic refresh budget. Use Refresh to update it.
+              </p>}
               {repository.cache.refresh === "failed" && <p role="alert" className="text-destructive">
-                {repository.cache.reason === "automatic_refresh_budget"
-                  ? "The catalogue exceeds the automatic refresh budget. Refresh it explicitly."
-                  : "Automatic catalogue refresh failed."}{repository.cache.refreshedAt && <> Last successful refresh <LocalizedTime value={repository.cache.refreshedAt} />.</>}
+                Automatic catalogue refresh failed.{repository.cache.refreshedAt && <> Last successful refresh <LocalizedTime value={repository.cache.refreshedAt} />.</>}
                 {repository.cache.reason === "rate_limited" && " GitHub rate limited the refresh."}
                 {repository.cache.cacheDiagnostic && <> {failureCauseLabel(repository.cache.cacheDiagnostic.cause)}.</>}
               </p>}

@@ -62,7 +62,8 @@
 - Opening Diagnostics automatically observes repository access and catalogue health, Runtime infrastructure and the authorised execution path, essential Runner readiness, and infrastructure freshness.
 - Runtime execution-path readiness includes management authentication, PostgreSQL queries, checkpoint reads, repository-scoped Workflow history, and credential broker evidence where supported.
 - Execution-path readiness uses current repository authority. Unverified authority limits the available observations.
-- A bounded, authorised normal refresh can repair stale or missing disposable catalogue data. Failed refreshes retain last-known-good evidence where available.
+- A bounded, authorised automatic refresh can repair disposable catalogue data. It reuses validated artifacts whose Git paths and blobs still match and retrieves added or changed files within the automatic budget.
+- Diagnostics distinguish automatic budget deferral from a refresh failure. Both retain last-known-good evidence where available. If the budget prevents a complete refresh, users can request an explicit refresh.
 - Automatic readiness never launches a Workflow, starts model work, or changes canonical repository data.
 - Full validation, full catalogue rebuild, advanced or model-executing probes, and maintenance operations require explicit user action.
 - Component reachability, authentication, compatibility, storage readiness, provider readiness, and execution readiness remain distinguishable where that distinction affects recovery.
@@ -131,6 +132,7 @@
 
 - Advisor opens the shared Conversations interface filtered to the designated `advisor` Workflow.
 - Settings identifies the designated Workflow, its availability, policy, Agents, and Connections and links to the relevant definition management pages.
+- Settings checks saved Workflow structure, execution policy, referenced Agents, and known Connection prerequisites. It distinguishes missing, invalid, and unusable configuration from unavailable evidence. Live provider readiness is checked separately.
 - Advisor uses the selected Agents and Connections from that Workflow and the same Git-defined execution policy as other entry points. Previously protected Advisor definitions need explicit configuration before they can start new Runs with standard authority.
 - An authorised Workflow can use a Knowledge Proposal block to offer later review of a selected output. The Workflow completes independently of the review.
 - The action opens an editable proposal with source Run and revision provenance. Approved knowledge lives in Git, while proposals and publication state live in Runtime.

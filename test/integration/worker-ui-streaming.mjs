@@ -1,16 +1,25 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createFixture } from '../fixtures/worker-ui-fixture.mjs';
 
 const runtime = Promise.withResolvers();
 const revision = Promise.withResolvers();
 const management = Promise.withResolvers();
+const incrementalTree = Promise.withResolvers();
 const scriptPath = process.argv[2];
 const fixture = await createFixture(scriptPath, { runtimeGate: runtime.promise, managementGate: management.promise, revisionGate: revision.promise, runnerFails: true });
 const request = (path, session, extraHeaders = {}) => fetch(fixture.origin + path, {
   headers: { ...(session ? { cookie: `__Host-adt_session=${session}` } : {}), 'accept-encoding': 'gzip, br', ...extraHeaders },
   redirect: 'manual',
   signal: AbortSignal.timeout(20_000),
+});
+
+const post = (path, session, origin, body) => fetch(fixture.origin + path, {
+  method: 'POST',
+  headers: { origin, 'content-type': 'application/json', ...(session ? { cookie: `__Host-adt_session=${session}` } : {}) },
+  body: JSON.stringify(body),
+  signal: AbortSignal.timeout(5000),
 });
 
 try {
@@ -97,13 +106,55 @@ try {
   assert.deepEqual(fresh.calls.filter(call => call.operation === 'runner').map(call => call.runnerMethod).sort(),
     ['authStatus', 'capabilities', 'controlStatus', 'environments']);
   assert.match(fresh.html, /Fixture environment/);
+  const catalogueFile = (index, version) => {
+    const content = `---\nid: entry-${index}\ntitle: Entry ${index}\ntype: prompt\n---\n${version} content\n`;
+    const sha = createHash('sha1').update(content).digest('hex');
+    fixture.catalogue.blobs.set(sha, content);
+    return { path: `prompts/entry-${index}.md`, type: 'blob', sha };
+  };
+  fixture.catalogue.revision = 'd'.repeat(40);
+  fixture.catalogue.files = Array.from({ length: 12 }, (_, index) => catalogueFile(index, 'old'));
+  const seed = await post('/api/artifacts/refresh', fixture.session, fixture.origin, { full: false });
+  assert.equal(seed.status, 200);
+  assert.equal((await seed.json()).cacheState, 'refreshed');
+  fixture.catalogue.revision = 'b'.repeat(40);
+  const changed = catalogueFile(7, 'new');
+  fixture.catalogue.files[7] = changed;
+  const treeStarted = Promise.withResolvers();
+  fixture.catalogue.treeGate = () => { treeStarted.resolve(); return incrementalTree.promise; };
+  const refreshing = observe();
+  await Promise.race([treeStarted.promise, refreshing.then(() => {
+    throw new Error('Diagnostics completed without starting the automatic tree read');
+  })]);
+  try {
+    const concurrent = await observe();
+    assert.match(concurrent.html, /Another Diagnostics request is refreshing the catalogue/);
+    assert.ok(concurrent.calls.every(call => !call.pathname.includes('/git/trees/')));
+    const browsing = await request('/', fixture.session);
+    assert.match(await browsing.text(), /Entry 7/);
+  } finally {
+    incrementalTree.resolve();
+    fixture.catalogue.treeGate = undefined;
+  }
+  const incremental = await refreshing;
+  assert.match(incremental.html, /Catalogue refreshed automatically/);
+  assert.match(incremental.html, /Artifacts:.*12/);
+  assert.deepEqual(incremental.calls.filter(call => call.pathname.includes('/git/blobs/')).map(call => call.pathname.split('/').at(-1)), [changed.sha]);
+  assert.equal((await observe()).calls.filter(call => call.pathname.includes('/git/trees/')).length, 0);
+  fixture.catalogue.revision = 'a'.repeat(40);
+  for (let index = 0; index < 8; index++) fixture.catalogue.files[index] = catalogueFile(index, 'budgeted');
+  const budgeted = await observe();
+  assert.match(budgeted.html, /Catalogue refreshed automatically/);
+  assert.equal(budgeted.calls.filter(call => call.pathname.includes('/git/blobs/')).length, 8);
+  assert.equal(budgeted.calls.length, fresh.calls.length + 11,
+    'Eight changed blobs, one tree and two HEAD checks are the only additional upstream requests');
   fixture.catalogue.revision = 'e'.repeat(40);
   fixture.catalogue.fail = true;
   const stale = await observe();
-  assert.equal(stale.calls.filter(call => call.pathname.includes('/git/trees/')).length, 3, 'Refresh uses bounded GitHub retries');
+  assert.equal(stale.calls.filter(call => call.pathname.includes('/git/trees/')).length, 1, 'The automatic read stays single-attempt');
   assert.match(stale.html, /Automatic catalogue refresh failed/);
   assert.match(stale.html, /Last successful refresh/);
-  assert.match(stale.html, /cccccccccccc/);
+  assert.match(stale.html, /aaaaaaaaaaaa/);
   const repeated = await observe();
   assert.ok(repeated.calls.every(call => !call.pathname.includes('/git/trees/')), 'Repeated open should respect refresh cooldown');
 
@@ -114,6 +165,7 @@ try {
   }));
   const oversized = await observe();
   assert.match(oversized.html, /exceeds the automatic refresh budget/);
+  assert.doesNotMatch(oversized.html, /Automatic catalogue refresh failed/);
   assert.ok(oversized.calls.every(call => !call.pathname.includes('/git/blobs/')), 'An oversized catalogue does not fetch blobs automatically');
 
   const staleAuthority = await observe(fixture.staleSession);
@@ -122,25 +174,35 @@ try {
     'A Diagnostics session with stale repository authority must not start execution-path checks');
   const legacy = await request('/advisor/settings', fixture.session);
   assert.ok(legacy.headers.get('location')?.includes('/settings#advisor') || (await legacy.text()).includes('/settings#advisor'));
+  const settingsStart = fixture.calls.length;
   const configured = await (await request('/settings', fixture.session)).text();
   assert.match(configured, /Repository Advisor/);
   assert.match(configured, /Research Agent/);
+  assert.match(configured, /Configured and structurally valid/);
+  assert.deepEqual(fixture.calls.slice(settingsStart).filter(call => call.hostname === 'runtime.example.test').map(call => [call.operation, call.vaultMethod]),
+    [['vault', 'hasCredential']]);
+  fixture.advisor.connectionKey = 'codex-cloud-primary';
+  const disabled = await (await request('/settings', fixture.session)).text();
+  assert.match(disabled, /Configured dependency unavailable/);
+  assert.match(disabled, /codex-cloud-primary/);
+  fixture.advisor.connectionKey = 'research-provider';
+  fixture.advisor.credentialAvailable = false;
+  assert.match(await (await request('/settings', fixture.session)).text(), /Configure the missing credential/);
+  fixture.advisor.credentialAvailable = true;
+  fixture.advisor.commissioned = false;
+  assert.match(await (await request('/settings', fixture.session)).text(), /Set an explicit execution policy/);
+  fixture.advisor.commissioned = true;
   assert.match(configured, /href="\/workflows\/definitions\/advisor\/edit"/);
   const targets = await (await request('/api/conversations/targets?view=advisor', fixture.session)).json();
   assert.deepEqual(targets.targets, [{ kind: 'workflow', id: 'advisor', name: 'Repository Advisor' }]);
-  for (const [state, label] of [['missing', 'Configuration missing'], ['invalid', 'Invalid configuration'], ['unavailable', 'Repository data unavailable']]) {
+  for (const [state, label] of [['missing', 'Configuration missing'], ['invalid', 'Invalid configuration'], ['unavailable', 'Configuration evidence unavailable']]) {
     fixture.advisor.state = state;
     assert.match(await (await request('/settings', fixture.session)).text(), new RegExp(label));
   }
 
   const callsBeforeRejections = fixture.calls.length;
   const runnerOperations = '/api/workflow-connections/codex-runner';
-  const post = (path, session, origin, body) => fetch(fixture.origin + path, {
-    method: 'POST',
-    headers: { origin, 'content-type': 'application/json', ...(session ? { cookie: `__Host-adt_session=${session}` } : {}) },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(5000),
-  });
+
   assert.equal((await request(`${runnerOperations}/control`)).status, 401);
   assert.equal((await request(`${runnerOperations}/control`, fixture.deniedSession)).status, 403);
   assert.equal((await post(`${runnerOperations}/control`, undefined, fixture.origin, { action: 'resume' })).status, 401);
@@ -166,9 +228,11 @@ try {
   assert.ok(revoked.headers.get('location')?.startsWith('/sign-in') || revokedBody.includes('/sign-in'));
   assert.doesNotMatch(revokedBody, /Runner operational readiness|fixture-user/);
   console.log(`Worker UI stream passed. Shell ${shellMs} ms, Runner ${runnerMs} ms, authorization ${authMs} ms, catalogue ${catalogueMs} ms, Runtime ${runtimeMs} ms.`);
+  console.log(`Diagnostics made ${fresh.calls.length} outbound calls with a fresh catalogue and ${budgeted.calls.length} at the automatic changed-blob limit.`);
 } finally {
   runtime.resolve();
   revision.resolve();
   management.resolve();
+  incrementalTree.resolve();
   await fixture.worker.dispose();
 }

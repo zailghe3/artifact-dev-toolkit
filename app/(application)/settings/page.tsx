@@ -6,63 +6,141 @@ import { PageHeader, buttonStyles } from "@/components/Ui";
 import { requireRepositoryAccess } from "@/lib/auth";
 import { GitHubDefinitionFailure } from "@/lib/github-definition-response";
 import type { RepositoryAccessContext } from "@/lib/repository-authorization";
-import { validateAndComposeWorkflow, workflowAgentReferences } from "@/lib/workflow-definitions";
-import { createWorkflowDefinitionRepository, listWorkflowConnectionIdentityDescriptors } from "@/lib/workflow-services";
+import { composeVersionedWorkflowV2, validatePublishGitHubPrAuthoringSources, validateWorkflowAgentModels,
+  validateWorkflowReferences, workflowAgentReferences } from "@/lib/workflow-definitions";
+import { createWorkflowConnectionDefinitionRepository, createWorkflowDefinitionRepository } from "@/lib/workflow-definition-access";
+import { assertReadOnlyExecution, assertWorkflowPolicyCommissioned, requiredExecutionPolicy } from "@/lib/workflow-execution-policy";
+import { assertUniqueConnectionDescriptors, codexRunnerConnection, listConnectionDescriptors } from "@/lib/workflow-connections";
+import { workflowRuntimeCommand } from "@/lib/worker-runtime-service";
+import { requireProviderConnectionType } from "@/lib/provider-connection-types";
 
 const workflowPath = `/workflows/definitions/${ADVISOR_WORKFLOW_ID}`;
 
+function invalidSavedDefinition(error: unknown) {
+  if (error instanceof GitHubDefinitionFailure) {
+    return error.executionEvidence.upstreamStatus === undefined &&
+      ["response_schema_invalid", "response_json_invalid"].includes(error.executionEvidence.cause);
+  }
+  return error instanceof Error && (error.name === "ZodError" || [
+    "connection_identity_collision", "duplicate_connection_definition", "invalid_connection_definition_identity",
+    "reserved_connection_key", "unsupported_connection_repository_entry",
+  ].includes(error.message));
+}
+
 async function readAdvisorConfiguration(access: RepositoryAccessContext) {
   const repository = createWorkflowDefinitionRepository(access);
-  let definition;
   let versions;
   try {
     versions = await repository.listWorkflows();
-    definition = versions.find(value => value.definition.id === ADVISOR_WORKFLOW_ID)?.definition;
   } catch (error) {
-    if (error instanceof GitHubDefinitionFailure && error.executionEvidence.upstreamStatus === undefined &&
-      ["response_schema_invalid", "response_json_invalid"].includes(error.executionEvidence.cause)) {
-      return { state: "invalid" as const, message: "A stored Workflow definition could not be read as a valid ADT Workflow." };
+    if (invalidSavedDefinition(error)) {
+      return { state: "invalid" as const, message: "A saved Workflow definition is invalid. Review it in Workflow definitions." };
     }
     return { state: "unavailable" as const };
   }
-  if (!definition) return { state: "missing" as const };
+  const versioned = versions.find(value => value.definition.id === ADVISOR_WORKFLOW_ID);
+  if (!versioned) return { state: "missing" as const };
+  const definition = versioned.definition;
 
-  let agentIds;
+  let composed;
   try {
-    agentIds = [...new Set(workflowAgentReferences(validateAndComposeWorkflow(definition, versions.map(value => value.definition))))];
+    composed = composeVersionedWorkflowV2(versioned, versions);
   } catch {
     return { state: "invalid" as const, definition, message: "Review the Workflow graph and its reusable Workflow references." };
   }
 
+  let agents, connections, credentials;
   try {
-    const [agents, connections] = await Promise.all([
+    const [savedAgents, savedConnections] = await Promise.all([
       repository.listAgents(),
-      listWorkflowConnectionIdentityDescriptors(access),
+      createWorkflowConnectionDefinitionRepository(access).listConnections(),
     ]);
-    const linkedAgents = agentIds.map(id => {
-      const agent = agents.find(value => value.definition.id === id)?.definition;
-      const connection = connections.find(value => value.key === agent?.connectionKey);
-      return { id, agent, connection };
-    });
-    const invalid = linkedAgents.some(({ agent, connection }) => !agent || !connection);
-    return {
-      state: invalid ? "invalid" as const : "available" as const,
-      definition, linkedAgents,
-      ...(invalid ? { message: "Configure the missing Agents or Connections before starting a new Advisor run." } : {}),
-    };
-  } catch {
+    agents = new Map(savedAgents.map(({ definition }) => [definition.id, definition]));
+    credentials = new Map(savedConnections.flatMap(({ definition }) =>
+      definition.credential ? [[definition.id, definition.credential.secretRef] as const] : []));
+    connections = assertUniqueConnectionDescriptors([
+      ...listConnectionDescriptors(),
+      ...savedConnections.map(({ definition }) => {
+        const type = requireProviderConnectionType(definition.runtime);
+        return { key: definition.id, name: definition.name, adapter: type.id, defaultModel: definition.model,
+          capabilities: type.capabilities, enabled: true };
+      }),
+    ]);
+  } catch (error) {
+    if (invalidSavedDefinition(error)) return { state: "invalid" as const, definition,
+      message: "Review the saved Agent and Connection definitions." };
     return { state: "unavailable" as const, definition };
   }
+  const linkedAgents = [...new Set(workflowAgentReferences(composed.workflow))].map(id => {
+    const agent = agents.get(id);
+    const connection = connections.find(value => value.key === agent?.connectionKey);
+    return { id, agent, connection };
+  });
+  const resolved = { definition, linkedAgents };
+  if (linkedAgents.some(({ agent, connection }) => !agent || !connection)) {
+    return { ...resolved, state: "invalid" as const,
+      message: "Configure the missing Agents or Connections before starting a new Advisor run." };
+  }
+
+  const advisorAgents = linkedAgents.map(({ agent }) => agent!);
+  const policySources = { workflowId: definition.id, semanticWorkflowSnapshot: definition,
+    compositionSnapshot: composed.composition, agentSnapshots: Object.fromEntries(advisorAgents.map(agent => [agent.id, agent])) };
+  try {
+    assertWorkflowPolicyCommissioned(policySources);
+  } catch {
+    return { ...resolved, state: "invalid" as const,
+      message: "Set an explicit execution policy in the Workflow editor before starting an Advisor run." };
+  }
+  const readOnly = Boolean(requiredExecutionPolicy(policySources));
+  const usesRunner = linkedAgents.some(({ connection }) => connection?.key === codexRunnerConnection.key);
+  if (linkedAgents.some(({ connection }) => connection && !connection.enabled &&
+    (connection.key !== codexRunnerConnection.key || readOnly))) {
+    return { ...resolved, state: "disabled" as const,
+      message: "Choose a Connection that is enabled and supported by the Workflow execution policy." };
+  }
+
+  try {
+    const structuralConnections = connections.map(connection => connection.key === codexRunnerConnection.key
+      ? { ...connection, enabled: true } : connection);
+    const plan = await validateWorkflowReferences(composed.workflow, advisorAgents,
+      new Set(structuralConnections.filter(connection => connection.enabled).map(connection => connection.key)));
+    validatePublishGitHubPrAuthoringSources(composed.workflow, advisorAgents, structuralConnections);
+    if (readOnly) assertReadOnlyExecution(plan, advisorAgents, structuralConnections);
+    validateWorkflowAgentModels(plan, advisorAgents, structuralConnections, readOnly);
+  } catch {
+    return { ...resolved, state: "invalid" as const,
+      message: "Review the Workflow execution policy, Agent options and Connection capabilities." };
+  }
+  const refs = [...new Set(linkedAgents.flatMap(({ connection }) => {
+    const ref = connection && credentials.get(connection.key);
+    return ref ? [ref] : [];
+  }))];
+  // A Settings read checks only repository-scoped credential presence for the referenced Connections.
+  const checks = await Promise.allSettled(refs.slice(0, 8).map(ref => workflowRuntimeCommand<unknown>({
+    operation: "vault", method: "hasCredential", repositoryId: access.repositoryId, arguments: [ref],
+  })));
+  if (checks.some(check => check.status === "fulfilled" && check.value === false)) {
+    return { ...resolved, state: "disabled" as const, message: "Configure the missing credential in Connections." };
+  }
+  if (checks.length !== refs.length || checks.some(check => check.status === "rejected" || check.value !== true)) {
+    return { ...resolved, state: "unavailable" as const,
+      message: "Credential configuration could not be verified here. Review the linked Connections." };
+  }
+  if (usesRunner) return { ...resolved, state: "unavailable" as const,
+    message: "The saved configuration is valid. Check the Runner Connection for current availability." };
+  return { ...resolved, state: "available" as const,
+    message: "The saved Workflow and its dependencies pass configuration checks. Check Connections for live provider readiness." };
 }
 
 async function AdvisorConfiguration({ access }: { access: RepositoryAccessContext }) {
   const result = await readAdvisorConfiguration(access);
   const definition = result.definition;
   const status = {
-    available: "Available",
+    available: "Configured and structurally valid",
+    disabled: "Configured dependency unavailable",
     missing: "Configuration missing",
     invalid: "Invalid configuration",
-    unavailable: "Repository data unavailable",
+    unavailable: "Configuration evidence unavailable",
   }[result.state];
 
   return <div className="mt-4 space-y-4">
@@ -77,11 +155,12 @@ async function AdvisorConfiguration({ access }: { access: RepositoryAccessContex
     </dl>
     {result.message && <p className="text-sm text-muted-foreground">{result.message}</p>}
     {result.state === "missing" && <p className="text-sm text-muted-foreground">Create a Workflow with the ID <code>{ADVISOR_WORKFLOW_ID}</code>, select its Agents and configure their Connections. Choose the execution policy in the Workflow editor.</p>}
-    {result.state === "unavailable" && <p className="text-sm text-muted-foreground">ADT could not verify the Advisor configuration. Check repository access in Diagnostics and reload Settings.</p>}
+    {result.state === "unavailable" && !result.message && <p className="text-sm text-muted-foreground">ADT could not verify the Advisor configuration. Check repository access in Diagnostics and reload Settings.</p>}
     {"linkedAgents" in result && result.linkedAgents.length > 0 && <ul className="space-y-1 text-sm">
       {result.linkedAgents.map(({ id, agent, connection }) => <li key={id}>
         {agent ? <Link className="underline" href={`/workflows/agents/${id}`}>{agent.name}</Link> : <>Missing Agent <code>{id}</code></>}
-        {agent && <> · {connection ? <Link className="underline" href="/workflows/connections">{connection.key}</Link> : <>Missing Connection <code>{agent.connectionKey}</code></>}</>}
+        {agent && <> · {connection ? <Link className="underline" href="/workflows/connections">{connection.key}</Link> : <>Missing Connection <code>{agent.connectionKey}</code></>}
+          {connection && !connection.enabled && connection.key !== codexRunnerConnection.key && " (disabled)"}</>}
       </li>)}
     </ul>}
     <div className="flex flex-wrap gap-2">

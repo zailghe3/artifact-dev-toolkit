@@ -22,9 +22,13 @@ export async function createFixture(scriptPath, {
   const staleSession = randomBytes(48).toString('hex');
   const keyId = createHash('sha256').update(publicKey.export({ format: 'der', type: 'spki' })).digest('base64url');
   const calls = [];
-  const catalogue = { revision: 'c'.repeat(40), fail: false, files: [] };
+  const catalogue = { revision: 'c'.repeat(40), fail: false, files: [], blobs: new Map(), treeGate: undefined };
   const runner = { fail: runnerFails };
-  const advisor = { state: advisorState };
+  const advisor = { state: advisorState, connectionKey: "research-provider", credentialAvailable: true, commissioned: true };
+  const connection = {
+    schemaVersion: 1, id: 'research-provider', name: 'Research provider', runtime: 'openai-agents',
+    provider: 'openai', model: 'gpt-5', credential: { source: 'adt-vault', secretRef: `sec_${'a'.repeat(43)}` },
+  };
   const advisorDefinition = {
     schemaVersion: 2, id: 'advisor', name: 'Repository Advisor', description: 'Investigate and summarise project evidence.',
     status: 'draft', executionPolicy: 'read-only',
@@ -37,7 +41,7 @@ export async function createFixture(scriptPath, {
   };
   const advisorAgent = {
     schemaVersion: 2, id: 'research', name: 'Research Agent', description: '', status: 'draft',
-    executionPolicy: 'read-only', connectionKey: 'codex-primary',
+    executionPolicy: 'read-only', connectionKey: 'research-provider',
     prompt: { source: 'custom', text: 'Summarise findings.' }, adapterOptions: {},
   };
   const file = value => Response.json({
@@ -88,9 +92,13 @@ export async function createFixture(scriptPath, {
       if (hostname === 'runtime.example.test' && pathname === '/v1/management/control') {
         const command = await request.json();
         call.operation = command.operation;
-        call.runnerMethod = command.method;
+        call.runnerMethod = command.operation === 'runner' ? command.method : undefined;
+        call.vaultMethod = command.operation === 'vault' ? command.method : undefined;
         const wire = result => Response.json({ protocolVersion: 'adt-runtime-v1', ok: true, result });
         if (command.operation === 'runs.list') return wire([]);
+        if (command.operation === 'vault' && command.method === 'hasCredential') {
+          return wire(advisor.credentialAvailable);
+        }
         if (command.operation === 'runs.diagnose') {
           if (managementGate) await managementGate;
           const requestId = createHash('sha256').update(request.headers.get('x-adt-nonce')).digest('base64url').slice(0, 32);
@@ -126,16 +134,30 @@ export async function createFixture(scriptPath, {
           if (revisionGate) await revisionGate;
           return Response.json({ object: { sha: catalogue.revision } });
         }
-        if (pathname.includes('/git/trees/')) return catalogue.fail ? Response.json({}, { status: 429 }) : Response.json({ tree: catalogue.files, truncated: false });
+        if (pathname.includes('/git/trees/')) {
+          const response = catalogue.fail ? Response.json({}, { status: 429 })
+            : Response.json({ tree: catalogue.files, truncated: false });
+          await catalogue.treeGate?.();
+          return response;
+        }
+        if (pathname.includes('/git/blobs/')) {
+          const content = catalogue.blobs.get(pathname.split('/').at(-1));
+          return content ? Response.json({ encoding: 'base64', content: Buffer.from(content).toString('base64') })
+            : Response.json({}, { status: 404 });
+        }
         if (pathname.endsWith('/contents/workflows')) {
           if (advisor.state === 'unavailable') return Response.json({}, { status: 503 });
           return Response.json(advisor.state === 'missing' ? [] : [{ name: 'advisor.workflow.json', path: 'workflows/advisor.workflow.json' }]);
         }
         if (pathname.endsWith('/contents/workflows/advisor.workflow.json')) {
-          return file(advisor.state === 'invalid' ? { invalid: true } : advisorDefinition);
+          return file(advisor.state === 'invalid' ? { invalid: true } : { ...advisorDefinition, executionPolicy: advisor.commissioned ? 'read-only' : undefined });
         }
         if (pathname.endsWith('/contents/agents')) return Response.json([{ name: 'research.agent.json', path: 'agents/research.agent.json' }]);
-        if (pathname.endsWith('/contents/agents/research.agent.json')) return file(advisorAgent);
+        if (pathname.endsWith('/contents/agents/research.agent.json')) return file({
+          ...advisorAgent, connectionKey: advisor.connectionKey, executionPolicy: advisor.commissioned ? 'read-only' : undefined,
+        });
+        if (pathname.endsWith('/contents/connections')) return Response.json([{ type: 'file', name: 'research-provider.connection.json', path: 'connections/research-provider.connection.json' }]);
+        if (pathname.endsWith('/contents/connections/research-provider.connection.json')) return file(connection);
         if (pathname.endsWith('.layout.json')) return Response.json({}, { status: 404 });
         if (pathname.includes('/contents/') || pathname.endsWith('/contents')) return Response.json([]);
       }
