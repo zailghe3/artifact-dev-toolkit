@@ -109,6 +109,7 @@ function schedulerDiagnostic(lease:WorkflowLease,{cause,execution}:ProgressionFa
 
 export type WorkflowExecutionOptions = {
   pool: Pool;
+  fileImages?: (authority: import("../adt-runtime/src/file-contract.ts").RunFileAuthority) => Promise<import("../adt-runtime/src/file-contract.ts").ProviderImage[]>;
   env: WorkflowExecutionEnvironment;
   vaultFor(database: WorkflowD1Database, repositoryId: number): D1ProviderCredentialVault;
   credential(context: RunRepositoryContext): Promise<RepositoryCredential>;
@@ -167,7 +168,7 @@ export function createWorkflowCoordinator(options: WorkflowExecutionOptions) {
         const { inputText, ...scope } = payload as GraphNodeAuthorityScope & { inputText: string };
         const result = await executeWorkflowGraphNode(options.env, scope, inputText, {
           database, vault, nativeData: options.nativeDataFor?.(database), suspendedRunMs: suspended,
-          repositoryCredential: options.credential, managedCredential: options.managedCredential,
+          repositoryCredential: options.credential, managedCredential: options.managedCredential, fileImages: options.fileImages,
         });
         return Response.json(result, { status: result.state === "failed" ? 422 : 200 });
       } catch (error) {

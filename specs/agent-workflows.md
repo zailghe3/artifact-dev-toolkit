@@ -206,3 +206,9 @@
 - Retired historical run formats remain viewable but read-only.
 - Historical runs cannot create new provider, tool, approval, credential, or repository work.
 - Historical decoders may interpret immutable persisted snapshots but never grant current execution authority.
+
+## Attached file context
+
+- Workflow authors explicitly opt individual Agent blocks into attached files. Other blocks receive the normal Workflow inputs and outputs.
+- Admission preserves the exact file versions, authorised consumers and consumption modes. Retrieved file content is untrusted model input.
+- Text execution uses bounded excerpts and compatible multimodal execution can receive native images. The Run details show exact provenance and shortened excerpts.

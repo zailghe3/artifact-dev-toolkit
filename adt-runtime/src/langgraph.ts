@@ -125,7 +125,7 @@ const genericNode=z.union([
  ...interactionPlanNodes(bounded),
  ...proposalPlanNodes(bounded),
  z.object({id:bounded,blockType:z.literal("agent"),blockVersion:z.literal(1),config:z.object({agentId:bounded}).strict()}).strict(),
- z.object({id:bounded,blockType:z.literal("agent"),blockVersion:z.literal(2),config:z.object({agentId:bounded,context:z.object({publishOutput:z.boolean(),includeRunInput:z.boolean(),includeNodeOutputs:z.array(bounded).max(16)}).strict().optional()}).strict()}).strict(),
+ z.object({id:bounded,blockType:z.literal("agent"),blockVersion:z.literal(2),config:z.object({agentId:bounded,context:z.object({publishOutput:z.boolean(),includeRunInput:z.boolean(),includeFiles:z.boolean().optional(),includeNodeOutputs:z.array(bounded).max(16)}).strict().optional()}).strict()}).strict(),
  z.object({id:bounded,blockType:z.literal("condition"),blockVersion:z.literal(1),config:z.object({operator:z.literal("contains"),value:z.string().min(1).max(4096),caseSensitive:z.boolean()}).strict()}).strict(),
  z.object({id:bounded,blockType:z.literal("knowledge-proposal"),blockVersion:z.literal(1),config:knowledgeProposalBlockConfigSchema}).strict(),
  z.object({id:bounded,blockType:z.literal("join"),blockVersion:z.literal(1),config:z.object({}).strict()}).strict(),

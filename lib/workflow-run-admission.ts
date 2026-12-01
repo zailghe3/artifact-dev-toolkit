@@ -16,7 +16,7 @@ import { freezeAuthorizedMcpTools } from "./mcp-tool-authority.ts";
 import { noStoreHeaders } from "./auth-core.ts";
 import type { ConversationPreparation } from "./conversation-types.ts";
 
-export type WorkflowStartInput = { workflowId: string; initialInput: string; idempotencyKey: string };
+export type WorkflowStartInput = { workflowId: string; initialInput: string; idempotencyKey: string; files?: import("../adt-runtime/src/file-contract.ts").FileSelection[] };
 const defaults = { ...services, getArtifactWithRevision };
 type Dependencies = Partial<typeof defaults>;
 
@@ -109,8 +109,10 @@ export async function launchWorkflowRun(access: RepositoryAccessContext, body: W
   try {
     const storage = await service.getWorkflowRunStorage(access.repositoryId);
     const existing = await storage.findRunByIdempotencyKey(body.idempotencyKey);
+    if (existing && JSON.stringify(existing.files?.map(({ id, versionId }) => ({ id, versionId })) ?? []) !== JSON.stringify(body.files ?? []))
+      throw new Error("workflow_idempotency_conflict");
     const detail = existing ?? await storage.createRun(await resolveWorkflowRunSnapshot(access, { kind: "workflow", id: body.workflowId },
-      body.initialInput, body.idempotencyKey, dependencies), access.githubId);
+      body.initialInput, body.idempotencyKey, dependencies), access.githubId, body.files);
     assertWorkflowReplay(detail.run, access, body);
     return NextResponse.json({ runId: detail.run.id, url: `/workflows/runs/${detail.run.id}`, launchState: "accepted" },
       { status: existing ? 200 : 201, headers: noStoreHeaders });

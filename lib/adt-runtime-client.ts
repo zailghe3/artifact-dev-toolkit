@@ -60,7 +60,10 @@ const pem=(value:string)=>Uint8Array.from(atob(value.replace(/-----[^-]+-----|\s
 async function digest(value:Uint8Array|string){return b64(await crypto.subtle.digest("SHA-256",typeof value==="string"?encoder.encode(value):new Uint8Array(value).buffer))}
 async function hmac(secret:string,value:string){const key=await crypto.subtle.importKey("raw",encoder.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);return b64(await crypto.subtle.sign("HMAC",key,encoder.encode(value)))}
 function nonce(){return b64(crypto.getRandomValues(new Uint8Array(24)))}
-export async function signedHeaders(secret:string,method:string,path:string,body:string,requestId:string,timestamp=String(Date.now())){const bodyDigest=await digest(body),canonical=[ADT_RUNTIME_PROTOCOL,method,path,timestamp,requestId,bodyDigest].join("\n");return {"content-type":"application/json","x-adt-protocol":ADT_RUNTIME_PROTOCOL,"x-adt-timestamp":timestamp,"x-adt-nonce":requestId,"x-adt-content-sha256":bodyDigest,"x-adt-signature":await hmac(secret,canonical)}}
+export async function signedHeaders(secret:string,method:string,path:string,body:string,requestId:string,timestamp=String(Date.now())){
+ return {"content-type":"application/json",...await signedDigestHeaders(secret,method,path,await digest(body),requestId,timestamp)};
+}
+export async function signedDigestHeaders(secret:string,method:string,path:string,bodyDigest:string,requestId:string,timestamp=String(Date.now())){const canonical=[ADT_RUNTIME_PROTOCOL,method,path,timestamp,requestId,bodyDigest].join("\n");return {"x-adt-protocol":ADT_RUNTIME_PROTOCOL,"x-adt-timestamp":timestamp,"x-adt-nonce":requestId,"x-adt-content-sha256":bodyDigest,"x-adt-signature":await hmac(secret,canonical)}}
 // The signed nonce binds the request. Only this derived identifier goes into diagnostics.
 export const runtimeRequestId = async (nonce: string) => (await digest(nonce)).slice(0, 32);
 async function publicKey(config:string){const der=pem(config),key=await crypto.subtle.importKey("spki",der,{name:"RSA-OAEP",hash:"SHA-256"},false,["encrypt"]);return {key,keyId:await digest(der)}}

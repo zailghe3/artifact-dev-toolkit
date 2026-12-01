@@ -1,3 +1,4 @@
+import { fileId, fileSelections, MAX_TURN_FILES } from "./file-contract.ts";
 import { conversationReferencesSchema, MAX_CONVERSATION_REFERENCES } from "./conversation-reference-contract.ts";
 import { z } from "zod";
 import { executionOverridesSchema } from "./conversation-execution-contract.ts";
@@ -31,20 +32,22 @@ export const conversationSubmissionSchema = z.object({
   turnId: conversationIdSchema,
   after: conversationHeadSchema.nullable(),
   target: conversationTargetSchema,
-  message: z.string().min(1).max(MAX_CONVERSATION_INPUT_BYTES).refine(value =>
-    Boolean(value.trim()) && validText(value) && new TextEncoder().encode(value).length <= MAX_CONVERSATION_INPUT_BYTES),
+  message: z.string().max(MAX_CONVERSATION_INPUT_BYTES).refine(value =>
+    validText(value) && new TextEncoder().encode(value).length <= MAX_CONVERSATION_INPUT_BYTES),
   exactTurnIds: z.array(conversationIdSchema).max(MAX_EXACT_TURNS).default([]),
   settings: executionOverridesSchema.optional(),
   references: conversationReferencesSchema.optional(),
+  files: fileSelections.optional(),
   fork: z.discriminatedUnion("mode", [
     conversationForkSchema.extend({ mode: z.literal("regenerate") }),
     conversationForkSchema.extend({ mode: z.literal("edit"),
+      removeFiles: z.array(fileId).max(MAX_TURN_FILES).refine(unique).optional(),
       removeReferences: z.array(z.number().int().min(0).max(MAX_CONVERSATION_REFERENCES - 1)).max(MAX_CONVERSATION_REFERENCES).refine(unique).optional(),
       removeExactTurns: z.array(conversationIdSchema).max(MAX_EXACT_TURNS).refine(unique).optional(),
     }),
   ]).optional(),
-}).strict().refine(value => unique(value.exactTurnIds) && (value.fork?.mode !== "regenerate" ||
-  (!value.exactTurnIds.length && !value.references?.length)));
+}).strict().refine(value => (value.message.trim() || value.files?.length || value.fork) && unique(value.exactTurnIds) && (value.fork?.mode !== "regenerate" ||
+  (!value.exactTurnIds.length && !value.references?.length && !value.files?.length)));
 export const conversationCursorSchema = z.object({ updatedAt: z.iso.datetime(), id: conversationIdSchema, pinned: z.boolean().optional() }).strict();
 export const workflowActionIdSchema = z.string().regex(/^[0-9a-f]{64}$/);
 export const knowledgeProposalBlockConfigSchema = z.object({ label: z.string().trim().min(1).max(120).optional() }).strict();

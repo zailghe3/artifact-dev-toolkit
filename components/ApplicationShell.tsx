@@ -4,7 +4,7 @@ import { ExecutionNotifications } from "./ExecutionNotifications";
 
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {
-  Activity, Blocks, BookOpen, Bot, ChevronDown, ChevronRight, CirclePlay, GitBranch, Layers3,
+  Activity, Blocks, Files, BookOpen, Bot, ChevronDown, ChevronRight, CirclePlay, GitBranch, Layers3,
   Lightbulb, LogOut, Menu as MenuIcon, MessagesSquare, Moon, PanelLeftClose, PanelLeftOpen, Plug, Settings, ShieldCheck, Sun,
   Workflow, Telescope,
 } from "lucide-react";
@@ -18,7 +18,7 @@ import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 import { Tooltip, TooltipProvider } from "@/components/ui/tooltip";
 import { useThemePreference } from "@/components/ThemeToggle";
 
-const primaryIcons = { "/": Layers3, "/conversations": MessagesSquare, "/workflows": Workflow, "/advisor": Telescope, "/diagnostics": Activity, "/settings": Settings };
+const primaryIcons = { "/": Layers3, "/files": Files, "/conversations": MessagesSquare, "/workflows": Workflow, "/advisor": Telescope, "/diagnostics": Activity, "/settings": Settings };
 const sectionIcons = new Map([
   ["/workflows/definitions", GitBranch],
   ["/workflows/runs", CirclePlay],

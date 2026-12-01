@@ -1,3 +1,4 @@
+import { IMAGE_REFERENCE_INSTRUCTION, imageModelSupported } from "../adt-runtime/src/file-contract.ts";
 import {readResponseJson,ResponseJsonError} from "./bounded-json.ts";
 import type { AdapterInvocation, AdapterResult, AgentProviderAdapter, ConnectionTestResult, FailureCategory, ProviderTransportDiagnostics } from "./workflow-adapter.ts";
 import { openAIResponsesOptionsSchema } from "./workflow-adapter.ts";
@@ -127,7 +128,12 @@ export class OpenAIResponsesAdapter implements AgentProviderAdapter {
   async start(invocation:AdapterInvocation):Promise<AdapterResult>{
     const options=this.validate(invocation),issue=openAIModelCompatibilityIssue("responses",invocation.connection.defaultModel!,options);
     if(issue)throw Object.assign(failure(issue.category),issue);
-    const body:Record<string,unknown>={model:invocation.connection.defaultModel,instructions:invocation.masterPrompt,input:invocation.inputText,background:true,store:false};
+    if(invocation.images?.length&&!imageModelSupported("openai-responses",invocation.connection.defaultModel))
+      throw Object.assign(new Error("file_image_target_unsupported"),{category:"provider_api_unsupported",safeMessage:"This model cannot receive native image inputs."});
+    const input=invocation.images?.length ? [{role:"user",content:[{type:"input_text",text:invocation.inputText},
+      ...invocation.images.map(image=>({type:"input_image",detail:"auto",image_url:`data:${image.mediaType};base64,${image.base64}`}))]}] : invocation.inputText;
+    const instructions=invocation.images?.length?`${invocation.masterPrompt}\n\n${IMAGE_REFERENCE_INSTRUCTION}`:invocation.masterPrompt;
+    const body:Record<string,unknown>={model:invocation.connection.defaultModel,instructions,input,background:true,store:false};
     if(options.reasoningEffort)body.reasoning={effort:options.reasoningEffort};if(options.verbosity)body.text={verbosity:options.verbosity};if(options.maxOutputTokens)body.max_output_tokens=options.maxOutputTokens;
     const clientId=await clientRequestId(invocation),{value,diagnostics}=await this.request(`${ENDPOINT}/responses`,{method:"POST",headers:{authorization:`Bearer ${invocation.connection.credential}`,"content-type":"application/json","X-Client-Request-Id":clientId},body:JSON.stringify(body)},"start",clientId);
     const result=this.result(value,diagnostics);

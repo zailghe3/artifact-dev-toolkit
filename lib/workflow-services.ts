@@ -59,8 +59,8 @@ export async function getWorkflowRunStorage(repositoryId:number){
  const env=await getWorkflowEnvironment(),config=adtRuntimeConfiguration(env as unknown as Record<string,unknown>);
  const launch=async<T>(run:WorkflowRun,conversation?:ConversationSubmission,initiatorId?:number,
   writing?:{id:string;proposal:import("../adt-runtime/src/writing-contract.ts").WritingProposal},gitReferences?:GitReferences,
-  historicalGitReferences?:GitReference[],implementation?:ImplementationRequest,verification?:VerificationAdmission)=>runtimeControl<T>(config,{operation:"runs.launch",repositoryId,
-  snapshot:run as unknown as Record<string,unknown>,conversation,initiatorId,writing,implementation,verification,gitReferences,historicalGitReferences,publicationAuthorities:await signManagedRepositoryAuthorities(run,env.SESSION_SECRET),
+  historicalGitReferences?:GitReference[],implementation?:ImplementationRequest,verification?:VerificationAdmission,files?:import("../adt-runtime/src/file-contract.ts").FileSelection[])=>runtimeControl<T>(config,{operation:"runs.launch",repositoryId,
+  snapshot:run as unknown as Record<string,unknown>,conversation,initiatorId,writing,implementation,verification,files,gitReferences,historicalGitReferences,publicationAuthorities:await signManagedRepositoryAuthorities(run,env.SESSION_SECRET),
   ...(run.executionPlan && "planVersion" in run.executionPlan && (usesAdvisorBlocks(run.executionPlan) || run.semanticWorkflowSnapshot?.knowledgeQuery)
     ? { advisorVersion: ADVISOR_WORKFLOW_VERSION } : {}),
   ...(run.executionPlan && "planVersion" in run.executionPlan && usesInteractiveBlocks(run.executionPlan)
@@ -69,7 +69,7 @@ export async function getWorkflowRunStorage(repositoryId:number){
   getRun:async(runId:string)=>await runtimeControl<RunDetail|null>(config,{operation:"runs.detail",runId,repositoryId})??undefined,
   listRuns:async(limit=25)=>await runtimeControl<WorkflowRun[]>(config,{operation:"runs.list",repositoryId,limit}),
   findRunByIdempotencyKey:async(key:string)=>await runtimeControl<RunDetail|null>(config,{operation:"runs.find",repositoryId,key})??undefined,
-  createRun:(run:WorkflowRun,initiatorId?:number)=>launch<RunDetail>(run,undefined,initiatorId),
+  createRun:(run:WorkflowRun,initiatorId?:number,files?:import("../adt-runtime/src/file-contract.ts").FileSelection[])=>launch<RunDetail>(run,undefined,initiatorId,undefined,undefined,undefined,undefined,undefined,files),
   createConversationRun:(run:WorkflowRun,submission:ConversationSubmission,initiatorId?:number,gitReferences?:GitReferences,
     historicalGitReferences?:GitReference[])=>launch<ConversationLaunch>(run,submission,initiatorId,undefined,gitReferences,historicalGitReferences),
   createImplementationRun:(run:WorkflowRun,initiatorId:number,implementation:ImplementationRequest)=>

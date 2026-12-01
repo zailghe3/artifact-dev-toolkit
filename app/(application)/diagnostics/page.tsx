@@ -1,3 +1,5 @@
+import { FileStorageDiagnostics } from "@/components/FileStorageDiagnostics";
+import { hasToolRole } from "@/lib/agent-tool-roles";
 import { Suspense } from "react";
 import { headers } from "next/headers";
 import { ArtifactValidationProvider } from "@/components/ArtifactValidationAction";
@@ -61,6 +63,7 @@ export default async function DiagnosticsPage({ searchParams }: { searchParams: 
             <a className="adt-button adt-button-secondary" href={`#${id}`} key={id}>{title}</a>
           ))}
           <a className="adt-button adt-button-secondary" href="#knowledge-index">Knowledge retrieval</a>
+          <a className="adt-button adt-button-secondary" href="#object-storage">Object storage</a>
           <a className="adt-button adt-button-secondary" href="#maintenance">Maintenance</a>
         </nav>
         <div className="grid gap-4">
@@ -89,6 +92,7 @@ export default async function DiagnosticsPage({ searchParams }: { searchParams: 
             <RunnerDomain initial={observations.runner} expectedDigest={expectedDigest} />
           </Suspense>
           <KnowledgeIndexStatusPanel />
+          <FileStorageDiagnostics operator={hasToolRole(session.login, "operator")} />
           <Suspense fallback={<MaintenanceDuePanel />}>
             <MaintenanceDuePanel initial={freshness} />
           </Suspense>

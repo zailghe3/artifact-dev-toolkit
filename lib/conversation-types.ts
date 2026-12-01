@@ -33,6 +33,7 @@ export type ResponseSection = {
 };
 
 export type ConversationTurn = {
+  files?: import("./file-execution.ts").AdmittedFile[];
   id: string;
   ordinal: number;
   message: string;

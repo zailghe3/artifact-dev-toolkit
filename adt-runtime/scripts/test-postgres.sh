@@ -40,6 +40,7 @@ start_database() {
 start_database "$container" "$image"
 start_database "$vector_container" "$vector_image"
 
+docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_files
 docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_restore
 docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_coordinator
 docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_conversations
@@ -68,3 +69,6 @@ ADT_TEST_POSTGRES_RESTORE_URL="postgresql://adt_runtime:disposable-app-test-pass
   node --test test/integration/postgres-runtime-integration.test.mjs test/integration/conversation-postgres.test.mjs \
     test/integration/workflow-interactions-postgres.test.mjs test/integration/advisor-improvement-postgres.test.mjs \
     test/integration/advisor-lifecycle-postgres.test.mjs
+
+ADT_TEST_FILES_POSTGRES_URL="postgresql://adt_runtime:disposable-app-test-password@$endpoint/adt_files" \
+  adt-runtime/scripts/test-files.sh
