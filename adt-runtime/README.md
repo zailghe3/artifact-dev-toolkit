@@ -98,12 +98,12 @@ Do not provision Cloudflare credentials, GitHub App private keys, browser-sessio
 Commission the Runtime and each external capability separately.
 
 1. Confirm container/process health.
-2. Use **Test ADT Runtime** to verify reachability, authentication, compatibility, and required capabilities.
-3. Use **Test execution path** when commissioning Workflow execution to verify the authenticated management/storage path and scoped GitHub broker without running a provider.
+2. Open **Diagnostics & maintenance** and review ADT Runtime infrastructure readiness for reachability, authentication, compatibility, and required capabilities.
+3. Review the automatic execution-path results for management, storage, and scoped GitHub broker evidence. Use **Refresh observation** to repeat the Runtime checks after correcting a prerequisite.
 4. Test the relevant provider/tool/Security Profile connection separately.
 5. Run a real Workflow only after the required boundaries are ready.
 
-Passive readiness, active execution-path diagnostics, provider/tool readiness, and real execution are distinct observations.
+Runtime readiness observations use authorised, bounded reads. Run provider and tool checks explicitly during commissioning.
 
 Runtime logs use bounded structured stage/result/correlation evidence. They must not include secret values, prompts, provider payloads, arbitrary external response bodies, or raw exception text.
 

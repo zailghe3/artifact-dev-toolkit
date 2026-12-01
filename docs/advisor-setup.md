@@ -4,6 +4,8 @@ Advisor opens Conversations filtered to the `advisor` Workflow in the configured
 
 ## Configure the Workflow
 
+- Open **Settings → Advisor configuration** to check the current Workflow, its Agents, Connections, and execution policy. Use the direct links to edit the Workflow or start a new definition with the designated ID.
+
 - Configure a compatible tool-capable provider Connection. The Agent selects the Connection, and the Connection supplies the model.
 - Generate starter definitions in a checkout of the configured artifact repository using the setup command.
 
