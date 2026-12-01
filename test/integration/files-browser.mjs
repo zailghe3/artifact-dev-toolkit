@@ -73,9 +73,12 @@ export async function testFilesBrowser(workerScript, fileRuntime) {
       page.waitForResponse(response => response.url().endsWith("/api/conversations") && response.request().method() === "POST"),
       page.getByRole("button", { name: "Send message" }).click(),
     ]);
-    assert.equal(admitted.status(), 201, await admitted.text());
+    assert.equal(admitted.status(), 201, admitted.ok() ? undefined : await admitted.text().catch(() => undefined));
     await page.getByRole("heading", { name: "You", exact: true }).waitFor();
-    await page.getByRole("article", { name: "Turn 1" }).getByRole("link", { name: "Browser evidence.md" }).waitFor();
+    const turn = page.getByRole("article", { name: "Turn 1" });
+    await turn.getByRole("link", { name: "Browser evidence.md" }).waitFor();
+    await turn.getByRole("link", { name: "Pasted text.txt" }).waitFor();
+    await turn.locator("strong", { hasText: "Styled message" }).waitFor();
   } finally {
     await browser?.close();
     await fixture.worker.dispose();
