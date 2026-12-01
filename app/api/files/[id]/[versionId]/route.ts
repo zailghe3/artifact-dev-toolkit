@@ -5,7 +5,7 @@ import { adtRuntimeConfiguration, getWorkflowEnvironment } from "@/lib/worker-ru
 
 type Context = { params: Promise<{ id: string; versionId: string }> };
 async function transfer(request: Request, context: Context, kind: "upload" | "download" | "preview") {
-  const auth = await requireApiRepositoryAccess(request, { fresh: kind === "upload" });
+  const auth = await requireApiRepositoryAccess(request, kind === "upload" ? { fresh: true, mutationFormat: "binary" } : {});
   if (auth instanceof Response) return auth;
   const selection = fileSelection.safeParse(await context.params);
   if (!selection.success) return fileError("invalid_request");

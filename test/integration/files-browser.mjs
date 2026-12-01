@@ -53,7 +53,21 @@ export async function testFilesBrowser(workerScript, fileRuntime) {
       data.setData("text/plain", "large paste ".repeat(6500));
       node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
     });
-    await page.getByRole("group", { name: "Large pasted text" }).getByRole("button", { name: "Cancel" }).click();
+    const paste = page.getByRole("group", { name: "Large pasted text" });
+    await paste.getByRole("button", { name: "Attach pasted text" }).click();
+    const pasted = page.getByRole("list", { name: "Attachments" }).getByRole("link", { name: "Pasted text.txt" });
+    await pasted.waitFor();
+    const pastedDownload = await browserContext.request.get(new URL(await pasted.getAttribute("href"), fixture.origin).href);
+    assert.equal(await pastedDownload.text(), "large paste ".repeat(6500));
+    await page.getByRole("textbox", { name: "Message", exact: true }).evaluate(node => {
+      const data = new DataTransfer();
+      const bytes = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1z8AAAAASUVORK5CYII="),
+        character => character.charCodeAt(0));
+      data.items.add(new File([bytes], "Clipboard.png", { type: "image/png" }));
+      node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    await page.getByRole("link", { name: "Preview Clipboard.png" }).waitFor();
+    await page.getByRole("button", { name: "Remove Clipboard.png" }).click();
 
     const [admitted] = await Promise.all([
       page.waitForResponse(response => response.url().endsWith("/api/conversations") && response.request().method() === "POST"),

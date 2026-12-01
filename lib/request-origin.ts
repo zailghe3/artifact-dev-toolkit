@@ -2,7 +2,7 @@ import { noStoreHeaders } from "./auth-core.ts";
 
 const browserMutationMethods = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
-export function browserMutationRejection(request: Request, format: "json" | "form" = "json"): Response | undefined {
+export function browserMutationRejection(request: Request, format: "json" | "form" | "binary" = "json"): Response | undefined {
   if (!browserMutationMethods.has(request.method)) return;
 
   const origin = new URL(request.url).origin;
@@ -11,7 +11,8 @@ export function browserMutationRejection(request: Request, format: "json" | "for
     return Response.json({ code: "invalid_origin", error: "Request origin is invalid." }, { status: 403, headers: noStoreHeaders });
   }
   const type = request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
-  if (format === "json" && request.body !== null && type !== "application/json") {
-    return Response.json({ code: "unsupported_media_type", error: "Use Content-Type: application/json." }, { status: 415, headers: noStoreHeaders });
+  const expected = format === "binary" ? "application/octet-stream" : format === "json" ? "application/json" : undefined;
+  if (expected && (format === "binary" || request.body !== null) && type !== expected) {
+    return Response.json({ code: "unsupported_media_type", error: `Use Content-Type: ${expected}.` }, { status: 415, headers: noStoreHeaders });
   }
 }
