@@ -41,14 +41,14 @@ export function CodexRunnerConnection({ initialStatus }: { initialStatus: SafeCo
   async function connect(){
     setPending("connect");setFeedback(undefined);
     try{
-      setCeremony(await apiRequest("/api/workflow-connections/codex-runner/device",{method:"POST"},undefined,{maxBytes:4_096,schema:ceremonySchema}));
+      setCeremony(await apiRequest("/api/workflow-connections/codex-runner/device",{ method: "POST", headers: { "content-type": "application/json" }, body: "{}" },undefined,{maxBytes:4_096,schema:ceremonySchema}));
       setStatus({...status,state:"waiting",label:"Waiting for device authorization"});
     }catch(failure){setFeedback(safeFailure(failure,"connect"))}finally{setPending(undefined)}
   }
   async function logout(){
     setPending("logout");setFeedback(undefined);
     try{
-      await apiRequest("/api/workflow-connections/codex-runner/logout",{method:"POST"},undefined,{
+      await apiRequest("/api/workflow-connections/codex-runner/logout",{ method: "POST", headers: { "content-type": "application/json" }, body: "{}" },undefined,{
         maxBytes:4_096,schema:z.object({connected:z.literal(false)}).strict()});
       setCeremony(undefined);await refresh();
     }catch(failure){setFeedback(safeFailure(failure,"logout"));if(failure instanceof ApiRequestError&&failure.outcome==="unconfirmed")void refresh()}

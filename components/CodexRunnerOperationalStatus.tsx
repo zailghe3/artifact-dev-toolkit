@@ -72,9 +72,46 @@ export function CodexRunnerOperationalView({state,expectedDigest}:{state:Operati
 type SandboxDiagnosticState={state:"available";value:RunnerSandboxDiagnostics}|{state:"unsupported"}|{state:"unavailable";failure?:RunnerFailureDetails};
 type WorkspaceItem={environment:RunnerEnvironmentDescriptor;diagnostics:RunnerWorkspaceDiagnostics|null;workspaceFailure?:RunnerFailureDetails;sandboxDiagnostic:SandboxDiagnosticState};
 const sandboxReasonLabels:Record<RunnerSandboxDiagnostics["reason"],string>={ok:"OK",read_only_not_supported:"Read-only fails closed in container-boundary mode",execution_probe_failed:"Container execution probe failed",sandbox_helper_unavailable:"Sandbox helper unavailable",user_namespace_unavailable:"User namespace unavailable",uid_mapping_denied:"UID mapping denied",pid_namespace_unavailable:"PID namespace unavailable",network_namespace_unavailable:"Network namespace unavailable",loopback_configuration_denied:"Loopback configuration denied",proc_unavailable:"/proc prerequisite unavailable",permission_denied:"Permission denied",sandbox_initialization_failed:"Sandbox initialization failed",timeout:"Diagnostic timeout",unknown:"Unknown failure"};
-export function WorkspaceSection({items}:{items:WorkspaceItem[]|null}){return <section className="mt-6 adt-panel"><h2 className="text-xl font-bold">Workspace</h2>{items===null?<p className="mt-3">Workspace diagnostics require a newer Runner.</p>:<div className="mt-3 grid gap-4">{items.map(({environment,diagnostics,sandboxDiagnostic,workspaceFailure})=><article key={environment.key}><h3 className="font-bold">{environment.name}</h3>{environment.readinessFailure?.failureCause&&
-   <p>Readiness could not be verified. {failureCauseLabel(environment.readinessFailure.failureCause)}.</p>}{diagnostics?<><dl className="grid grid-cols-[auto_1fr] gap-x-4 text-sm"><dt>Filesystem</dt><dd>{diagnostics.filesystemReady?"Ready":"Unavailable"}</dd><dt>Git</dt><dd>{diagnostics.gitAvailable?"Available":"Unavailable"}</dd><dt>Repository</dt><dd>{diagnostics.gitRepository?"Yes":"Not a Git checkout"}</dd><dt>HEAD</dt><dd>{diagnostics.headCommit?<code>{diagnostics.headCommit.slice(0,8)}…</code>:"Unavailable"}</dd><dt>Working tree</dt><dd>{diagnostics.dirty===true?"Modified":diagnostics.dirty===false?"Clean":"State unavailable"}</dd></dl>{!diagnostics.gitAvailable?<p className="mt-2 text-sm">Git is unavailable in this Runner.</p>:!diagnostics.gitRepository?<p className="mt-2 text-sm">The workspace is available but is not currently a Git checkout. Codex can edit files, but repository-aware operations are unavailable.</p>:null}</>:<p className="mt-2 text-sm">{workspaceFailure?.failureCause?failureCauseLabel(workspaceFailure.failureCause):
-  workspaceFailure?"Workspace diagnostics are unavailable.":"Workspace diagnostics require a newer Runner."}</p>}<div className="mt-3 border-t pt-3">{sandboxDiagnostic.state==="available"?<dl className="grid grid-cols-[auto_1fr] gap-x-4 text-sm"><dt>Local execution sandbox</dt><dd>{sandboxDiagnostic.value.status==="available"?"Available":sandboxDiagnostic.value.status==="unavailable"?"Unavailable":"Unknown"}</dd><dt>Backend</dt><dd>{sandboxDiagnostic.value.backend==="bubblewrap"?"Bubblewrap":sandboxDiagnostic.value.backend==="container"?"Docker container boundary":"Unknown"}</dd><dt>Reason</dt><dd>{sandboxReasonLabels[sandboxDiagnostic.value.reason]}</dd></dl>:<p className="text-sm">{sandboxDiagnostic.state==="unsupported"?"Local execution sandbox diagnostics require a newer Runner.":"Local execution sandbox diagnostics are currently unavailable."}</p>}</div></article>)}</div>}</section>}
+export function WorkspaceSection({ items }: { items: WorkspaceItem[] | null }) {
+  return <section className="mt-6 adt-panel">
+    <h2 className="text-xl font-bold">Workspace</h2>
+    {items === null ? <p className="mt-3">Workspace diagnostics require a newer Runner.</p> :
+      <div className="mt-3 grid gap-4">
+        {items.map(({ environment, diagnostics, sandboxDiagnostic, workspaceFailure }) => <article key={environment.key}>
+          <h3 className="font-bold">{environment.name}</h3>
+          {environment.readinessFailure?.failureCause &&
+            <p>Readiness could not be verified. {failureCauseLabel(environment.readinessFailure.failureCause)}.</p>}
+          {diagnostics ? <dl className="grid grid-cols-[auto_1fr] gap-x-4 text-sm">
+            <dt>Filesystem</dt><dd>{diagnostics.filesystemReady ? "Ready" : "Unavailable"}</dd>
+            <dt>Git</dt><dd>{diagnostics.gitAvailable ? "Available" : "Unavailable"}</dd>
+            {environment.managedRepository ? <>
+              <dt>Repository</dt><dd>Managed by Repository Manager</dd>
+            </> : <>
+              <dt>Repository</dt><dd>{!diagnostics.gitAvailable ? "Checkout status unavailable" : diagnostics.gitRepository ? "Git checkout" : "Not a Git checkout"}</dd>
+              <dt>HEAD</dt><dd>{diagnostics.headCommit ? <code>{diagnostics.headCommit.slice(0, 8)}…</code> : "Unavailable"}</dd>
+              <dt>Working tree</dt><dd>{diagnostics.dirty === true ? "Modified" : diagnostics.dirty === false ? "Clean" : "State unavailable"}</dd>
+            </>}
+          </dl> : <p className="mt-2 text-sm">{workspaceFailure?.failureCause ? failureCauseLabel(workspaceFailure.failureCause) :
+            workspaceFailure ? "Workspace diagnostics are unavailable." : "Workspace diagnostics require a newer Runner."}</p>}
+          {environment.managedRepository ?
+            <p className="mt-2 text-sm">Repository Manager keeps Git control state separate from this workspace. Task worktrees are prepared on demand.</p> :
+            diagnostics && (!diagnostics.gitAvailable ?
+              <p className="mt-2 text-sm">Git is unavailable in this Runner.</p> :
+              !diagnostics.gitRepository &&
+              <p className="mt-2 text-sm">Repository-aware operations are unavailable in this workspace.</p>)}
+          <div className="mt-3 border-t pt-3">
+            {sandboxDiagnostic.state === "available" ? <dl className="grid grid-cols-[auto_1fr] gap-x-4 text-sm">
+              <dt>Local execution sandbox</dt><dd>{sandboxDiagnostic.value.status === "available" ? "Available" : sandboxDiagnostic.value.status === "unavailable" ? "Unavailable" : "Unknown"}</dd>
+              <dt>Backend</dt><dd>{sandboxDiagnostic.value.backend === "bubblewrap" ? "Bubblewrap" : sandboxDiagnostic.value.backend === "container" ? "Docker container boundary" : "Unknown"}</dd>
+              <dt>Reason</dt><dd>{sandboxReasonLabels[sandboxDiagnostic.value.reason]}</dd>
+            </dl> : <p className="text-sm">{sandboxDiagnostic.state === "unsupported" ?
+              "Local execution sandbox diagnostics require a newer Runner." :
+              "Local execution sandbox diagnostics are currently unavailable."}</p>}
+          </div>
+        </article>)}
+      </div>}
+  </section>;
+}
 export function CodexRunnerOperationalStatus({connection,expectedDigest,runnerControl}:{connection:SafeCodexConnectionStatus;expectedDigest?:string;runnerControl:ReturnType<typeof useRunnerControl>}){
  const[state,setState]=useState<OperationalLoadState>({status:"not-requested"}),[workspaces,setWorkspaces]=useState<WorkspaceItem[]|undefined>(),[workspaceError,setWorkspaceError]=useState<string>(),[detailsPending,setDetailsPending]=useState(false),[jobsPending,setJobsPending]=useState(false),detailsInFlight=useRef(false),jobsInFlight=useRef(false),storageInFlight=useRef(false),[storage,setStorage]=useState<RunnerSqliteStorage>(),[storagePending,setStoragePending]=useState(false),[storageMessage,setStorageMessage]=useState<string>(),[storageVerified,setStorageVerified]=useState(false),[selectedBackup,setSelectedBackup]=useState("");
  const refreshJobs=useCallback(async()=>{if(jobsInFlight.current)return;jobsInFlight.current=true;setJobsPending(true);setState(current=>current.status==="loaded"||current.status==="unavailable"?current:{status:"loading"});try{const data=await apiRequest<RunnerJobList>("/api/workflow-connections/codex-runner/jobs");setState({status:"loaded",data,confirmedAt:new Date().toISOString()})}catch(failure){setState(current=>({status:"unavailable",error:apiErrorMessage(failure,"The Runner job list is unavailable."),...(current.status==="loaded"?{previous:current.data,confirmedAt:current.confirmedAt}:current.status==="unavailable"&&current.previous?{previous:current.previous,confirmedAt:current.confirmedAt}:{})}))}finally{jobsInFlight.current=false;setJobsPending(false)}},[]);
