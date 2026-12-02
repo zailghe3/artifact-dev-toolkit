@@ -15,6 +15,14 @@ export async function testFilesBrowser(workerScript, fileRuntime) {
     await page.goto(fixture.origin + "/files");
     await page.getByRole("heading", { name: "Files", exact: true }).waitFor();
     await page.getByRole("button", { name: "recover.txt", exact: true }).waitFor();
+    const abandoned = page.getByRole("button", { name: "abandoned.bin", exact: true });
+    await abandoned.click();
+    const recovery = page.getByRole("complementary", { name: "File details" });
+    await recovery.getByRole("button", { name: "Discard upload", exact: true }).click();
+    await recovery.getByRole("button", { name: "Confirm discard", exact: true }).click();
+    await recovery.waitFor({ state: "detached" });
+    await abandoned.waitFor({ state: "detached" });
+
     const original = Buffer.from("**Worker streaming evidence**\n");
     const [receipt] = await Promise.all([
       page.waitForResponse(response => response.url().includes("/api/files/") && response.request().method() === "PUT" ||

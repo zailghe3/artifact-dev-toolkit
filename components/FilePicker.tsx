@@ -46,7 +46,8 @@ export function FileUploadJobs({ uploads }: { uploads: ReturnType<typeof useFile
     {job.error ? <><span role="alert" className="text-destructive">{job.error}</span>
       <button type="button" className={buttonStyles.subtle} disabled={uploads.busy} onClick={() => uploads.retry(job)}>Retry</button>
       <button type="button" className={buttonStyles.subtle} onClick={() => uploads.discard(job)}>Remove</button>
-      {job.reservation && <Link href={`/files?file=${job.reservation.id}`} className={buttonStyles.subtle}>Open upload in Files</Link>}</> :
+      {job.reservation && <Link href={`/files?file=${job.reservation.id}`} target="_blank" rel="noreferrer"
+        className={buttonStyles.subtle}>Open upload in Files</Link>}</> :
       <><progress aria-label={`Uploading ${job.file.name}`} max={100} value={job.progress} />
         <span>{job.progress === 100 ? "Verifying and extracting…" : `${job.progress}%`}</span></>}
   </li>)}</ul>;
