@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
@@ -34,6 +34,7 @@ try {
   if (result.status !== 0) throw new Error(result.stderr || result.error?.message || 'Wrangler dry run failed');
   const upload = result.stdout.match(/Total Upload: ([\d.]+) KiB \/ gzip: ([\d.]+) KiB/);
   if (!upload) throw new Error('Wrangler did not report the Worker upload size');
+  if (process.env.ADT_FILES_WORKER_BUNDLE_DIR) cpSync(join(workspace, "upload"), process.env.ADT_FILES_WORKER_BUNDLE_DIR, { recursive: true });
   rows.push(['Worker upload (Wrangler)', upload[1], upload[2]]);
   const allAssets = readdirSync(staticRoot, { recursive: true }).map(path => join(staticRoot, path));
   row('All browser JavaScript', allAssets.filter(path => path.endsWith('.js')));

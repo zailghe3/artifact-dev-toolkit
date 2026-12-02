@@ -1,3 +1,6 @@
+import { FileService } from "./file-service.js";
+import { handleFileRequest, isFileRoute } from "./file-http.js";
+import { configureObjectStorage } from "./object-storage.js";
 import { ADVISOR_EVIDENCE_CAPABILITY } from "./evidence-contract.js";
 import { ResponseStreams } from "./response-stream.js";
 import { RESPONSE_STREAM_CAPABILITY } from "./response-stream-contract.js";
@@ -43,8 +46,8 @@ export const RUNTIME_INBOUND_REQUEST_TIMEOUT_MS=60_000,RUNTIME_HEADERS_TIMEOUT_M
 type Logger=(event:Record<string,unknown>)=>void;
 export type AdrianRuntimeLifecycle=Pick<typeof adrian,"init"|"shutdown"|"getHandler"|"getWebSocketClient">;
 type RuntimeApplication={store(command:RuntimeControlCommand):Promise<unknown>;start():void;stop():Promise<void>};
-type ApplicationFactory=(options:{pool:Pool;rootKey:RuntimeRootKey;activeKeyVersion:number;env:Record<string,string|undefined>;onError(stage:string,evidence?:{runId?:string;cause?:string}):void})=>RuntimeApplication;
-type Options={responseStreams?:ResponseStreams;control?:RuntimeApplication["store"];recordManagementNonce?:(nonce:string,timestamp:number)=>Promise<boolean>;operateSettings?:(command:OperationalSettingsCommand)=>Promise<unknown>;operationalDatabaseReady?:()=>Promise<boolean>;ollamaAllowedBaseUrls?:string;host:string;port:number;authSecret:string;privateKeyPem:string;revision:string;factories?:Partial<Factories>;providerHttp?:ProviderHttpDependencies;mcpFetcher?:NetworkFetch;mcpResolver?:McpNetworkDependencies["resolve"];redeployFetcher?:typeof fetch;redeploy?:RedeployConfiguration;now?:()=>number;logger?:Logger;adrianRuntime?:AdrianRuntimeLifecycle;adrianProbe?:typeof probeAdrianControlChannel};
+type ApplicationFactory=(options:{pool:Pool;files:FileService;rootKey:RuntimeRootKey;activeKeyVersion:number;env:Record<string,string|undefined>;onError(stage:string,evidence?:{runId?:string;cause?:string}):void})=>RuntimeApplication;
+type Options={files?:FileService;responseStreams?:ResponseStreams;control?:RuntimeApplication["store"];recordManagementNonce?:(nonce:string,timestamp:number)=>Promise<boolean>;operateSettings?:(command:OperationalSettingsCommand)=>Promise<unknown>;operationalDatabaseReady?:()=>Promise<boolean>;ollamaAllowedBaseUrls?:string;host:string;port:number;authSecret:string;privateKeyPem:string;revision:string;factories?:Partial<Factories>;providerHttp?:ProviderHttpDependencies;mcpFetcher?:NetworkFetch;mcpResolver?:McpNetworkDependencies["resolve"];redeployFetcher?:typeof fetch;redeploy?:RedeployConfiguration;now?:()=>number;logger?:Logger;adrianRuntime?:AdrianRuntimeLifecycle;adrianProbe?:typeof probeAdrianControlChannel};
 type ErrorCode="runtime_authentication_failed"|"invalid_request"|"credential_invalid"|"unsupported_operation"|"protocol_incompatible"|"capability_unavailable"|"runtime_unavailable"|"execution_failed"|"adrian_initialization_failed"|"adrian_policy_unavailable";
 const safe=(res:ServerResponse,status:number,value:unknown)=>{const body=JSON.stringify(value);res.writeHead(status,{"content-type":"application/json","content-length":Buffer.byteLength(body),"cache-control":"no-store"});res.end(body)};
 const error=(res:ServerResponse,status:number,code:ErrorCode,category:string,message:string,providerExecutionEntered=false,orchestration?:unknown,evidence?:ExecutionFailureEvidence)=>safe(res,status,{protocolVersion:PROTOCOL_VERSION,ok:false,error:{code,category,safeMessage:message,retryable:false,providerExecutionEntered,...(orchestration?{orchestration}:{}),...(evidence?{evidence}:{})}});
@@ -71,6 +74,10 @@ export async function createRuntimeServer(options:Options){
   if(req.method==="GET"&&path==="/healthz"){
    const ok=!shuttingDown && (await options.operationalDatabaseReady?.().catch(()=>false) ?? true);
    return safe(res,ok?200:503,{ok});
+  }
+  if(isFileRoute(path)){
+   if(shuttingDown)return safe(res,503,{code:"storage_operation_unconfirmed"});
+   return handleFileRequest(req,res,path,{service:options.files,secret:options.authSecret,replays,now:options.now,recordNonce:options.recordManagementNonce});
   }
   if(path===RUNTIME_CONTROL_PATH){
    const nonce=req.headers["x-adt-nonce"];
@@ -211,7 +218,14 @@ export async function createRuntimeServer(options:Options){
      const writer=input.presentation&&(input.provider==="openai-agents"||!input.tools.length)&&!input.conversation.some(turn=>turn.role==="tool")
       ?await streamWriter(operation,requestId,input.presentation,input.turn,credential,input.instructions):undefined;
      try {
-      result=await progressAgentModel(input,credential,ollamaAllowedBaseUrls,{...options.providerHttp,responseSink:writer?.emit,onProviderEntry:()=>{
+      let images;
+      if(request.fileInputAuthority){
+       if(!options.files || !["anthropic-messages","ollama-chat"].includes(input.provider))
+        throw new RuntimeFailure("provider_api_unsupported","This provider cannot receive the admitted image input.");
+       try{images=await options.files.imagesForRun(request.fileInputAuthority)}
+       catch{throw new RuntimeFailure("connection_unavailable","An admitted image could not be read from object storage.");}
+      }
+      result=await progressAgentModel(input,credential,ollamaAllowedBaseUrls,{...options.providerHttp,images,responseSink:writer?.emit,onProviderEntry:()=>{
        if(!entered)emit("runtime_provider_execution_started",{operation,requestId,elapsedMs:Date.now()-started,providerExecutionEntered:true});entered=true}});
       await writer?.settle();
      } catch(error) { await writer?.interrupt().catch(()=>undefined); throw error; }
@@ -352,6 +366,7 @@ async function main() {
   return;
  }
  const pool = runtimePostgresPool(database.pool);
+ const files=new FileService(pool,configureObjectStorage());
  let application:RuntimeApplication;
  try {
   const installation = await initializeRuntimeDatabase(pool, database.keyPath);
@@ -359,7 +374,7 @@ async function main() {
   const moduleUrl = new URL("./workflow-application.js",import.meta.url).href;
   const {createRuntimeApplication}=await import(moduleUrl) as {createRuntimeApplication:ApplicationFactory};
   application=createRuntimeApplication({
-   pool,...installation,
+   pool,files,...installation,
    env:{...process.env,ADT_RUNTIME_BASE_URL:`http://127.0.0.1:${port}`,ADT_RUNTIME_AUTH_SECRET:authSecret,
     ADT_RUNTIME_WRAPPING_PUBLIC_KEY:createPublicKey(privateKeyPem).export({type:"spki",format:"pem"}).toString(),
     CODEX_RUNNER_ACCESS_CLIENT_ID:optional("CODEX_RUNNER_ACCESS_CLIENT_ID"),
@@ -385,6 +400,7 @@ async function main() {
    host, port, authSecret, privateKeyPem, revision, redeploy,
    ollamaAllowedBaseUrls: process.env.ADT_RUNTIME_OLLAMA_ALLOWED_BASE_URLS,
    control:application.store,
+   files,
    responseStreams:streams,
    operateSettings: operationalSettings(pool),
    recordManagementNonce: (nonce, timestamp) => recordManagementNonce(pool, nonce, timestamp),

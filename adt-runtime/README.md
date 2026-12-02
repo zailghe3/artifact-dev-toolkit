@@ -23,7 +23,7 @@ Runtime may own narrowly scoped infrastructure capabilities needed to operate se
 - Keep ingress HTTPS and operator-owned. The unauthenticated `/healthz` endpoint exposes process health only.
 - Trusted CI publishes immutable source-SHA images plus `latest`; deployment and private infrastructure remain operator-owned.
 
-Runtime requires the external secrets and configuration documented in [PostgreSQL operations](../docs/runtime-postgresql.md). The shared `adt_runtime_auth` secret authenticates Worker/Runtime requests.
+Runtime requires the external secrets and configuration documented in [PostgreSQL operations](../docs/runtime-postgresql.md). The shared `adt_runtime_auth` secret authenticates Worker/Runtime requests. Files use optional [private S3-compatible storage](../docs/object-storage.md).
 
 ### Optional maintenance control
 

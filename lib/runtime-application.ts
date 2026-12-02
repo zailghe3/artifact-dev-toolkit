@@ -1,3 +1,7 @@
+import { fileSelectionReceipt } from "../adt-runtime/src/file-contract.ts";
+import { ollamaVisionAvailable } from "../adt-runtime/src/ollama.ts";
+import { parseOllamaAllowedBaseUrls } from "../adt-runtime/src/ollama-configuration.ts";
+import { freezeFileInputs, recordFileInputs, runFileInputs } from "./file-execution.ts";
 import { freezeKnowledgeContext, workflowKnowledgeContext } from "./workflow-knowledge-context.ts";
 import { usesAdvisorBlocks, ADVISOR_WORKFLOW_VERSION } from "../adt-runtime/src/advisor-proposal-contract.ts";
 import { WorkflowProposals, workflowProposalActions } from "./workflow-proposals.ts";
@@ -66,6 +70,7 @@ export { createWorkflowCoordinator };
 
 export type RuntimeApplicationOptions = {
   pool: Pool;
+  files?: Pick<import("../adt-runtime/src/file-service.ts").FileService, "imagesForRun">;
   rootKey: RuntimeRootKey;
   activeKeyVersion: number;
   env: Record<string, string | undefined>;
@@ -119,6 +124,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
   const knowledgeIndex = (database: PostgresWorkflowDatabase, context: RunRepositoryContext, token: RepositoryCredential) =>
     createRuntimeKnowledgeIndex(database, context, token, vaultFor(database, context.repositoryId), env, options.providerFetcher);
   const coordinator = createWorkflowCoordinator({ pool, env, vaultFor, credential, managedCredential,
+    fileImages: options.files && (authority => options.files!.imagesForRun(authority)),
     nativeDataFor: database => createNativeAdtDataAccess(database, {}, credential, (context, token) => knowledgeIndex(database, context, token)),
     onError: options.onError });
   async function store(command: RuntimeControlCommand) {
@@ -334,7 +340,12 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         return {checkpoint:Boolean(check.rows[0]?.checkpoint),workflow:Boolean(check.rows[0]?.workflow),broker};
       }
       case "runs.list": return storage.listRuns(command.limit);
-      case "runs.find": return await storage.findRunByIdempotencyKey(command.key) ?? null;
+      case "runs.find": {
+        const detail = await storage.findRunByIdempotencyKey(command.key);
+        if (!detail) return null;
+        const files = await runFileInputs(db, detail.run.id);
+        return files.length ? { ...detail, files } : detail;
+      }
       case "runs.stream":
       case "runs.interaction":
       case "runs.content":
@@ -378,6 +389,8 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         if (managed.length !== Object.keys(authorities).length || managed.some(([agentId, value]) =>
           !managedContextSchema.safeParse(value).success || !Object.hasOwn(authorities, agentId))) throw new Error("invalid_run_snapshot");
         const submission = command.conversation;
+        if (command.files?.length && (submission || command.writing || command.implementation || command.verification || !command.initiatorId))
+          throw new Error("invalid_run_snapshot");
         const writing = command.writing;
         const implementation = command.implementation;
         const verification = command.verification;
@@ -409,6 +422,26 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
             historicalContextIncomplete: prepared.historical?.incomplete };
         };
         let selectionDigest: string | undefined;
+        let fileDigest: string | undefined;
+        const confirmFileCapabilities = async (frozen: Awaited<ReturnType<typeof freezeFileInputs>>) => {
+          if (frozen.requiresAcknowledgement && !(submission?.fileContextAcknowledged || command.fileContextAcknowledged))
+            throw new Error("file_context_acknowledgement_required");
+          if (!frozen.visionChecks?.length) return;
+          const resolve = createWorkflowExecutionConnectionResolver(env, vault);
+          try {
+            const allowed = parseOllamaAllowedBaseUrls(env.ADT_RUNTIME_OLLAMA_ALLOWED_BASE_URLS);
+            const examined = new Set<string>();
+            for (const { connection, model } of frozen.visionChecks) {
+              const key = `${connection.key}:${model}`;
+              if (examined.has(key)) continue;
+              examined.add(key);
+              const live = await resolve(connection.key, connection);
+              if (!live.enabled || live.adapter !== "ollama-chat" ||
+                !await ollamaVisionAvailable(connection.providerConfiguration, live.credential, model, allowed,
+                  { fetcher: options.providerFetcher })) throw new Error();
+            }
+          } catch { throw new Error("file_image_target_unsupported"); }
+        };
         let assembled: ReturnType<ReturnType<typeof planConversationContext>["assemble"]> | undefined;
         if (submission) {
           if (!forTarget(submission.target) || run.initialInput !== submission.message || run.clientIdempotencyKey !== conversationRunKey(submission) || run.advisorContext) {
@@ -426,8 +459,12 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
           }
           const selections = await resolveSelections(conversations, prepared, db);
           selectionDigest = agentDigest(selections);
+          const frozen = await freezeFileInputs(db, run, submission.files ?? [], prepared.historical?.files ?? [], submission.target.kind === "agent");
+          if (!submission.message.trim() && !frozen.files.length) throw new Error("file_selection_unavailable");
+          await confirmFileCapabilities(frozen);
+          fileDigest = agentDigest(frozen);
           const history = await conversations.history(prepared.historyId, prepared.head, selections.exactTurnIds);
-          const contextPlan = planConversationContext({ ...history, ...selections, turnId: submission.turnId, message: submission.message,
+          const contextPlan = planConversationContext({ ...history, ...selections, turnId: submission.turnId, message: submission.message.trim() ? submission.message : "Use the attached files.",
             settings: conversationContextSettings(env) });
           const summary = prepared.head?.conversation_id === submission.conversationId
             ? await summarizeConversation(db, run, submission, contextPlan.providerInput, contextPlan.summaryLimit, vault, env, options.providerFetcher)
@@ -436,6 +473,11 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
           run.initialInput = assembled.initialInput;
         } else if (run.clientIdempotencyKey?.startsWith(CONVERSATION_RUN_KEY_PREFIX)) {
           throw new Error("workflow_idempotency_conflict");
+        }
+        if (command.files?.length) {
+          const frozen = await freezeFileInputs(db, run, command.files, [], false);
+          await confirmFileCapabilities(frozen);
+          fileDigest = agentDigest(frozen);
         }
         const query = run.semanticWorkflowSnapshot?.knowledgeQuery;
         const frozenKnowledge = query && await freezeKnowledgeContext(async () => {
@@ -456,7 +498,15 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
             const current = await resolveSelections(conversationStore, prepared, database);
             if (agentDigest(current) !== selectionDigest) throw new Error("conversation_reference_unavailable");
           }
+          const frozenFiles = await freezeFileInputs(database, run, submission?.files ?? command.files ?? [],
+            prepared && prepared.historical?.files || [], submission?.target.kind === "agent", true);
+          if (fileDigest && agentDigest(frozenFiles) !== fileDigest) throw new Error("file_selection_unavailable");
           const saved = await scoped.createRun(run);
+          if (!submission && saved.run.id !== run.id) {
+            const originalFiles = await runFileInputs(database, saved.run.id);
+            if (agentDigest(originalFiles.map(fileSelectionReceipt)) !== agentDigest(command.files ?? []))
+              throw new Error("workflow_idempotency_conflict");
+          }
           if (!sameRepositoryContext(saved.run.repositoryContext, context) || saved.run.workflowId !== run.workflowId ||
               !verification && saved.run.initialInput !== run.initialInput || Boolean(saved.run.advisorContext) !== Boolean(run.advisorContext) ||
               saved.run.executionPolicy !== run.executionPolicy || submission && saved.run.id !== run.id) {
@@ -484,9 +534,12 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
             return { runId: run.id };
           }
           if (submission && prepared && assembled) {
-            await conversationStore.append(submission, saved.run, prepared, assembled.metadata);
+            await conversationStore.append(submission, saved.run, prepared,
+              { ...assembled.metadata, ...(frozenFiles.files.length ? { files: frozenFiles.files } : {}) });
+            await recordFileInputs(database, saved.run, frozenFiles, submission.conversationId);
             return { conversationId: submission.conversationId, turnId: submission.turnId, runId: saved.run.id, replay: false };
           }
+          if (saved.run.id === run.id) await recordFileInputs(database, saved.run, frozenFiles);
           return saved;
         });
       }
@@ -507,7 +560,8 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         ? await new WorkflowRunContent(db).page(run.id) : undefined;
       const proposalActions = run.status === "succeeded" ? await workflowProposalActions(db, run.id) : [];
       const knowledgeContext = run.semanticWorkflowSnapshot?.knowledgeQuery ? await workflowKnowledgeContext(db, run.id) : undefined;
-      return { ...detail, ...(knowledgeContext ? { knowledgeContext } : {}), ...(proposalActions.length ? { proposalActions } : {}), ...(conversation ? { conversation } : {}), ...(content ? { content } : {}) };
+      const files = await runFileInputs(db, run.id);
+      return { ...detail, ...(files.length ? { files } : {}), ...(knowledgeContext ? { knowledgeContext } : {}), ...(proposalActions.length ? { proposalActions } : {}), ...(conversation ? { conversation } : {}), ...(content ? { content } : {}) };
     }
     if (!context || isLegacyRunReadOnly(run)) throw new Error("legacy_run_read_only");
     assertRunExecutionPolicy(run);

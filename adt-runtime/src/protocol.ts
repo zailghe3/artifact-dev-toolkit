@@ -80,10 +80,14 @@ export class ReplayCache {
 }
 
 export function authenticate(headers:Record<string,string|string[]|undefined>,method:string,path:string,body:Uint8Array,secret:string,replays:ReplayCache,now=Date.now()) {
+  return authenticateDigest(headers,method,path,sha256(body),secret,replays,now);
+}
+
+export function authenticateDigest(headers:Record<string,string|string[]|undefined>,method:string,path:string,expectedDigest:string,secret:string,replays:ReplayCache,now=Date.now()) {
   const get=(name:string)=>typeof headers[name]==="string"?headers[name]:"";
   const version=get("x-adt-protocol"),timestamp=get("x-adt-timestamp"),nonce=get("x-adt-nonce"),digest=get("x-adt-content-sha256"),provided=get("x-adt-signature");
-  if(!/^adt-runtime-v\d{1,3}$/.test(version)||!/^\d{13}$/.test(timestamp)||!/^[A-Za-z0-9_-]{16,128}$/.test(nonce)||!digest||!provided)return false;
-  if(Math.abs(now-Number(timestamp))>AUTH_WINDOW_MS||digest!==sha256(body))return false;
+  if(!/^adt-runtime-v\d{1,3}$/.test(version)||!/^\d{13}$/.test(timestamp)||!/^[A-Za-z0-9_-]{16,128}$/.test(nonce)||!/^[A-Za-z0-9_-]{43}$/.test(digest)||!provided)return false;
+  if(Math.abs(now-Number(timestamp))>AUTH_WINDOW_MS||digest!==expectedDigest)return false;
   const expected=signature(secret,method,path,timestamp,nonce,digest,version),a=Buffer.from(expected),b=Buffer.from(provided);
   if(a.length!==b.length||!timingSafeEqual(a,b))return false;
   return replays.accept(nonce,now);
@@ -102,4 +106,4 @@ export async function decryptCredential(envelope:z.infer<typeof envelopeSchema>,
     const credential=new TextDecoder().decode(clear);if(!credential||credential.length>8192)throw new Error();return credential;
   }catch{throw new Error("credential_envelope_invalid");}
 }
-export function secretValue(name:string,environment=process.env){const file=environment[`${name}_FILE`];const value=file?readFileSync(file,"utf8").trim():environment[name]?.trim();if(!value)throw new Error(`${name.toLowerCase()}_missing`);return value;}
+export function secretValue(name:string,environment:Record<string,string|undefined>=process.env){const file=environment[`${name}_FILE`];const value=file?readFileSync(file,"utf8").trim():environment[name]?.trim();if(!value)throw new Error(`${name.toLowerCase()}_missing`);return value;}

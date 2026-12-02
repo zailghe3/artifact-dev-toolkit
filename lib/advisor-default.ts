@@ -25,7 +25,7 @@ export function defaultAdvisorDefinitions(connectionKey: string) {
     schemaVersion: 2, id: ADVISOR_WORKFLOW_ID, name: "Advisor", description: "Investigate evidence and propose improvements for review",
     status: "draft", executionPolicy: "read-only", limits: { maxStepExecutions: 4 },
     nodes: [
-      { id: "analyse", blockType: "agent", blockVersion: 1, config: { agentId: agent.id } },
+      { id: "analyse", blockType: "agent", blockVersion: 2, config: { agentId: agent.id, context: { includeFiles: true } } },
       { id: "changes", blockType: "improvement-proposal", blockVersion: 1, config: {} },
       { id: "artifacts", blockType: "artifact-proposal", blockVersion: 1, config: {} },
       { id: "answer", blockType: "display-output", blockVersion: 2, config: { presentation: { mode: "structured", kind: "recommendations" } } },

@@ -131,6 +131,8 @@ jobs:
 
       - name: Report bundle sizes and verify Worker UI streaming
         if: inputs.verify_app
+        env:
+          ADT_FILES_WORKER_BUNDLE_DIR: ${{ runner.temp }}/adt-files-worker
         run: node scripts/report-app-bundle.mjs --verify-streaming
 
       - name: Smoke-test local OpenNext Worker runtime
@@ -183,8 +185,15 @@ jobs:
         if: inputs.verify_integration && !inputs.verify_runtime
         run: npm run test:workflow-runtime-integration
 
-      - name: Test Runtime PostgreSQL initialization, recovery and restore
+      - name: Install Chromium for Files browser integration
+        if: inputs.verify_integration && inputs.verify_app
+        run: npx playwright install --with-deps chromium
+
+      - name: Test Runtime PostgreSQL initialization, recovery, Files and restore
         if: inputs.verify_integration
+        env:
+          ADT_TEST_FILES_BROWSER: ${{ inputs.verify_app && '1' || '0' }}
+          ADT_TEST_FILES_WORKER_SCRIPT: ${{ runner.temp }}/adt-files-worker/cloudflare-worker.js
         run: adt-runtime/scripts/test-postgres.sh
 
       - name: Build and smoke-test ADT Runtime image without publishing

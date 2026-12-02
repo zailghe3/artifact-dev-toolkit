@@ -11,7 +11,7 @@ const { PathnameContext } = requireTsx('next/dist/shared/lib/hooks-client-contex
 
 test('primary navigation exposes the stable product destinations', () => {
   assert.equal(applicationIdentity.name, 'Artifact Toolkit');
-  assert.deepEqual(primaryNavigation.map(({ label, href }) => [label, href]), [['Conversations', '/conversations'], ['Advisor', '/advisor'], ['Workflows', '/workflows'], ['Artifacts', '/'], ['Diagnostics', '/diagnostics'], ['Settings', '/settings']]);
+  assert.deepEqual(primaryNavigation.map(({ label, href }) => [label, href]), [['Conversations', '/conversations'], ['Advisor', '/advisor'], ['Workflows', '/workflows'], ['Files', '/files'], ['Artifacts', '/'], ['Diagnostics', '/diagnostics'], ['Settings', '/settings']]);
 });
 
 test('primary navigation resolves one active product area for nested routes', () => {
@@ -45,7 +45,7 @@ test('expanded shell exposes all destinations and marks the active nested link',
   const html = renderShell('/security/example/edit', true);
   assert.match(html, /<nav aria-label="Primary"/);
   assert.match(html, /aria-current="page"[^>]*href="\/security"/);
-  for (const label of ['Artifacts', 'Conversations', 'Workflows', 'Definitions', 'Runs', 'Agents', 'Connections', 'Tools', 'Security', 'Advisor', 'Knowledge', 'Improvements', 'Diagnostics', 'Settings']) {
+  for (const label of ['Artifacts', 'Files', 'Conversations', 'Workflows', 'Definitions', 'Runs', 'Agents', 'Connections', 'Tools', 'Security', 'Advisor', 'Knowledge', 'Improvements', 'Diagnostics', 'Settings']) {
     assert.match(html, new RegExp(`>${label}<`));
   }
   assert.equal((html.match(/aria-current="page"/g) ?? []).length, 1);

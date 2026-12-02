@@ -13,6 +13,18 @@
 - If submission cannot be confirmed, use **Retry submission** to check the same message identity. ADT recovers an accepted Run or admits the still-pending message once.
 - **Workflows → Runs** provides technical history, including standalone Runs opened through existing links.
 
+## Format messages and attach files
+
+- Use the formatting toolbar or switch to Markdown. The canonical message is Markdown. Use Control+Enter or Command+Enter to send. Paste plain text with your browser's plain-text paste shortcut.
+- Pick or drop local files, paste a supported clipboard image, or browse Files. Local uploads become repository library entries. Confirm **Attach pasted text** to retain a paste that exceeds the message limit as a text file.
+- Select up to eight files per turn and 50 MiB total. The default upload limit is 25 MiB per file. Native images have limits of 4 MiB per image and 12 MiB total per execution.
+- JPG, PNG and WebP can be previewed and used as native inputs with supported OpenAI Responses and Anthropic Messages models, and with Ollama models that advertise vision through the configured private endpoint. Other providers and models that lack confirmed image support report an explicit limitation.
+- PDF, DOCX, XLSX, PPTX, CSV, TSV, Markdown, JSON and common source-code formats can supply extracted text. Extraction is bounded and may be unavailable for encrypted, malformed, scanned or oversized documents. Downloadable originals are preserved.
+- A single-Agent Conversation sends attachments to its selected provider. Workflow authors use **Additional context → Attached file context** to select the receiving Agents. The composer checks the target, configured provider and effective model. Runtime verifies Ollama vision during admission.
+- The composer shows original file size, available extracted text and the amount included for the Agent. Extraction is capped at 128 KiB per file. Attached documents share 96 KiB of model input, including JSON text escaping. Small documents can fit in full and a single document can use the full shared budget. The total input for an Agent receiving documents, including its Workflow input, is capped at 256 KiB. Previously admitted ranges remain eligible for reuse in their original turn and branches.
+- When the automatic selection omits text, select **Send with shortened document content** or open **Choose a passage**, highlight the text, and select **Use selected passage**. The original file, including the full pasted text, remains downloadable.
+- Run details record the selected UTF-8 range, extraction revision and budget. Retries, edits and regeneration preserve the original selection unless the edit removes or replaces it. Files with preserved historical references remain available after replacement or archive. [Object storage operations](object-storage.md)
+
 ## Manage earlier context
 
 - Follow-ups can include final answers, displayed results, and accepted human responses from successful or rejected Runs. Decision context keeps the selected option and human guidance. Form context keeps the issued fields and accepted typed values. Recent exchanges get priority. A rolling summary carries older material across turns and Runtime restarts.

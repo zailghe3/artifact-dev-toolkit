@@ -43,7 +43,8 @@ export async function POST(request: Request) {
     return Response.json(launched, { status: launched.replay ? 200 : 201, headers: noStoreHeaders });
   } catch (error) {
     const response = workflowError(error);
-    return error instanceof RuntimeManagementError && error.operation === "conversations.prepare" &&
+    return error instanceof RuntimeManagementError && (error.operation === "conversations.prepare" ||
+      error.operation === "runs.launch" && error.code.startsWith("file_")) &&
       error.observation.authenticated === true && error.observation.result === "operation_rejected" &&
       !error.observation.execution ? withApiMutationOutcome(response, "rejected") : response;
   }

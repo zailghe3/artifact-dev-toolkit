@@ -1,0 +1,384 @@
+import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { createRequire } from "node:module";
+import test from "node:test";
+import { initializeRuntimeDatabase, runtimePostgresPool } from "../../adt-runtime/dist/postgres.js";
+import { configureObjectStorage, FileFailure } from "../../adt-runtime/dist/object-storage.js";
+import { FileService } from "../../adt-runtime/dist/file-service.js";
+import { createRuntimeServer } from "../../adt-runtime/dist/server.js";
+import { createRuntimeApplication } from "../../adt-runtime/dist/workflow-application.js";
+import { recordManagementNonce } from "../../adt-runtime/dist/operational-settings.js";
+import { runtimeControl } from "../../lib/runtime-service-client.ts";
+import { gatewayFileCommand, gatewayFileTransfer } from "../../lib/file-gateway.ts";
+import { signedDigestHeaders } from "../../lib/adt-runtime-client.ts";
+import { compileWorkflowV2ExecutionPlan, workflowDefinitionSchema } from "../../lib/workflow-definitions.ts";
+import { conversationRunKey } from "../../adt-runtime/src/conversation-contract.ts";
+import { context, agent, connection as advisorConnection, run } from "../support/advisor-fixtures.mjs";
+import { deterministicConnection } from "../../lib/workflow-connections.ts";
+
+import { defaultAdvisorDefinitions } from "../../lib/advisor-default.ts";
+import { WORKFLOW_INTERACTION_VERSION } from "../../adt-runtime/src/workflow-interaction-contract.ts";
+import { ADVISOR_WORKFLOW_VERSION } from "../../adt-runtime/src/advisor-proposal-contract.ts";
+import { DOCUMENT_CONTEXT_BYTES } from "../../adt-runtime/src/file-contract.ts";
+
+const { S3Client, CreateBucketCommand, PutBucketPolicyCommand, HeadBucketCommand, PutObjectCommand,
+  CreateMultipartUploadCommand, ListMultipartUploadsCommand } = createRequire(new URL("../../adt-runtime/package.json", import.meta.url))("@aws-sdk/client-s3");
+const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+const scope = { repositoryId: 42, actorId: 123 };
+const bucket = "adt-files";
+let endpoint = process.env.ADT_TEST_FILES_ENDPOINT;
+const database = process.env.ADT_TEST_FILES_POSTGRES_URL;
+
+test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary files, versions and admitted inputs", {
+  skip: (!database || !endpoint) && "Run adt-runtime/scripts/test-postgres.sh", timeout: 180_000,
+}, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "adt-files-postgres-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const pool = runtimePostgresPool({ connectionString: database });
+  t.after(() => pool.end());
+  const keyPath = join(directory, "root.json");
+  const installation = await initializeRuntimeDatabase(pool, keyPath);
+  const accessKeyId = "adt-test-application", secretAccessKey = "adt-test-application-secret";
+  const s3 = credentials => new S3Client({ endpoint, region: "eu-west-2", forcePathStyle: true, credentials, maxAttempts: 1 });
+  const admin = s3({ accessKeyId: "adt-test-root", secretAccessKey: "adt-test-root-secret" });
+  let client = s3({ accessKeyId, secretAccessKey });
+  t.after(() => { admin.destroy(); client.destroy(); });
+  for (const Bucket of [bucket, "another-bucket"])
+    await admin.send(new CreateBucketCommand({ Bucket, CreateBucketConfiguration: { LocationConstraint: "eu-west-2" } }));
+  const statement = (actions, resource) => ({ Effect: "Allow", Principal: { AWS: [accessKeyId] }, Action: actions, Resource: resource });
+  await admin.send(new PutBucketPolicyCommand({ Bucket: bucket, Policy: JSON.stringify({ Version: "2012-10-17", Statement: [
+    statement(["s3:ListBucket", "s3:ListBucketMultipartUploads"], `arn:aws:s3:::${bucket}`),
+    statement(["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
+      [`arn:aws:s3:::${bucket}/files/*`, `arn:aws:s3:::${bucket}/diagnostics/*`]),
+  ] }) }));
+  await assert.rejects(client.send(new HeadBucketCommand({ Bucket: "another-bucket" })), error => error.$metadata.httpStatusCode === 403);
+  await assert.rejects(client.send(new CreateBucketCommand({ Bucket: "denied-creation" })), error => error.$metadata.httpStatusCode === 403);
+  await assert.rejects(client.send(new PutObjectCommand({ Bucket: bucket, Key: "other/prefix", Body: "denied" })),
+    error => error.$metadata.httpStatusCode === 403);
+
+  const credentials = { ADT_RUNTIME_S3_ACCESS_KEY_ID: accessKeyId, ADT_RUNTIME_S3_SECRET_ACCESS_KEY: secretAccessKey };
+  const storageConfiguration = () => configureObjectStorage({ ...credentials, ADT_RUNTIME_S3_ENDPOINT: endpoint, ADT_RUNTIME_S3_BUCKET: bucket,
+    ADT_RUNTIME_S3_REGION: "eu-west-2", ADT_RUNTIME_S3_MAX_UPLOAD_BYTES: String(8 * 1024 * 1024) });
+  const keys = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    publicKeyEncoding: { type: "spki", format: "pem" } });
+  const authSecret = "adt-test-files-binary-transport-secret";
+  const env = { ADT_RUNTIME_AUTH_SECRET: authSecret, ADT_RUNTIME_WRAPPING_PUBLIC_KEY: keys.publicKey, WORKFLOW_ENABLE_DETERMINISTIC_TEST_CONNECTION: "true" };
+  const advisorInputs = [];
+  const provider = async (url, init) => {
+    assert.equal(new URL(url).pathname, "/v1/chat/completions");
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer fixture-advisor-credential");
+    const body = JSON.parse(init.body);
+    advisorInputs.push(body);
+    const content = JSON.stringify({ version: 1, kind: "recommendations", answer: "Advisor reviewed the attached evidence.", recommendations: [] });
+    if (body.stream) return new Response([
+      { index: 0, delta: { role: "assistant", content }, finish_reason: null },
+      { index: 0, delta: {}, finish_reason: "stop" },
+    ].map(choice => 'data: ' + JSON.stringify({ id: "advisor-fixture", object: "chat.completion.chunk", choices: [choice] }) + "\n\n")
+      .join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+    return Response.json({ id: "advisor-fixture", object: "chat.completion", model: "gpt-5", created: 1,
+      choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content } }] });
+  };
+  let runtime, application, config, service, storage;
+  async function start(configuration = storageConfiguration()) {
+    storage = configuration.adapter;
+    service = new FileService(pool, configuration);
+    application = createRuntimeApplication({ pool, ...installation, env, files: service, providerFetcher: provider });
+    runtime = await createRuntimeServer({ files: service, host: "127.0.0.1", port: 0, authSecret, privateKeyPem: keys.privateKey,
+      revision: "files-integration", providerHttp: { fetcher: provider }, control: application.store, recordManagementNonce: (nonce, time) => recordManagementNonce(pool, nonce, time), logger() {} });
+    await runtime.listen();
+    config = { baseUrl: `http://127.0.0.1:${runtime.server.address().port}`, authSecret };
+    env.ADT_RUNTIME_BASE_URL = config.baseUrl;
+  }
+  async function stop() {
+    await application?.stop();
+    if (runtime) { runtime.server.closeAllConnections(); await runtime.close(); runtime = undefined; }
+  }
+  t.after(stop);
+  await start();
+  const command = (command, actor = scope) => gatewayFileCommand(config, actor, command);
+  const transfer = (selection, kind, bytes, checksum = sha(bytes ?? ""), actor = scope) => gatewayFileTransfer(config, actor, selection, kind,
+    new Request("http://localhost", { method: kind === "upload" ? "PUT" : "GET",
+      ...(kind === "upload" ? { body: bytes, headers: { "content-type": "application/octet-stream", "x-adt-file-sha256": checksum } } : {}) }));
+  async function reserve(filename, bytes, options = {}) {
+    const upload = { filename, size: bytes.length, sha256: sha(bytes), requestId: randomUUID(), source: "library", ...options };
+    const result = await command({ action: "reserve", upload });
+    assert.equal(result.status, 200, JSON.stringify(await result.clone().json()));
+    const { id, versionId, status } = await result.json();
+    assert.equal(status, "pending");
+    return { selection: { id, versionId }, upload };
+  }
+  const setAge = id => pool.query("UPDATE file_versions SET operation_expires_at=now()-interval '1 second' WHERE id=$1", [id]);
+  const versionRow = async ({ versionId }) => (await pool.query("SELECT * FROM file_versions WHERE id=$1", [versionId])).rows[0];
+  const checked = async response => { assert.equal(response.status, 200, JSON.stringify(await response.clone().json())); return response.json(); };
+
+  assert.equal((await checked(await command({ action: "readiness" }))).state, "bucket_accessible");
+  assert.deepEqual(await checked(await command({ action: "validate" })), { state: "operational" });
+  assert.equal((await fetch(config.baseUrl + "/v1/files", { method: "POST" })).status, 401);
+
+  const bytes = Buffer.from("# Stored evidence\n\nimmutable original\n");
+  const { selection, upload } = await reserve("evidence.md", bytes);
+  assert.equal((await command({ action: "list", query: "evid", state: "active", sort: "modified", offset: 0 })).status, 200);
+  assert.equal((await command({ action: "get", id: selection.id }, { ...scope, repositoryId: 43 })).status, 404);
+  assert.equal((await transfer(selection, "upload", bytes, sha(bytes), { ...scope, actorId: 111 })).status, 403);
+  assert.equal((await transfer(selection, "upload", Buffer.from("wrong data"), sha(bytes))).status, 422);
+  assert.equal((await checked(await command({ action: "reserve", upload }))).status, "pending");
+  const stored = await checked(await transfer(selection, "upload", bytes));
+  assert.equal(stored.sha256, sha(bytes));
+  assert.equal(stored.extraction, "ready");
+  assert.equal(stored.hasText, true);
+  assert.equal((await checked(await command({ action: "reserve", upload }))).status, "available");
+  assert.equal((await transfer(selection, "download", undefined, undefined, { ...scope, repositoryId: 43 })).status, 404);
+  const download = await transfer(selection, "download");
+  assert.match(download.headers.get("content-disposition"), /^attachment;.*evidence.md$/);
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()), bytes);
+
+  const repeatedPath = `/v1/file-content/42/123/${selection.id}/${selection.versionId}/download`;
+  const headers = await signedDigestHeaders(authSecret, "GET", repeatedPath, createHash("sha256").digest("base64url"), randomUUID());
+  assert.equal((await fetch(config.baseUrl + repeatedPath, { headers })).status, 200);
+  await stop();
+  execFileSync("docker", ["restart", process.env.ADT_TEST_FILES_CONTAINER], { stdio: "ignore" });
+  endpoint = "http://" + execFileSync("docker", ["port", process.env.ADT_TEST_FILES_CONTAINER, "7070/tcp"], { encoding: "utf8" }).trim();
+  client.destroy();
+  client = s3({ accessKeyId, secretAccessKey });
+  await start();
+  assert.equal((await fetch(config.baseUrl + repeatedPath, { headers })).status, 401);
+  for (let attempt = 0; attempt < 20; attempt++) {
+    if ((await checked(await command({ action: "readiness" }))).state === "bucket_accessible") break;
+    await delay(250);
+  }
+  assert.deepEqual(Buffer.from(await (await transfer(selection, "download")).arrayBuffer()), bytes);
+
+  const part = Buffer.alloc(5 * 1024 * 1024 + 1, 42);
+  const large = (await reserve("multipart.bin", part)).selection;
+  assert.equal((await checked(await transfer(large, "upload", part))).sha256, sha(part));
+  assert.equal(sha(Buffer.from(await (await transfer(large, "download")).arrayBuffer())), sha(part));
+  const abandoned = (await reserve("abandoned.bin", part)).selection;
+  const abandonedKey = (await versionRow(abandoned)).object_key;
+  await client.send(new CreateMultipartUploadCommand({ Bucket: bucket, Key: abandonedKey }));
+  await pool.query("UPDATE file_versions SET status='uncertain' WHERE id=$1", [abandoned.versionId]);
+  await setAge(abandoned.versionId);
+  assert.equal((await checked(await command({ action: "reconcile" }))).failed, 1);
+  assert.equal((await client.send(new ListMultipartUploadsCommand({ Bucket: bucket, Prefix: abandonedKey }))).Uploads?.length ?? 0, 0);
+
+  const uncertain = (await reserve("recover.txt", bytes)).selection;
+  const path = join(directory, "object");
+  await writeFile(path, bytes);
+  await storage.put((await versionRow(uncertain)).object_key, path, bytes.length, sha(bytes));
+  await pool.query("UPDATE file_versions SET status='uncertain' WHERE id=$1", [uncertain.versionId]);
+  await setAge(uncertain.versionId);
+  assert.equal((await checked(await command({ action: "reconcile" }))).recovered, 1);
+  assert.deepEqual(Buffer.from(await (await transfer(uncertain, "download")).arrayBuffer()), bytes);
+
+  // Pause one replica after it claims the row. A second replica can proceed only after the lease expires.
+  const racing = (await reserve("recovery-race.txt", bytes)).selection;
+  const racingKey = (await versionRow(racing)).object_key;
+  await storage.put(racingKey, path, bytes.length, sha(bytes));
+  await pool.query("UPDATE file_versions SET status='uncertain' WHERE id=$1", [racing.versionId]);
+  await setAge(racing.versionId);
+  const competingConfiguration = storageConfiguration();
+  const competingService = new FileService(pool, competingConfiguration);
+  const originalGet = competingConfiguration.adapter.get.bind(competingConfiguration.adapter);
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  competingConfiguration.adapter.get = async (key, signal) => {
+    if (key !== racingKey) return originalGet(key, signal);
+    entered.resolve();
+    await resume.promise;
+    throw new FileFailure("storage_object_corrupt");
+  };
+  const stale = competingService.reconcile(scope);
+  try {
+    await Promise.race([entered.promise, stale.then(() => { throw new Error("Recovery did not claim the expected version"); })]);
+    const claim = await versionRow(racing);
+    const competing = await service.reconcile(scope);
+    assert.equal(competing.recovered + competing.failed + competing.deferred, 0);
+    assert.equal((await versionRow(racing)).operation_token, claim.operation_token);
+    await setAge(racing.versionId);
+    assert.equal((await service.reconcile(scope)).recovered, 1);
+  } finally { resume.resolve(); }
+  assert.equal((await stale).deferred, 1);
+  assert.equal((await versionRow(racing)).status, "available");
+  assert.deepEqual(Buffer.from(await (await transfer(racing, "download")).arrayBuffer()), bytes);
+
+  const corrupted = await reserve("corrupted.txt", bytes);
+  const damagedPath = join(directory, "corrupted");
+  const damaged = Buffer.alloc(bytes.length, 42);
+  await writeFile(damagedPath, damaged);
+  const oldKey = (await versionRow(corrupted.selection)).object_key;
+  await storage.put(oldKey, damagedPath, damaged.length, sha(damaged));
+  await pool.query("UPDATE file_versions SET status='uncertain' WHERE id=$1", [corrupted.selection.versionId]);
+  await setAge(corrupted.selection.versionId);
+  assert.equal((await command({ action: "recover-upload", selection: corrupted.selection }, { ...scope, actorId: 111 })).status, 403);
+  const originalRemove = storage.remove.bind(storage);
+  storage.remove = async (key, signal) => {
+    if (key === oldKey) throw new FileFailure("storage_unreachable");
+    return originalRemove(key, signal);
+  };
+  try {
+    const recovery = await checked(await command({ action: "reconcile" }));
+    assert.equal(recovery.failed, 1);
+    assert.equal(recovery.cleanupFailed, 1);
+    assert.equal((await versionRow(corrupted.selection)).failure, "storage_object_corrupt");
+    assert.equal((await checked(await command({ action: "readiness" }))).metrics.cleanupFailures, 1);
+  } finally { storage.remove = originalRemove; }
+  assert.deepEqual(await checked(await command({ action: "reserve", upload: corrupted.upload })),
+    { ...corrupted.selection, status: "pending" });
+  const newKey = (await versionRow(corrupted.selection)).object_key;
+  assert.notEqual(newKey, oldKey);
+  await checked(await transfer(corrupted.selection, "upload", bytes));
+  await pool.query("UPDATE file_retired_objects SET eligible_at=now() WHERE object_key=$1", [oldKey]);
+  assert.ok((await service.reconcile(scope)).cleaned >= 1);
+  await assert.rejects(storage.info(oldKey), error => error.$metadata.httpStatusCode === 404);
+  assert.deepEqual(Buffer.from(await (await transfer(corrupted.selection, "download")).arrayBuffer()), bytes);
+
+  const unavailable = (await reserve("storage-outage.txt", bytes)).selection;
+  await pool.query("UPDATE file_versions SET status='uncertain' WHERE id=$1", [unavailable.versionId]);
+  await setAge(unavailable.versionId);
+  const serviceGet = storage.get.bind(storage);
+  storage.get = async () => { throw new FileFailure("storage_unreachable"); };
+  try {
+    assert.equal((await checked(await command({ action: "recover-upload", selection: unavailable }))).result, "deferred");
+    assert.equal((await versionRow(unavailable)).status, "uncertain");
+    assert.equal((await command({ action: "discard-upload", selection: unavailable })).status, 409);
+  } finally { storage.get = serviceGet; }
+  await setAge(unavailable.versionId);
+  assert.deepEqual(await checked(await command({ action: "discard-upload", selection: unavailable })), { discarded: true });
+  assert.equal((await command({ action: "get", id: unavailable.id })).status, 404);
+
+  const definition = workflowDefinitionSchema.parse({ schemaVersion: 2, id: "attached-evidence", name: "Attached evidence", description: "", status: "draft",
+    nodes: [{ id: "analyse", blockType: "agent", blockVersion: 2, config: { agentId: agent.id, context: { includeFiles: true } } }],
+    edges: [], limits: { maxStepExecutions: 4 } });
+  const safeAgent = { ...agent, connectionKey: "deterministic-test", tools: undefined };
+  const connection = deterministicConnection(env);
+  async function launch(selection, turn) {
+    const submission = { conversationId: randomUUID(), turnId: randomUUID(), after: null,
+      target: { kind: "workflow", id: definition.id }, message: "", exactTurnIds: [], files: [selection], ...turn };
+    const snapshot = run({ workflow: definition, executionPlan: compileWorkflowV2ExecutionPlan(definition, [safeAgent]),
+      agents: [safeAgent], connections: [connection], initialInput: submission.message, clientIdempotencyKey: conversationRunKey(submission) });
+    const request = { operation: "runs.launch", repositoryId: 42, snapshot, initiatorId: scope.actorId, conversation: submission };
+    return { result: await runtimeControl(config, request), request };
+  }
+  const { result: first, request } = await launch(selection);
+  assert.equal((await runtimeControl(config, request)).runId, first.runId);
+  const second = (await launch(selection)).result;
+  application.start();
+  async function completed(runId) {
+    let execution;
+    for (let attempt = 0; attempt < 120; attempt++) {
+      execution = (await pool.query("SELECT status,final_output AS output,failure_message AS failure FROM workflow_runs WHERE id=$1", [runId])).rows[0];
+      if (["succeeded", "failed"].includes(execution?.status)) break;
+      await delay(100);
+    }
+    assert.equal(execution?.status, "succeeded", execution?.failure);
+    return execution;
+  }
+  const execution = await completed(first.runId);
+  assert.match(execution.output, /immutable original/);
+  assert.notEqual(second.runId, first.runId);
+  const detail = await runtimeControl(config, { operation: "runs.detail", repositoryId: context.repositoryId, runId: first.runId });
+  assert.equal(detail.files[0].versionId, selection.versionId);
+  const replacementBytes = Buffer.from("changed content");
+  const replacement = (await reserve("new.txt", replacementBytes, { fileId: selection.id })).selection;
+  await checked(await transfer(replacement, "upload", replacementBytes));
+  assert.deepEqual(Buffer.from(await (await transfer(selection, "download")).arrayBuffer()), bytes);
+  const file = await checked(await command({ action: "get", id: selection.id }));
+  assert.equal(file.current.id, replacement.versionId);
+  assert.equal(file.uses.length, 2);
+  const archived = await checked(await command({ action: "archive", id: file.id, revision: file.revision }));
+  assert.equal((await command({ action: "delete", id: file.id, revision: archived.revision, confirm: true })).status, 409);
+  await assert.rejects(launch(selection), error => error.code === "file_selection_unavailable");
+  const regeneration = { conversationId: randomUUID(), turnId: randomUUID(), after: null,
+    target: request.conversation.target, message: "", exactTurnIds: [],
+    fork: { mode: "regenerate", sourceId: first.conversationId, point: { id: first.turnId, generation: 1 } } };
+  const regenerated = await runtimeControl(config, { ...request, conversation: regeneration, historicalGitReferences: [],
+    snapshot: { ...request.snapshot, id: randomUUID(), clientIdempotencyKey: conversationRunKey(regeneration) } });
+  const regeneratedDetail = await runtimeControl(config, { operation: "runs.detail", repositoryId: scope.repositoryId, runId: regenerated.runId });
+  assert.equal(regeneratedDetail.files[0].versionId, selection.versionId);
+  assert.equal(regeneratedDetail.files[0].textSha256, detail.files[0].textSha256);
+  assert.equal((await command({ action: "discard-upload", selection })).status, 409);
+  assert.equal((await command({ action: "recover-upload", selection })).status, 409);
+  await checked(await command({ action: "reconcile" }));
+  assert.deepEqual(Buffer.from(await (await transfer(selection, "download")).arrayBuffer()), bytes);
+
+  const latePassage = "DISTINCTIVE ADVISOR PASSAGE AFTER EIGHT KIB";
+  const longDocument = Buffer.from("source evidence ".repeat(4800) + "\n" + latePassage);
+  const longSelection = (await reserve("long-advisor-evidence.txt", longDocument)).selection;
+  await checked(await transfer(longSelection, "upload", longDocument));
+  const credentialSecretRef = await runtimeControl(config, { operation: "vault", repositoryId: scope.repositoryId, method: "create",
+    arguments: ["fixture-advisor-credential"] });
+  const advisor = defaultAdvisorDefinitions(advisorConnection.key);
+  const advisorSubmission = { conversationId: randomUUID(), turnId: randomUUID(), after: null, message: "Review the attached evidence.",
+    target: { kind: "workflow", id: advisor.workflow.id }, exactTurnIds: [], files: [longSelection] };
+  const advisorSnapshot = run({ workflow: advisor.workflow, agents: [advisor.agent], executionPolicy: "read-only",
+    executionPlan: compileWorkflowV2ExecutionPlan(advisor.workflow, [advisor.agent]),
+    connections: [{ ...advisorConnection, credentialSecretRef }], initialInput: advisorSubmission.message,
+    clientIdempotencyKey: conversationRunKey(advisorSubmission) });
+  const advisorLaunch = await runtimeControl(config, { operation: "runs.launch", repositoryId: scope.repositoryId, initiatorId: scope.actorId,
+    snapshot: advisorSnapshot, conversation: advisorSubmission, advisorVersion: ADVISOR_WORKFLOW_VERSION, interactionVersion: WORKFLOW_INTERACTION_VERSION });
+  await completed(advisorLaunch.runId);
+  assert.equal(advisorInputs.length, 1);
+  const requestBody = advisorInputs[0];
+  const payload = requestBody.messages.findLast(message => message.role === "user").content;
+  assert.match(payload, new RegExp(latePassage));
+  assert.match(requestBody.messages.find(message => ["developer", "system"].includes(message.role)).content, /read-only native tools/);
+  assert.deepEqual(new Set(requestBody.tools.map(tool => tool.function.name)), new Set(advisor.agent.tools));
+  const advisorDetail = await runtimeControl(config, { operation: "runs.detail", repositoryId: scope.repositoryId, runId: advisorLaunch.runId });
+  assert.equal(advisorDetail.run.executionPolicy, "read-only");
+  assert.equal(advisorDetail.files[0].textBytes, longDocument.length);
+  assert.equal(advisorDetail.files[0].contextBudget, DOCUMENT_CONTEXT_BYTES);
+  assert.equal(advisorDetail.files[0].extractionRevision, 2);
+  assert.equal(advisorDetail.files[0].textSha256, sha(longDocument));
+
+  const finalPassage = "ATTACHMENT EXCERPT CHOSEN BY THE USER";
+  const prefix = "evidence ".repeat(12000);
+  const truncatedDocument = Buffer.from(prefix + finalPassage + " discarded tail");
+  const truncatedSelection = (await reserve("choose-passage.txt", truncatedDocument)).selection;
+  await checked(await transfer(truncatedSelection, "upload", truncatedDocument));
+  await assert.rejects(launch(truncatedSelection), error => error.code === "file_context_acknowledgement_required");
+  const automatic = await launch(truncatedSelection, { fileContextAcknowledged: true });
+  assert.doesNotMatch((await completed(automatic.result.runId)).output, new RegExp(finalPassage));
+  const excerpt = { start: Buffer.byteLength(prefix), end: Buffer.byteLength(prefix + finalPassage) };
+  const chosen = await launch({ ...truncatedSelection, excerpt });
+  assert.match((await completed(chosen.result.runId)).output, new RegExp(finalPassage));
+  const chosenDetail = await runtimeControl(config, { operation: "runs.detail", repositoryId: scope.repositoryId, runId: chosen.result.runId });
+  assert.equal(chosenDetail.files[0].textStart, excerpt.start);
+  assert.equal(chosenDetail.files[0].textSha256, sha(finalPassage));
+  assert.equal(chosenDetail.files[0].extractedBytes, truncatedDocument.length);
+  for (const mode of ["edit", "regenerate"]) {
+    const original = chosen.request;
+    const fork = { conversationId: randomUUID(), turnId: randomUUID(), after: null, target: original.conversation.target,
+      message: mode === "edit" ? "Revised question" : "", exactTurnIds: [],
+      fork: { mode, sourceId: chosen.result.conversationId, point: { id: chosen.result.turnId, generation: 1 } } };
+    const alternative = await runtimeControl(config, { ...original, conversation: fork, historicalGitReferences: [],
+      snapshot: { ...original.snapshot, id: randomUUID(), initialInput: fork.message, clientIdempotencyKey: conversationRunKey(fork) } });
+    const saved = await runtimeControl(config, { operation: "runs.detail", repositoryId: scope.repositoryId, runId: alternative.runId });
+    assert.deepEqual(saved.files, chosenDetail.files);
+    assert.match((await completed(alternative.runId)).output, new RegExp(finalPassage));
+  }
+
+  const removable = await checked(await command({ action: "get", id: large.id }));
+  const archivedLarge = await checked(await command({ action: "archive", id: large.id, revision: removable.revision }));
+  assert.equal((await checked(await command({ action: "delete", id: large.id, revision: archivedLarge.revision, confirm: true }))).completed, true);
+  assert.equal((await transfer(large, "download")).status, 404);
+  assert.equal((await command({ action: "reserve", upload: { ...upload, requestId: randomUUID(), size: 9 * 1024 * 1024 } })).status, 413);
+
+  if (process.env.ADT_TEST_FILES_BROWSER === "1") {
+    const { testFilesBrowser } = await import("./files-browser.mjs");
+    assert.ok(process.env.ADT_TEST_FILES_WORKER_SCRIPT, "Set the Wrangler dry-run Worker bundle path.");
+    const browserRun = await testFilesBrowser(process.env.ADT_TEST_FILES_WORKER_SCRIPT, config);
+    const browserExecution = await completed(browserRun);
+    assert.match(browserExecution.output, /DISTINCTIVE BROWSER PASSAGE AFTER EIGHT KIB/);
+    assert.match(browserExecution.output, /BROWSER SELECTED EXCERPT NEAR THE END/);
+  }
+
+  await stop();
+  await start(configureObjectStorage({}));
+  assert.equal((await checked(await command({ action: "readiness" }))).state, "storage_not_configured");
+  assert.equal((await fetch(config.baseUrl + "/healthz")).status, 200);
+  assert.ok((await launch(undefined, { files: undefined, message: "Text still works." })).result.runId);
+});

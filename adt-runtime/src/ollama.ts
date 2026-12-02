@@ -1,7 +1,7 @@
 import { ollamaTextStream } from "./provider-stream-frames.js";
 import {Agent,fetch as nodeFetch} from "undici";
 import type {OllamaExecutionRequest} from "./protocol.js";
-import {assertOllamaEndpoint,type OllamaConfiguration} from "./ollama-configuration.js";
+import {assertOllamaEndpoint,parseOllamaConfiguration,type OllamaConfiguration} from "./ollama-configuration.js";
 import {boundedProviderOutput,RuntimeFailure} from "./provider-execution.js";
 import {providerHttpFailure,providerPost,providerTransportFailure,readProviderJson,record,type ProviderHttpDependencies} from "./provider-http.js";
 
@@ -52,7 +52,7 @@ export function ollamaChatRejection(status:number,body:unknown){
   return new RuntimeFailure("tool_proposals_unsupported","Ollama reported that the selected model does not support tools. Select another model or remove tool grants for this block.");
 }
 
-export async function ollamaToolCapability(baseUrl:string,headers:Record<string,string>,model:string,timeoutMs:number,dependencies:ProviderHttpDependencies):Promise<"supported"|"unsupported"|"unknown">{
+export async function ollamaModelCapability(baseUrl:string,headers:Record<string,string>,model:string,timeoutMs:number,dependencies:ProviderHttpDependencies,capability:"tools"|"vision"):Promise<"supported"|"unsupported"|"unknown">{
  const unavailable=new RuntimeFailure("metadata_unavailable","The Ollama endpoint did not provide capability metadata.");
  const info=await providerPost(baseUrl+"/api/show",headers,{model},timeoutMs,200,{
   ...dependencies,onProviderEntry:undefined,
@@ -60,5 +60,18 @@ export async function ollamaToolCapability(baseUrl:string,headers:Record<string,
  }).catch((error:unknown)=>{if(error!==unavailable)throw error});
  const capabilities=record(info)?info.capabilities:undefined;
  if(!Array.isArray(capabilities)||capabilities.some(value=>typeof value!=="string"))return "unknown";
- return capabilities.includes("tools")?"supported":"unsupported";
+ return capabilities.includes(capability)?"supported":"unsupported";
+}
+
+
+export const ollamaToolCapability = (baseUrl: string, headers: Record<string, string>, model: string, timeoutMs: number,
+ dependencies: ProviderHttpDependencies) => ollamaModelCapability(baseUrl, headers, model, timeoutMs, dependencies, "tools");
+
+export async function ollamaVisionAvailable(configuration: unknown, credential: string | undefined, model: string,
+ allowed: ReadonlySet<string>, dependencies: ProviderHttpDependencies = {}) {
+ const config = approvedOllamaConfiguration(parseOllamaConfiguration(configuration), allowed);
+ return (await ollamaModelCapability(config.baseUrl, {
+  "content-type": "application/json",
+  ...(config.authMode === "bearer" ? { authorization: `Bearer ${credential}` } : {}),
+ }, model, 5_000, dependencies, "vision")) === "supported";
 }

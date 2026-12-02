@@ -83,7 +83,7 @@
 
 ## 7. Application interface
 
-- Protected pages share persistent navigation for Conversations, Advisor, Workflows, Artifacts, Diagnostics, and Settings.
+- Protected pages share persistent navigation for Conversations, Advisor, Workflows, Files, Artifacts, Diagnostics, and Settings.
 - Workflow navigation includes runs, definitions, Agents, Connections, Tools, and Security. Advisor navigation includes the knowledge library.
 - Desktop navigation supports expanded and icon-only views, keeps child destinations visually grouped, and retains the chosen width. Mobile navigation opens in a dismissible drawer and closes when a destination is selected.
 - Page headings and static actions appear while slow sections load when their authorization permits. Section failures preserve access to unrelated results and navigation.
@@ -152,7 +152,17 @@
 - Sensitive observability reads require exact-call human approval and current authority.
 - See [Advisor setup](../docs/advisor-setup.md).
 
-## 11. Current product boundaries
+## 11. Files and Conversation attachments
+
+- Files is the repository-scoped workspace for persistent uploads, downloads, categorisation, previews and version history.
+- Content replacement creates an immutable version. File owners can recover, retry or discard an unpublished upload. They can archive and restore files or confirm permanent deletion of unreferenced files. Recovery claims are exclusive and expired workers cannot change a newer attempt or a published version.
+- Conversations and Advisor use a rich text composer with canonical Markdown, clipboard and local uploads, and selection of existing Files.
+- Attachment-only messages require a compatible target. Run admission records the exact versions and authorised consumers. Editing and regenerating a turn preserve its attachments unless the author removes or replaces them.
+- Agents receive extracted text or supported native images through their authorised Connections. Workflow authors opt individual Agents into attached content. The Advisor starter opts its read-only analysis Agent in. The composer explains known target, provider and model constraints before submission.
+- Attached documents share a 96 KiB execution budget. The composer distinguishes original bytes, extracted text and covered text. When automatic coverage is incomplete, the user approves the shortened input or selects a passage. Run provenance records the exact text range, extraction revision and applicable budget.
+- The availability of optional object storage does not decide whether ordinary text execution is available.
+
+## 12. Current product boundaries
 
 - Artifact repository configuration, external provider/service provisioning, Runtime/Runner deployment, and private infrastructure remain operator responsibilities.
 - The Cloudflare application is intentionally a thin public control plane; durable execution and private-service integration belong in Runtime or another trusted service boundary.

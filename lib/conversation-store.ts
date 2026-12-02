@@ -49,12 +49,15 @@ function requestDigest(submission: ConversationSubmission) {
 function historicalSelections(fork: NonNullable<ConversationSubmission["fork"]>, original: StoredConversationContext) {
   const previous = original.version === CONVERSATION_CONTEXT_VERSION ? original : undefined;
   const references = previous?.references ?? [];
+  const files = previous?.files ?? [];
+  const removedFiles = fork.mode === "edit" ? fork.removeFiles ?? [] : [];
+  if (removedFiles.some(id => !files.some(file => file.id === id))) throw new Error("conversation_branch_unavailable");
   const exactTurnIds = previous?.requestedExactTurnIds ?? [];
   const removeReferences = fork.mode === "edit" ? fork.removeReferences ?? [] : [];
   const removeExactTurns = fork.mode === "edit" ? fork.removeExactTurns ?? [] : [];
   if (removeReferences.some(index => index >= references.length) || removeExactTurns.some(id => !exactTurnIds.includes(id)))
     throw new Error("conversation_branch_unavailable");
-  return { references: references.filter((_, index) => !removeReferences.includes(index)),
+  return { files: files.filter(file => !removedFiles.includes(file.id)), references: references.filter((_, index) => !removeReferences.includes(index)),
     exactTurnIds: exactTurnIds.filter(id => !removeExactTurns.includes(id)),
     incomplete: !previous || previous.historicalContextIncomplete === true };
 }
@@ -454,7 +457,7 @@ export class ConversationStore {
         ...(context.version !== 1 ? { references: context.references?.map(({ reference, revision, label, included, shortened }) =>
           ({ reference, revision, label, included, shortened })), omittedReferences: context.omittedReferences } : {}),
         ...(context.version === CONVERSATION_CONTEXT_VERSION ? { requestedExactTurnIds: context.requestedExactTurnIds,
-          historicalContextIncomplete: context.historicalContextIncomplete } : {}),
+          historicalContextIncomplete: context.historicalContextIncomplete, ...(context.files?.length ? { files: context.files } : {}) } : {}),
         settings: row.execution_overrides ? executionOverridesSchema.parse(JSON.parse(row.execution_overrides)) : undefined,
         failureMessage: row.failure_message ?? undefined, agentFailure: agentFailureEvidence(parseJournaledAgentFailure(row.agent_failure_json)),
         failureDiagnostic: parseStoredOperationDiagnostics(row.failure_diagnostics_json,workflowOperationDiagnosticSchema),

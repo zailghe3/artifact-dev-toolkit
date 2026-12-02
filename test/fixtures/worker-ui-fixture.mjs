@@ -1,4 +1,4 @@
-import { createHash, createHmac, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createCipheriv, createHash, createHmac, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -13,10 +13,11 @@ const runnerRelease = require(root + '/codex-runner/release.json');
 const runtimeRelease = require(root + '/adt-runtime/release.json');
 
 export async function createFixture(scriptPath, {
-  runtimeGate, managementGate, revisionGate, runtimeDelay = 0, runnerFails = false, advisorState = "available",
+  runtimeGate, managementGate, revisionGate, runtimeDelay = 0, runnerFails = false, advisorState = "available", fileRuntime,
 } = {}) {
   const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const sessionSecret = randomBytes(32).toString('base64url');
+  const runtimeSecret = fileRuntime?.authSecret ?? randomBytes(32).toString("base64url");
   const session = randomBytes(48).toString('hex');
   const deniedSession = randomBytes(48).toString('hex');
   const staleSession = randomBytes(48).toString('hex');
@@ -69,7 +70,8 @@ export async function createFixture(scriptPath, {
       ARTIFACT_REPOSITORY: 'github',
       SESSION_SECRET: sessionSecret,
       ADT_RUNTIME_BASE_URL: 'https://runtime.example.test',
-      ADT_RUNTIME_AUTH_SECRET: randomBytes(32).toString('base64url'),
+      ADT_RUNTIME_AUTH_SECRET: runtimeSecret,
+      ...(fileRuntime ? { WORKFLOW_ENABLE_DETERMINISTIC_TEST_CONNECTION: "true" } : {}),
       ADT_RUNTIME_WRAPPING_PUBLIC_KEY: publicKey.export({ format: 'pem', type: 'spki' }),
       NODE_ENV: 'production',
     },
@@ -77,6 +79,12 @@ export async function createFixture(scriptPath, {
       const { hostname, pathname } = new URL(request.url);
       const call = { hostname, pathname, method: request.method, at: performance.now() };
       calls.push(call);
+      if (fileRuntime && hostname === "runtime.example.test" &&
+        (pathname === "/v1/files" || pathname.startsWith("/v1/file-content/") || pathname === "/v1/management/control")) {
+        const result = await fetch(fileRuntime.baseUrl + pathname, { method: request.method,
+          headers: Object.fromEntries(request.headers), ...(request.body ? { body: request.body, duplex: "half" } : {}) });
+        return new Response(result.body, { status: result.status, headers: Object.fromEntries(result.headers) });
+      }
       if (hostname === 'runtime.example.test' && pathname === '/v1/readiness') {
         if (runtimeGate) await runtimeGate;
         else if (runtimeDelay) await delay(runtimeDelay);
@@ -126,6 +134,11 @@ export async function createFixture(scriptPath, {
         }
       }
       if (hostname === 'api.github.com') {
+        if (fileRuntime && pathname === "/repos/fixture-owner/fixture-repository")
+          return Response.json({ id: 42, name: "fixture-repository", owner: { login: "fixture-owner" } });
+        if (fileRuntime && pathname === "/repos/fixture-owner/fixture-repository/installation") return Response.json({ id: 61 });
+        if (fileRuntime && pathname.endsWith("/contents/agents/research.agent.json"))
+          return file({ ...advisorAgent, connectionKey: "deterministic-test", executionPolicy: undefined });
         if (pathname.endsWith('/access_tokens')) {
           const input = await request.json();
           return Response.json({ token: 'mock-installation-token', expires_at: new Date(Date.now() + 60000).toISOString(), permissions: input.permissions });
@@ -178,6 +191,14 @@ export async function createFixture(scriptPath, {
         repository_owner, repository_name, repository_id, installation_id, authorization_checked_at)
         VALUES (?, 123, 'fixture-user', ?, ?, ?, 'fixture-owner', 'fixture-repository', 42, 61, ?)`)
         .bind(hash, now + 3_600_000, now, state, id === staleSession ? now - 3_600_000 : now).run();
+      if (fileRuntime && id === session) {
+        const key = createHmac("sha256", sessionSecret).update("adt-web-session:v1:github-oauth-encryption").digest();
+        const iv = randomBytes(12);
+        const cipher = createCipheriv("aes-256-gcm", key, iv);
+        const encrypted = Buffer.concat([cipher.update("fixture-github-user-token"), cipher.final(), cipher.getAuthTag()]);
+        await database.prepare(`UPDATE auth_sessions SET encrypted_user_access_token=?,token_iv=?,user_access_token_expires_at=? WHERE id=?`)
+          .bind(encrypted.toString("base64"), iv.toString("base64"), now + 3_600_000, hash).run();
+      }
     }
     // OpenNext opts out of Miniflare's buffering HTTP compression on localhost.
     const origin = new URL(await worker.ready);

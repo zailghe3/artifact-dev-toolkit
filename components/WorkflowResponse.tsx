@@ -30,7 +30,7 @@ export function safeResponseHref(href: string) {
   } catch { /* Invalid or unsupported link. */ }
 }
 
-function Markdown({ text }: { text: string }) {
+export function Markdown({ text }: { text: string }) {
   const root = useMemo(() => parser.parse(text), [text]);
   const definitions = new Map<string, Definition>();
   for (const item of root.children) if (item.type === "definition" && !definitions.has(item.identifier)) definitions.set(item.identifier, item);

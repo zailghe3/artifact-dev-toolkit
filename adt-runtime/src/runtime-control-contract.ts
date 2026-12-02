@@ -1,3 +1,4 @@
+import { fileSelections } from "./file-contract.ts";
 import { executionFailureEvidenceSchema, repositoryBrokerCauseSchema } from "./provider-execution.ts";
 import { implementationRequestSchema, proposalOperationSchema, verificationAdmissionSchema } from "./advisor-proposal-contract.ts";
 import { z } from "zod";
@@ -101,6 +102,15 @@ const runtimeControlOperationErrors = {
   conversation_head_changed: { status: 409, error: "The conversation changed. Refresh the timeline before sending." },
   conversation_turn_active: { status: 409, error: "Wait for the current turn to finish before sending another message." },
   conversation_summary_pending: { status: 409, error: "Earlier context is being prepared. Retry this submission in a moment." },
+  file_context_acknowledgement_required: { status: 422, error: "Review the document coverage and confirm the shortened content, or choose excerpts." },
+  file_document_context_limit: { status: 422, error: "The selected document excerpts exceed the shared input budget. Shorten the excerpts or remove attachments." },
+  file_excerpt_invalid: { status: 422, error: "A document excerpt is unavailable. Select a passage from the current extraction." },
+  file_turn_limit: { status: 422, error: "Use up to eight files and 50 MiB per execution." },
+  file_image_limit: { status: 422, error: "Images can be up to 4 MiB each and 12 MiB in total." },
+  file_image_target_unsupported: { status: 422, error: "A selected Agent or model cannot receive native images." },
+  file_target_unsupported: { status: 422, error: "The execution target has no compatible Agent configured to receive attached files." },
+  file_content_unsupported: { status: 422, error: "A selected file has no usable extracted text or supported image format." },
+  file_selection_unavailable: { status: 422, error: "A selected file version is unavailable or no longer authorised." },
   conversation_reference_unavailable: { status: 422, error: "A selected exchange, resource or passage is unavailable." },
   conversation_historical_reference_unavailable: { status: 422, error: "A reference from the original turn is unavailable or you no longer have access. Edit the message to remove or replace that reference." },
   conversation_selection_limit: { status: 422, error: "Select up to eight references and eight exact exchanges in total." },
@@ -322,6 +332,8 @@ export const runtimeControlSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("runs.launch"), repositoryId, snapshot: z.record(z.string(), z.unknown()), implementation: implementationRequestSchema.optional(), advisorVersion: z.literal(1).optional(),
     verification: verificationAdmissionSchema.optional(),
     conversation: conversationSubmissionSchema.optional(),
+    files: fileSelections.optional(),
+    fileContextAcknowledged: z.literal(true).optional(),
     gitReferences: resolvedGitReferencesSchema.optional(),
     historicalGitReferences: historicalGitReferencesSchema.optional(),
     initiatorId: repositoryId.optional(),

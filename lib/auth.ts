@@ -290,8 +290,8 @@ export async function requireApiDiagnosticsAccess(request: Request): Promise<Ses
   return session;
 }
 
-export async function requireApiRepositoryAccess(request: Request, options: {fresh?:boolean} = {}): Promise<{ access: RepositoryAccessContext; session: SessionRecord } | Response> {
-  const rejected = browserMutationRejection(request);
+export async function requireApiRepositoryAccess(request: Request, options: {fresh?:boolean;mutationFormat?:"binary"} = {}): Promise<{ access: RepositoryAccessContext; session: SessionRecord } | Response> {
+  const rejected = browserMutationRejection(request, options.mutationFormat);
   if (rejected) return withApiMutationOutcome(rejected,"rejected");
   const session = await getSession();
   if (session) {

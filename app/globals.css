@@ -408,3 +408,11 @@ select:focus-visible {
   .adt-response-markdown thead { @apply bg-muted; }
   .adt-response-markdown tbody tr:last-child td { @apply border-b-0; }
 }
+
+.adt-rich-input ul { list-style: disc; padding-inline-start: 1.5rem; }
+.adt-rich-input ol { list-style: decimal; padding-inline-start: 1.5rem; }
+.adt-rich-input blockquote { border-inline-start: 2px solid currentColor; padding-inline-start: .75rem; }
+.adt-rich-input :is(code, pre) { font-family: var(--font-mono), monospace; }
+.adt-rich-input pre { white-space: pre-wrap; }
+.adt-rich-input :is(h1, h2, h3) { font-weight: 700; font-size: 1.2em; }
+.adt-rich-input a { text-decoration: underline; }

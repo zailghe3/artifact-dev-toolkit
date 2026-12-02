@@ -38,6 +38,7 @@ type ContextWithSummary = {
   omittedReferences?: number;
 };
 export type ConversationContextMetadata = ContextWithSummary & {
+  files?: import("./file-execution.ts").AdmittedFile[];
   version: typeof CONVERSATION_CONTEXT_VERSION;
   requestedExactTurnIds: string[];
   references?: AdmittedReference[];

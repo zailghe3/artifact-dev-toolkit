@@ -46,6 +46,7 @@
   "lib/conversation-summaries.ts",
   "lib/conversation-types.ts",
   "lib/execution-notifications.ts",
+  "lib/file-execution.ts",
   "lib/git-workflow-provider-connection-store.ts",
   "lib/github-app.ts",
   "lib/github-content-write.ts",

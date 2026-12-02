@@ -1,6 +1,6 @@
 # PostgreSQL operations for ADT Runtime
 
-ADT Runtime uses PostgreSQL for durable Conversations, Workflows, and their operational state and a separate persistent key directory for its encrypted vault/wrapping identity. The database and matching key material form one recovery set.
+ADT Runtime uses PostgreSQL for durable Conversations, Workflows, and their operational state and a separate persistent key directory for its encrypted vault/wrapping identity. The database and matching key material form one recovery set. Deployments using Files also need the matching [S3 objects and metadata](object-storage.md#recover-and-migrate).
 
 The completed D1-to-PostgreSQL migration is preserved in [PostgreSQL cutover history](runtime-postgresql-cutover.md); it is not part of normal current operation.
 

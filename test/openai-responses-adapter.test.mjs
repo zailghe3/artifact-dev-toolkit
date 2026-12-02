@@ -79,3 +79,20 @@ test('Responses reports definitive endpoint incompatibility without assuming ano
  const {adapter,call}=invocation(async()=>Response.json({error:{message:'This model is not supported in the Responses API.'}},{status:400}));
  await assert.rejects(adapter.start(call),{category:'provider_api_unsupported',safeMessage:'OpenAI rejected this model for the Responses API. Select a model that supports Responses for this Agent.'});
 });
+
+test("Responses sends native input_image only to a compatible model", async () => {
+ const requests = [];
+ const { adapter, call } = invocation(async (_url, init) => {
+  requests.push(JSON.parse(init.body));
+  return json(completed());
+ });
+ call.images = [{ mediaType: "image/jpeg", base64: "AQID" }];
+ await assert.rejects(adapter.start(call), error => error.category === "provider_api_unsupported");
+ assert.equal(requests.length, 0);
+ call.connection.defaultModel = "gpt-4o";
+ await adapter.start(call);
+ assert.deepEqual(requests[0].input, [{ role: "user", content: [
+  { type: "input_text", text: call.inputText },
+  { type: "input_image", detail: "auto", image_url: "data:image/jpeg;base64,AQID" },
+ ] }]);
+});
