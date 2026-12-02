@@ -33,6 +33,7 @@ export async function createFixture(scriptPath, {
   const settingsNonces = new Set();
   const userToken = 'fixture-github-user-token';
   const deniedToken = 'fixture-github-denied-token';
+  const installationToken = 'mock-installation-token';
   const connection = {
     schemaVersion: 1, id: 'research-provider', name: 'Research provider', runtime: 'openai-agents',
     provider: 'openai', model: 'gpt-5', credential: { source: 'adt-vault', secretRef: `sec_${'a'.repeat(43)}` },
@@ -181,7 +182,9 @@ export async function createFixture(scriptPath, {
       }
       if (hostname === 'api.github.com') {
         if (pathname === "/repos/fixture-owner/fixture-repository") {
-          if (request.headers.get('authorization') !== `Bearer ${userToken}`) return Response.json({}, { status: 404 });
+          const credential = request.headers.get('authorization');
+          if (credential !== `Bearer ${userToken}` && !(fileRuntime && credential === `Bearer ${installationToken}`))
+            return Response.json({}, { status: 404 });
           return Response.json({ id: 42, name: "fixture-repository", owner: { login: "fixture-owner" } });
         }
         if (pathname === "/repos/fixture-owner/fixture-repository/installation") return Response.json({ id: 61 });
@@ -189,7 +192,7 @@ export async function createFixture(scriptPath, {
           return file({ ...advisorAgent, connectionKey: "deterministic-test", executionPolicy: undefined });
         if (pathname.endsWith('/access_tokens')) {
           const input = await request.json();
-          return Response.json({ token: 'mock-installation-token', expires_at: new Date(Date.now() + 60000).toISOString(), permissions: input.permissions });
+          return Response.json({ token: installationToken, expires_at: new Date(Date.now() + 60000).toISOString(), permissions: input.permissions });
         }
         if (pathname.endsWith('/git/ref/heads/main')) {
           if (revisionGate) await revisionGate;
