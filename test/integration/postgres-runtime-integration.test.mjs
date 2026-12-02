@@ -189,19 +189,26 @@ async function verifyProductionStartup(t, keyPath, pool) {
     if (typeof entry === 'string' && entry.includes('worker_runtime_operational_settings_request')) workerEvents.push(JSON.parse(entry));
     else info(entry);
   });
-  const settingsLog = () => diagnostic.split('\n').slice(0, -1).filter(line => line.includes('runtime_operational_settings_request'));
+  const runtimeLog = event => diagnostic.split('\n').slice(0, -1).filter(line => line.includes(`"event":"${event}"`));
+  const settingsLog = () => runtimeLog('runtime_operational_settings_request');
+  const findRuntimeEvent = (event, matches) => runtimeLog(event).map(line => JSON.parse(line)).find(matches);
+  const waitForRuntimeEvent = async (event, matches) => {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const record = findRuntimeEvent(event, matches);
+      if (record) return record;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.fail(`Expected a correlated ${event} log record`);
+  };
   const assertCorrelated = async (worker, runtimeStatus) => {
     assert.match(worker.requestId, /^[\w-]{32}$/);
     assert.ok(worker.elapsedMs >= 0);
-    const find = () => settingsLog().map(line => JSON.parse(line)).find(event => event.requestId === worker.requestId);
-    if (runtimeStatus === undefined) assert.equal(find(), undefined);
+    const event = 'runtime_operational_settings_request';
+    const matches = record => record.requestId === worker.requestId;
+    if (runtimeStatus === undefined) assert.equal(findRuntimeEvent(event, matches), undefined);
     else {
-      let runtime = find();
-      for (let attempt = 0; !runtime && attempt < 50; attempt++) {
-        await new Promise(resolve => setTimeout(resolve, 10));
-        runtime = find();
-      }
-      assert.equal(runtime?.httpStatus, runtimeStatus);
+      const runtime = await waitForRuntimeEvent(event, matches);
+      assert.equal(runtime.httpStatus, runtimeStatus);
       assert.equal(runtime.stage, worker.stage);
       assert.equal(runtime.classification, worker.classification);
       if (runtime.operation) assert.equal(runtime.operation, worker.operation);
@@ -338,18 +345,13 @@ async function verifyProductionStartup(t, keyPath, pool) {
     });
     assert.deepEqual(repositoryFailure, { ok: false, failure: { category: 'runner_unavailable',
       runnerCode: 'repository_manager_unavailable', details: { origin: 'repository_manager', failureCause: 'repository_manager_timeout' } } });
-    for (let i = 0; i < 30 && !diagnostic.includes('"reason":"repository_manager_timeout"'); i++)
-      await new Promise(resolve => setTimeout(resolve, 10));
-    const runnerLog = diagnostic.split('\n').slice(0, -1).filter(line => line.includes('"event":"runtime_runner_operation"')).map(JSON.parse);
-    const downstream = runnerLog.find(event => event.reason === 'repository_manager_timeout');
-    assert.ok(downstream, 'expected a safe correlated downstream outcome');
+    const downstream = await waitForRuntimeEvent('runtime_runner_operation', event => event.reason === 'repository_manager_timeout');
     assert.equal(downstream.transport, 'swarm-internal');
     assert.equal(downstream.outcome, 'runner_unavailable');
     assert.match(downstream.clientRequestId, /^adt-[a-f0-9-]{36}$/);
-    const management = diagnostic.split('\n').filter(line => line.includes('"event":"runtime_management_request"'))
-      .map(line => JSON.parse(line)).find(event => event.requestId === downstream.requestId);
+    const management = await waitForRuntimeEvent('runtime_management_request', event => event.requestId === downstream.requestId);
     assert.equal(management.httpStatus, 200);
-    assert.doesNotMatch(JSON.stringify(runnerLog), /synthetic-private-manager-response|fixture-runner-secret|codex-runner-controller:/);
+    assert.doesNotMatch(runtimeLog('runtime_runner_operation').join('\n'), /synthetic-private-manager-response|fixture-runner-secret|codex-runner-controller:/);
     runnerReply = undefined;
     const advisorScope = { ...scope, repositoryId: 889 };
     const newTurn = id => ({ conversationId: crypto.randomUUID(), turnId: crypto.randomUUID(), after: null,
