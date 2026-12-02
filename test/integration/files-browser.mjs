@@ -110,7 +110,12 @@ export async function testFilesBrowser(workerScript, fileRuntime) {
     await turn.getByRole("link", { name: "Browser evidence.md" }).waitFor();
     await turn.getByRole("link", { name: "Pasted text.txt" }).waitFor();
     await turn.locator("strong", { hasText: "Styled message" }).waitFor();
-    return (await admitted.json()).runId;
+    const { conversationId, turnId } = admitted.request().postDataJSON();
+    const saved = await browserContext.request.get(fixture.origin + `/api/conversations/${conversationId}`);
+    assert.equal(saved.status(), 200);
+    const run = (await saved.json()).turns.find(item => item.id === turnId);
+    assert.ok(run?.runId, "The submitted turn has a persisted Run");
+    return run.runId;
   } finally {
     await browser?.close();
     await fixture.worker.dispose();
