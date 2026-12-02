@@ -40,7 +40,7 @@ async function relay(config: ADTRuntimeConfiguration, method: string, path: stri
       await result.body?.cancel().catch(() => undefined);
       return response("storage_operation_unconfirmed");
     }
-    const value = await boundedJson(result, 262_144);
+    const value = await boundedJson(result, 400_000);
     if (result.ok && !input.binary) return Response.json(value, { headers: noStoreHeaders });
     const code = (value as { code?: unknown } | null)?.code;
     return typeof code === "string" && Object.hasOwn(fileFailureCodes, code) ? response(code as FileFailureCode) : response("storage_operation_unconfirmed");

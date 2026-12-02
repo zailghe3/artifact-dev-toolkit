@@ -145,12 +145,26 @@ export class ObjectStorage {
   }
   async abortAbandoned(key: string, signal?: AbortSignal) {
     const abortSignal = this.signal(signal);
-    const uploads = await this.client.send(new ListMultipartUploadsCommand({ Bucket: this.settings.bucket, Prefix: key, MaxUploads: 50 }), { abortSignal });
-    for (const entry of uploads.Uploads ?? []) {
-      if (entry.Key === key && entry.UploadId)
-        await this.client.send(new AbortMultipartUploadCommand({ ...this.target(key), UploadId: entry.UploadId }), { abortSignal });
+    let keyMarker: string | undefined, uploadIdMarker: string | undefined;
+    for (let page = 0; page < 4; page++) {
+      const uploads = await this.client.send(new ListMultipartUploadsCommand({ Bucket: this.settings.bucket, Prefix: key, MaxUploads: 50,
+        KeyMarker: keyMarker, UploadIdMarker: uploadIdMarker }), { abortSignal });
+      for (const entry of uploads.Uploads ?? []) {
+        // S3 sorts keys and Prefix may also match newer attempts of a legacy version.
+        if (entry.Key !== key) continue;
+        if (!entry.UploadId) throw new FileFailure("storage_operation_unconfirmed");
+        try {
+          await this.client.send(new AbortMultipartUploadCommand({ ...this.target(key), UploadId: entry.UploadId }), { abortSignal });
+        } catch (error) {
+          if ((error as { name?: string })?.name !== "NoSuchUpload") throw error;
+        }
+      }
+      if (!uploads.IsTruncated || uploads.Uploads?.some(entry => entry.Key && entry.Key !== key)) return;
+      if (!uploads.NextKeyMarker || uploads.NextKeyMarker === keyMarker && uploads.NextUploadIdMarker === uploadIdMarker) break;
+      keyMarker = uploads.NextKeyMarker;
+      uploadIdMarker = uploads.NextUploadIdMarker;
     }
-    if (uploads.IsTruncated) throw new FileFailure("storage_operation_unconfirmed");
+    throw new FileFailure("storage_operation_unconfirmed");
   }
 }
 

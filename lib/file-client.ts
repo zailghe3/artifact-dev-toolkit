@@ -1,4 +1,4 @@
-import { MAX_FILE_BYTES, type FileCommand, type FileReservation, type FileSelection, type FileVersion } from "../adt-runtime/src/file-contract.ts";
+import { MAX_FILE_BYTES, type AttachmentSelection, type FileCommand, type FileReservation, type FileSelection, type FileVersion } from "../adt-runtime/src/file-contract.ts";
 
 export async function fileRequest<T>(query: string, command?: FileCommand, signal?: AbortSignal): Promise<T> {
   const response = await fetch("/api/files" + query, { cache: "no-store", signal, ...(command ? {
@@ -18,13 +18,14 @@ export function formatFileSize(bytes: number) {
 }
 
 export async function uploadLibraryFile(file: File, requestId: string, source: "conversation" | "library",
-  progress: (value: number) => void, fileId?: string): Promise<FileVersion> {
+  progress: (value: number) => void, fileId?: string, reserved?: (selection: FileReservation) => void): Promise<FileVersion> {
   if (file.size > MAX_FILE_BYTES) throw new Error("Files must be 25 MiB or smaller.");
   // Web Crypto hashes the browser's File. The Worker and Runtime never buffer the request body.
   const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
   const sha256 = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
   const reservation = await fileRequest<FileReservation>("", { action: "reserve", upload: { requestId, fileId,
     filename: file.name, size: file.size, sha256, source } });
+  reserved?.(reservation);
   return new Promise((resolve, reject) => {
     const upload = new XMLHttpRequest();
     upload.open("PUT", fileHref(reservation));
@@ -40,7 +41,7 @@ export async function uploadLibraryFile(file: File, requestId: string, source: "
   });
 }
 
-export type SelectedFile = FileSelection & { filename: string; size: number; mediaType: string; image: boolean; extracted?: boolean };
+export type SelectedFile = AttachmentSelection & { filename: string; size: number; mediaType: string; image: boolean; extracted?: boolean; historical?: boolean };
 export function selectVersion(version: FileVersion): SelectedFile {
   return { id: version.fileId, versionId: version.id, filename: version.filename, size: version.size, mediaType: version.mediaType,
     image: version.image, extracted: version.hasText };

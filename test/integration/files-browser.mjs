@@ -48,17 +48,19 @@ export async function testFilesBrowser(workerScript, fileRuntime) {
     await page.reload();
     await page.getByRole("list", { name: "Attachments" }).getByRole("link", { name: "Browser evidence.md" }).waitFor();
     await page.locator('[contenteditable=true][aria-label="Message"] strong').waitFor();
-    await page.getByRole("textbox", { name: "Message", exact: true }).evaluate(node => {
+    const pasteOriginal = "large paste ".repeat(6500) + "\nDISTINCTIVE BROWSER PASSAGE AFTER EIGHT KIB";
+    await page.getByRole("textbox", { name: "Message", exact: true }).evaluate((node, original) => {
       const data = new DataTransfer();
-      data.setData("text/plain", "large paste ".repeat(6500));
+      data.setData("text/plain", original);
       node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
-    });
+    }, pasteOriginal);
     const paste = page.getByRole("group", { name: "Large pasted text" });
     await paste.getByRole("button", { name: "Attach pasted text" }).click();
     const pasted = page.getByRole("list", { name: "Attachments" }).getByRole("link", { name: "Pasted text.txt" });
     await pasted.waitFor();
     const pastedDownload = await browserContext.request.get(new URL(await pasted.getAttribute("href"), fixture.origin).href);
-    assert.equal(await pastedDownload.text(), "large paste ".repeat(6500));
+    assert.equal(await pastedDownload.text(), pasteOriginal);
+    await page.getByText(/Pasted text.txt .*76\.2 KiB extracted .*76\.2 KiB for the Agent/).waitFor();
     await page.getByRole("textbox", { name: "Message", exact: true }).evaluate(node => {
       const data = new DataTransfer();
       const bytes = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1z8AAAAASUVORK5CYII="),
@@ -67,7 +69,28 @@ export async function testFilesBrowser(workerScript, fileRuntime) {
       node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
     });
     await page.getByRole("link", { name: "Preview Clipboard.png" }).waitFor();
+    await page.getByRole("alert").filter({ hasText: /does not support native image attachments/ }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Send message" }).isDisabled(), true);
     await page.getByRole("button", { name: "Remove Clipboard.png" }).click();
+
+    const passage = "BROWSER SELECTED EXCERPT NEAR THE END";
+    await page.getByLabel("Upload attachments").setInputFiles({ name: "Browser passage.txt", mimeType: "text/plain",
+      buffer: Buffer.from("unused evidence ".repeat(7000) + "\n" + passage) });
+    const consent = page.getByRole("checkbox", { name: "Send with shortened document content" });
+    await consent.waitFor();
+    const send = page.getByRole("button", { name: "Send message" });
+    assert.equal(await send.isDisabled(), true);
+    await consent.check();
+    assert.equal(await send.isEnabled(), true);
+    const passagePanel = page.locator("div.rounded").filter({ has: page.getByText(/Browser passage.txt .*original .*extracted/) }).last();
+    await passagePanel.getByText("Choose a passage", { exact: true }).click();
+    await page.getByRole("textbox", { name: "Extracted text from Browser passage.txt" }).evaluate((node, value) => {
+      const start = node.value.indexOf(value);
+      node.focus();
+      node.setSelectionRange(start, start + value.length);
+    }, passage);
+    await passagePanel.getByRole("button", { name: "Use selected passage", exact: true }).click();
+    await consent.waitFor({ state: "detached" });
 
     const [admitted] = await Promise.all([
       page.waitForResponse(response => response.url().endsWith("/api/conversations") && response.request().method() === "POST"),
@@ -79,6 +102,7 @@ export async function testFilesBrowser(workerScript, fileRuntime) {
     await turn.getByRole("link", { name: "Browser evidence.md" }).waitFor();
     await turn.getByRole("link", { name: "Pasted text.txt" }).waitFor();
     await turn.locator("strong", { hasText: "Styled message" }).waitFor();
+    return (await admitted.json()).runId;
   } finally {
     await browser?.close();
     await fixture.worker.dispose();

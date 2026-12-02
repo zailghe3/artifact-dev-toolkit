@@ -64,6 +64,13 @@ function FileDetailPanel({ file, actorId, changed, close }: { file: FileDetail; 
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const [discard, setDiscard] = useState<string>();
+  const [recovery, setRecovery] = useState("");
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 5000);
+    return () => clearInterval(timer);
+  }, []);
   const [olderVersions, setOlderVersions] = useState<FileVersion[]>([]);
   const [olderOffset, setOlderOffset] = useState<number | null>();
   const versionBefore = olderOffset === undefined ? file.nextVersionBefore : olderOffset;
@@ -83,7 +90,16 @@ function FileDetailPanel({ file, actorId, changed, close }: { file: FileDetail; 
     setBusy(true);
     setError("");
     try {
-      await fileRequest("", command);
+      const result = await fileRequest<{ result?: "recovered" | "failed" | "deferred" }>("", command);
+      if (command.action === "recover-upload") setRecovery(result.result === "recovered" ? "The upload was recovered." :
+        result.result === "failed" ? "The upload could not be recovered. Retry the original upload, upload a replacement or discard this version." :
+          "Storage could not confirm the upload. Try recovery again when the wait ends.");
+      if (command.action === "discard-upload") {
+        setDiscard(undefined);
+        if (!file.current && !file.versions.some(version => version.id !== command.selection.versionId &&
+          ["pending", "uploading", "uncertain", "available"].includes(version.status))) close();
+        else setRecovery("The unpublished upload was discarded. Its object is scheduled for cleanup.");
+      }
       if (command.action === "delete") close();
       changed();
     } catch (error) { setError(error instanceof Error ? error.message : "The file change could not be confirmed."); }
@@ -96,10 +112,32 @@ function FileDetailPanel({ file, actorId, changed, close }: { file: FileDetail; 
     {file.current && <VersionDisplay key={file.current.id} version={file.current} />}
     {file.status === "available" && file.current && <Link className={`${buttonStyles.primary} justify-self-start`}
       href={`/conversations?file=${file.id}&version=${file.current.id}`}>Attach to a Conversation</Link>}
-    {!!file.versions.length && <details><summary className="font-medium">Version history</summary>
-      <ol className="grid gap-3 pt-3">{[...new Map([...file.versions, ...olderVersions].map(version => [version.id, version])).values()].map(version => <li className="border-t border-border pt-2" key={version.id}>
-        <p className="text-xs text-muted-foreground">Version {version.version} · {new Date(version.createdAt).toLocaleString()}</p>
-        <VersionDisplay version={version} /></li>)}</ol>
+    {recovery && <p role="status" className="text-sm">{recovery}</p>}
+    {!!file.versions.length && <details open={file.versions.some(version => ["pending", "uploading", "uncertain", "failed"].includes(version.status)) || undefined}>
+      <summary className="font-medium">Version history</summary>
+      <ol className="grid gap-3 pt-3">{[...new Map([...olderVersions, ...file.versions].map(version => [version.id, version])).values()]
+        .sort((left, right) => right.version - left.version).map(version => {
+          const unconfirmed = version.status === "uploading" || version.status === "uncertain";
+          const waiting = unconfirmed && Boolean(version.recoverAfter && new Date(version.recoverAfter).getTime() > now);
+          const incomplete = unconfirmed || version.status === "failed" || version.status === "pending";
+          const selection = { id: file.id, versionId: version.id };
+          return <li className="border-t border-border pt-2" key={version.id}>
+            <p className="text-xs text-muted-foreground">Version {version.version} · {new Date(version.createdAt).toLocaleString()}</p>
+            <VersionDisplay version={version} />
+            {owner && incomplete && <div className="mt-1 flex flex-wrap items-center gap-2 text-sm">
+              {waiting && <p>Recovery is available after {new Date(version.recoverAfter!).toLocaleTimeString()}.</p>}
+              {version.status === "failed" && <p>Retry from the original upload, or upload a replacement.</p>}
+              {unconfirmed && !waiting && <button type="button" className={buttonStyles.secondary} disabled={busy}
+                onClick={() => void change({ action: "recover-upload", selection })}>Recover upload</button>}
+              {!waiting && (discard === version.id ? <>
+                <button type="button" className={buttonStyles.danger} disabled={busy}
+                  onClick={() => void change({ action: "discard-upload", selection })}>Confirm discard</button>
+                <button type="button" className={buttonStyles.subtle} onClick={() => setDiscard(undefined)}>Cancel</button>
+              </> : <button type="button" className={buttonStyles.subtle} disabled={busy || uploads.busy}
+                onClick={() => setDiscard(version.id)}>Discard upload</button>)}
+            </div>}
+          </li>;
+        })}</ol>
       {versionBefore != null && <button className={buttonStyles.subtle} type="button" disabled={busy} onClick={() => void loadVersions()}>Older versions</button>}
     </details>}
     {!!file.uses.length && <details><summary className="font-medium">Recent executions</summary>

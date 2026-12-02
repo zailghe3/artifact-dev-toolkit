@@ -1,12 +1,12 @@
 import { imageSize } from "image-size";
 import { readFile, open } from "node:fs/promises";
-import { basename, extname } from "node:path";
+import { extname } from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 import { DOMParser } from "@xmldom/xmldom";
 import yauzl from "yauzl";
-import type { FileVersion } from "./file-contract.ts";
+import { MAX_EXTRACTED_TEXT_BYTES, type FileVersion } from "./file-contract.ts";
 
-const maxTextBytes = 65_536;
+const maxTextBytes = MAX_EXTRACTED_TEXT_BYTES;
 const maxDocumentBytes = 12 * 1024 * 1024;
 const maxEntries = 1500;
 const maxExpandedBytes = 48 * 1024 * 1024;
@@ -37,8 +37,9 @@ function bound(value: string, bytes: number) {
   while ((data[end] & 0xC0) === 0x80) end--;
   return data.subarray(0, end).toString("utf8");
 }
-function finish(mediaType: string, raw: string, shortened = false): Extraction {
-  const value = cleaned(raw).trim();
+function finish(mediaType: string, raw: string, shortened = false, structured = false): Extraction {
+  const safe = cleaned(raw);
+  const value = structured ? safe.replace(/^\n+|\n+$/g, "") : safe.trim();
   const text = bound(value, maxTextBytes);
   if (!text) return { mediaType, extraction: shortened ? "limited" : "no_text" };
   return { mediaType, extraction: shortened || text !== value ? "limited" : "ready", text };
@@ -93,53 +94,143 @@ function elements(node: ReturnType<typeof xml> | ReturnType<ReturnType<typeof xm
 }
 const joined = (node: Parameters<typeof elements>[0], name: string) => elements(node, name).map(entry => entry.textContent ?? "").join("");
 
+type XmlElement = ReturnType<ReturnType<typeof xml>["createElement"]>;
+function children(node: XmlElement, name?: string) {
+  return Array.from(node.childNodes).filter((child): child is XmlElement =>
+    child.nodeType === 1 && (!name || (child as XmlElement).localName === name));
+}
+function relationshipId(element: XmlElement) {
+  return element.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id") ??
+    element.getAttributeNS("http://purl.oclc.org/ooxml/officeDocument/relationships", "id") ?? element.getAttribute("r:id");
+}
+function officeLinks(raw: string | undefined, root: "ppt" | "xl", folder: "slides" | "worksheets") {
+  const pattern = new RegExp(`^${folder}/[a-zA-Z0-9_-]+\\.xml$`);
+  const links = new Map<string, string | null>();
+  for (const entry of elements(xml(raw), "Relationship")) {
+    const id = entry.getAttribute("Id"), mode = entry.getAttribute("TargetMode");
+    if (!id || links.has(id)) throw Error("invalid_relationship");
+    const type = entry.getAttribute("Type");
+    const kind = folder === "slides" ? "slide" : "worksheet";
+    const expectedType = !type || ["http://schemas.openxmlformats.org/officeDocument/2006/relationships/",
+      "http://purl.oclc.org/ooxml/officeDocument/relationships/"].some(prefix => type === prefix + kind);
+    const rawTarget = entry.getAttribute("Target") ?? "";
+    const absolute = rawTarget.startsWith("/");
+    const target = absolute && rawTarget.startsWith(`/${root}/`) ? rawTarget.slice(root.length + 2) : rawTarget;
+    links.set(id, expectedType && (!mode || mode === "Internal") && (!absolute || target !== rawTarget) && pattern.test(target)
+      ? `${root}/${target}` : null);
+  }
+  return links;
+}
+function wordParagraph(paragraph: XmlElement) {
+  const text = joined(paragraph, "t");
+  const style = elements(paragraph, "pStyle")[0]?.getAttribute("w:val");
+  return /^Heading[1-6]$/i.test(style ?? "") ? `${"#".repeat(Number(style!.at(-1)))} ${text}` : text;
+}
+
+function spreadsheetRow(row: XmlElement, rowNumber: number, shared: string[]) {
+  const maxColumns = 1024;
+  const cells = new Map<number, string>();
+  let nextColumn = 1, width = 0, shortened = false;
+  for (const cell of children(row, "c")) {
+    const coordinate = cell.getAttribute("r");
+    let column = nextColumn;
+    if (coordinate !== null) {
+      const match = /^([A-Z]{1,3})([1-9][0-9]{0,6})$/.exec(coordinate);
+      if (!match || Number(match[2]) !== rowNumber) throw Error("invalid_xlsx_cell");
+      column = [...match[1]].reduce((value, letter) => value * 26 + letter.charCodeAt(0) - 64, 0);
+    }
+    if (column > 16_384 || cells.has(column)) throw Error("invalid_xlsx_cell");
+    nextColumn = column + 1;
+    const value = joined(cell, "v"), type = cell.getAttribute("t");
+    const text = type === "s" ? (/^\d+$/.test(value) ? shared[Number(value)] ?? "" : "") :
+      type === "inlineStr" ? joined(cell, "t") : value;
+    cells.set(column, text);
+    if (column > maxColumns) shortened = true;
+    else width = Math.max(width, column);
+  }
+  const fields = new Array<string>(width).fill("");
+  let size = 0, length = 0;
+  for (let column = 1; column <= width; column++) {
+    const field = cells.get(column) ?? "";
+    // Quoting keeps text with embedded tabs or newlines in one TSV cell.
+    const formatted = /[\t\r\n"]/.test(field) ? `"${field.replaceAll('"', '""')}"` : field;
+    size += Buffer.byteLength(formatted) + 1;
+    if (size > maxTextBytes) { shortened = true; break; }
+    fields[length++] = formatted;
+  }
+  return { text: fields.slice(0, length).join("\t"), shortened };
+}
+
 async function officeText(path: string, extension: string) {
-  const common = (name: string) => name === "[Content_Types].xml";
-  const select = (name: string) => common(name) || (extension === "docx" ? name === "word/document.xml" :
-    extension === "pptx" ? /^ppt\/slides\/slide\d+\.xml$/.test(name) :
-      name === "xl/workbook.xml" || name === "xl/_rels/workbook.xml.rels" || name === "xl/sharedStrings.xml" || /^xl\/worksheets\/sheet\d+\.xml$/.test(name));
+  const select = (name: string) => name === "[Content_Types].xml" || (extension === "docx" ? name === "word/document.xml" :
+    extension === "pptx" ? name === "ppt/presentation.xml" || name === "ppt/_rels/presentation.xml.rels" ||
+      /^ppt\/slides\/[a-zA-Z0-9_-]+\.xml$/.test(name) :
+      name === "xl/workbook.xml" || name === "xl/_rels/workbook.xml.rels" || name === "xl/sharedStrings.xml" ||
+      /^xl\/worksheets\/[a-zA-Z0-9_-]+\.xml$/.test(name));
   const files = await zipEntries(path, select);
   xml(files.get("[Content_Types].xml"));
   if (extension === "docx") {
-    const document = xml(files.get("word/document.xml"));
-    const paragraphs = elements(document, "p").map(p => {
-      const text = joined(p, "t");
-      const style = elements(p, "pStyle")[0]?.getAttribute("w:val");
-      return /^Heading[1-6]$/i.test(style ?? "") ? `${"#".repeat(Number(style!.at(-1)))} ${text}` : text;
+    const body = elements(xml(files.get("word/document.xml")), "body")[0];
+    if (!body) throw Error("invalid_docx");
+    const blocks = children(body).flatMap(block => {
+      if (block.localName === "p") return [wordParagraph(block)];
+      if (block.localName !== "tbl") return [];
+      return ["Table", ...children(block, "tr").map(row => children(row, "tc").map(cell =>
+        children(cell, "p").map(wordParagraph).join(" / ")).join("\t")), "End table"];
     });
-    return { text: paragraphs.join("\n"), shortened: false };
+    return { text: blocks.join("\n"), shortened: false };
   }
   if (extension === "pptx") {
-    const slides = [...files.keys()].filter(key => key.startsWith("ppt/")).sort((a, b) =>
-      Number(basename(a).match(/\d+/)?.[0]) - Number(basename(b).match(/\d+/)?.[0]));
+    const presentation = xml(files.get("ppt/presentation.xml"));
+    const links = officeLinks(files.get("ppt/_rels/presentation.xml.rels"), "ppt", "slides");
+    const root = presentation.documentElement;
+    if (root?.localName !== "presentation") throw Error("invalid_pptx");
+    const list = children(root, "sldIdLst")[0];
+    const slides = list ? children(list, "sldId") : [];
     if (!slides.length) throw Error("invalid_pptx");
-    return { text: slides.slice(0, maxSections).map(key => `Slide ${basename(key).match(/\d+/)?.[0]}\n` +
-      elements(xml(files.get(key)), "p").map(p => joined(p, "t")).join("\n")).join("\n\n"), shortened: slides.length > maxSections };
+    const seen = new Set<string>();
+    let output = "", shortened = slides.length > maxSections;
+    for (const [index, slide] of slides.entries()) {
+      const target = links.get(relationshipId(slide) ?? "");
+      if (!target || !files.has(target) || seen.has(target)) throw Error("invalid_pptx_slide");
+      seen.add(target);
+      if (index >= maxSections || Buffer.byteLength(output) >= maxTextBytes) { shortened = true; continue; }
+      const slidePart = xml(files.get(target));
+      if (slidePart.documentElement?.localName !== "sld") throw Error("invalid_pptx_slide");
+      const text = elements(slidePart, "p").map(p => joined(p, "t")).join("\n");
+      output += `Slide ${index + 1}\n${text}\n\n`;
+    }
+    return { text: output, shortened };
   }
   const workbook = xml(files.get("xl/workbook.xml"));
-  const links = new Map(elements(xml(files.get("xl/_rels/workbook.xml.rels")), "Relationship").flatMap(entry => {
-    const target = entry.getAttribute("Target")?.replace(/^\/?xl\//, "");
-    const id = entry.getAttribute("Id");
-    return id && entry.getAttribute("TargetMode") !== "External" && target && /^worksheets\/sheet\d+\.xml$/.test(target)
-      ? [[id, `xl/${target}`] as const] : [];
-  }));
+  const links = officeLinks(files.get("xl/_rels/workbook.xml.rels"), "xl", "worksheets");
   const shared = files.has("xl/sharedStrings.xml") ? elements(xml(files.get("xl/sharedStrings.xml")), "si").map(si => joined(si, "t")) : [];
   const sheets = elements(workbook, "sheet");
   if (!sheets.length) throw Error("invalid_xlsx");
   let output = "", shortened = sheets.length > maxSections;
-  for (const sheet of sheets.slice(0, maxSections)) {
-    const target = links.get(sheet.getAttribute("r:id") ?? "");
-    if (!target) throw Error("invalid_xlsx_sheet");
+  const seen = new Set<string>();
+  for (const [index, sheet] of sheets.entries()) {
+    const target = links.get(relationshipId(sheet) ?? "");
+    if (!target || !files.has(target) || seen.has(target)) throw Error("invalid_xlsx_sheet");
+    seen.add(target);
+    if (index >= maxSections || Buffer.byteLength(output) > maxTextBytes) { shortened = true; continue; }
     output += `\nSheet: ${sheet.getAttribute("name") ?? ""}\n`;
-    for (const row of elements(xml(files.get(target)), "row")) {
-      output += elements(row, "c").map(cell => {
-        const value = joined(cell, "v");
-        const type = cell.getAttribute("t");
-        return type === "s" ? shared[Number(value)] ?? "" : type === "inlineStr" ? joined(cell, "t") : value;
-      }).join("\t") + "\n";
-      if (output.length > maxTextBytes) { shortened = true; break; }
+    const rows = elements(xml(files.get(target)), "sheetData")[0];
+    if (!rows) throw Error("invalid_xlsx");
+    let priorRow = 0;
+    for (const row of children(rows, "row")) {
+      const coordinate = row.getAttribute("r");
+      const firstCellRow = children(row, "c").map(cell => cell.getAttribute("r")).find(Boolean)?.match(/^[A-Z]{1,3}([1-9][0-9]{0,6})$/)?.[1];
+      const rowNumber = coordinate === null ? firstCellRow ? Number(firstCellRow) : priorRow + 1 :
+        /^[1-9][0-9]{0,6}$/.test(coordinate) ? Number(coordinate) : 0;
+      if (rowNumber <= priorRow || rowNumber > 1_048_576) throw Error("invalid_xlsx_row");
+      if (rowNumber !== priorRow + 1) output += `[Row ${rowNumber}]\n`;
+      priorRow = rowNumber;
+      const values = spreadsheetRow(row, rowNumber, shared);
+      output += values.text + "\n";
+      shortened ||= values.shortened;
+      if (Buffer.byteLength(output) > maxTextBytes) { shortened = true; break; }
     }
-    if (output.length > maxTextBytes) break;
   }
   return { text: output, shortened };
 }
@@ -207,7 +298,7 @@ export async function extractFile(path: string, filename: string, size: number):
   try {
     if (mediaType === "application/pdf" || Object.hasOwn(officeTypes, extension) && mediaType === officeTypes[extension]) {
       const result = mediaType === "application/pdf" ? await pdfText(path) : await officeText(path, extension);
-      return finish(mediaType, result.text, result.shortened);
+      return finish(mediaType, result.text, result.shortened, extension === "docx" || extension === "xlsx");
     }
     const value = utf8.decode(await readFile(path));
     if (value.includes("\0")) throw Error("invalid_text");

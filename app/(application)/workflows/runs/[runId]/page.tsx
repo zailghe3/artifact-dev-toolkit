@@ -28,7 +28,13 @@ import {PageHeader} from "@/components/Ui";import {CopyButton} from "@/component
   <WorkflowRunContentView runId={runId} page={detail.content}
     sections={run.finalOutput===undefined ? [] : [{id:runId+":output",markdown:run.finalOutput,actions:detail.proposalActions}]}/>
 </section> : null}<section className="mt-6"><div className="flex items-center justify-between gap-3"><h2 className="text-xl font-bold">Initial request</h2><CopyButton text={detail.conversation?.message??run.initialInput} compact label="initial request"/></div>{detail.conversation&&<Link className="mb-2 inline-block underline" href={conversationHref("/conversations", detail.conversation.id)}>Open conversation</Link>}<pre className="whitespace-pre-wrap rounded border p-3">{detail.conversation?.message??run.initialInput}</pre>{detail.conversation&&run.initialInput!==detail.conversation.message&&<details className="mt-3 rounded border p-3"><summary className="cursor-pointer font-semibold">Assembled Workflow input</summary><pre className="mt-2 whitespace-pre-wrap">{run.initialInput}</pre></details>}</section>{!!detail.files?.length&&<section className="mt-6"><h2 className="text-xl font-bold">Attached files</h2><ul className="grid gap-2">
- {detail.files.map(file=><li key={file.id}><a className="underline" href={fileHref(file)}>{file.filename}</a> · {formatFileSize(file.size)} · {file.mode==="image"?"Native image":file.shortened?"Shortened document excerpt":"Document excerpt"}<br/><code className="break-all text-xs">{file.sha256}</code></li>)}
+ {detail.files.map(file=><li key={file.id}><a className="underline" href={fileHref(file)}>{file.filename}</a> · {formatFileSize(file.size)} · {file.mode==="image"?"Native image":file.shortened?"Shortened document excerpt":"Document excerpt"}{file.mode==="document"&&file.textBytes!=null&&<p>{formatFileSize(file.textBytes)} sent to the Agent{file.extractedBytes!=null&&
+    ` of ${formatFileSize(file.extractedBytes)} extracted · extraction revision ${file.extractionRevision}`}</p>}<code className="break-all text-xs">{file.sha256}</code>
+  {file.mode==="document"&&file.textStart!=null&&file.textBytes!=null&&<details className="text-xs text-muted-foreground">
+    <summary>Document input provenance</summary>
+    <p>UTF-8 bytes {file.textStart} to {file.textStart+file.textBytes-1} · {formatFileSize(file.contextBudget??0)} shared budget</p>
+    <p className="break-all font-mono">{file.textSha256}</p>
+  </details>}</li>)}
  </ul></section>}{detail.knowledgeContext&&<details className="mt-3 rounded border p-3">
   <summary className="cursor-pointer font-semibold">Published knowledge context</summary>
   <p className="text-sm">Retrieval {detail.knowledgeContext.retrieval} · {detail.knowledgeContext.included.length} included · {detail.knowledgeContext.omitted} omitted{detail.knowledgeContext.moreMatches?" · additional matches available":""}</p>

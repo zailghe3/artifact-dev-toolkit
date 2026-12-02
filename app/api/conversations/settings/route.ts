@@ -2,7 +2,7 @@ import { conversationTargetSchema } from "../../../../adt-runtime/src/conversati
 import { requireApiRepositoryAccess } from "@/lib/auth";
 import { noStoreHeaders } from "@/lib/auth-core";
 import { compileWorkflowV2ExecutionPlan, composeVersionedWorkflowV2, workflowDefinitionSchema } from "@/lib/workflow-definitions";
-import { executionOptions } from "@/lib/conversation-execution";
+import { executionOptions, fileContextRecipients } from "@/lib/conversation-execution";
 import { workflowError } from "@/lib/workflow-http";
 import { createWorkflowDefinitionRepository, listWorkflowConnectionIdentityDescriptors } from "@/lib/workflow-services";
 
@@ -28,7 +28,8 @@ export async function GET(request: Request) {
     const agentSnapshots = Object.fromEntries(agents.map(item => [item.definition.id, item.definition]));
     const connectionSnapshots = Object.fromEntries(available.filter(item => item.enabled).map(item => [item.key, item]));
     const executionPlan = compileWorkflowV2ExecutionPlan(workflow, Object.values(agentSnapshots));
-    return Response.json(executionOptions({ executionPlan, agentSnapshots, connectionSnapshots }, target.kind === "agent"),
+    const options = params.get("attachments") === "1" ? fileContextRecipients : executionOptions;
+    return Response.json(options({ executionPlan, agentSnapshots, connectionSnapshots }, target.kind === "agent"),
       { headers: noStoreHeaders });
   } catch (error) { return workflowError(error); }
 }

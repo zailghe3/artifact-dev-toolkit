@@ -56,7 +56,7 @@ unset app_access app_secret root_access root_secret
 
 ## Runtime stack additions
 
-Merge the following into the existing Runtime service and its top-level secret and network declarations. Keep the other networks and secrets already configured. Apply [the existing PostgreSQL deployment procedure](runtime-postgresql.md) for the Runtime upgrade. Release revision **30** applies migration `0021_files.sql` automatically. The Worker may expose a temporary unavailable state for Files while the Runtime image is updating.
+Merge the following into the existing Runtime service and its top-level secret and network declarations. Keep the other networks and secrets already configured. Apply [the existing PostgreSQL deployment procedure](runtime-postgresql.md) for the Runtime upgrade. Release revision **31** applies the original `0021_files.sql` schema and the `0022_file_recovery_and_context.sql` upgrade automatically. The Worker may expose a temporary unavailable state for Files while the Runtime image is updating.
 
 ```yaml
 services:
@@ -105,8 +105,10 @@ networks:
 
 ## Recover and migrate
 
-- Runtime records objects with unconfirmed outcomes as pending reconciliation. Give in-flight writes up to five minutes to settle. Use the authorised **Reconcile file operations** action to check expired uploads, abort abandoned multipart uploads for known keys, and finish deferred deletions. Unused reservations become recoverable after 24 hours. The action is bounded. Repeat if pending counts remain.
+- In **Files → Version history**, an owner can recover or discard an expired, unpublished upload. Allow up to five minutes for an unconfirmed write before attempting recovery. A verified matching object is published. Missing or corrupt unpublished content marks the attempt failed and retires its key. Retry the original upload from its upload row, or upload a replacement. A retry uses a fresh S3 key and keeps the original reserved version ID. Publishing makes the version and its key immutable.
+- A transient storage or access error leaves the version unconfirmed with another recovery time. Use **Reconcile file operations** in Diagnostics to check expired uploads, unused reservations older than 24 hours, and unfinished deletions. PostgreSQL leases fence recovery across Runtime replicas. The same bounded action aborts abandoned multipart uploads and removes retired attempt objects. Cleanup failures remain queued and visible in Diagnostics. Repeat reconciliation after storage has recovered to drain the queue.
 - Correct endpoint or IAM failures before reconciling. If a referenced object is missing or corrupt, preserve its PostgreSQL version and restore the bytes and object metadata for the exact key from backup. Verify SHA-256 from the file version before resuming execution.
 - Archived files remain downloadable by authorised repository users and available to admitted historical Runs. Restoring an archive re-enables ordinary selection. Permanent deletion requires explicit confirmation by the owning user. Admitted versions are protected for as long as their Runs are retained.
+- Extraction revision 2 permits up to 128 KiB of text per version and preserves spreadsheet cells, presentation order and Word tables. Previously published versions keep their original extraction. Upload a replacement to use current extraction on newer Runs.
 - For backup, quiesce file mutations and settle outstanding operations. Take a coordinated backup of PostgreSQL, Runtime keys, and object contents together with S3 metadata. With VersityGW POSIX backups, include sidecar metadata and IAM state. Restore them into an isolated environment and compare sample downloads, permissions and reference integrity before switching traffic.
 - For a provider migration, quiesce writes and use a standard S3 copy tool that retains complete object keys and user metadata. Check expected objects against their stored sizes and SHA-256 values. Configure a new bucket-scoped identity and update Runtime. Keep the previous bucket available for recovery until the cutover is verified.

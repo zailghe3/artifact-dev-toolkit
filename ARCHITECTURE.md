@@ -132,6 +132,8 @@ Setup and operating guidance is in [Advisor setup](docs/advisor-setup.md).
 - Runtime PostgreSQL owns file identities, extracted representations, lifecycle state and execution references. Private S3-compatible storage owns the original bytes at immutable application-generated keys.
 - The Worker authenticates browser requests. Runtime checks scoped authority and owns S3 credentials, transfer integrity and recovery.
 - Conversation and Workflow admission freeze exact versions and intended Agent recipients. Only selected Agents receive bounded excerpts or authorised native images. File input remains separate from published knowledge and Git-backed Artifacts.
+- PostgreSQL fences each upload, recovery and cleanup claim. Retired keys are isolated from newer retries and collected by existing Runtime reconciliation.
+- A shared composer and Runtime policy budgets document text and freezes exact extracted ranges in Run provenance. The original file stays intact and available through the signed download route.
 - Files are optional for ordinary Runtime and execution operations. Commissioning and recovery are covered in [Object storage operations](docs/object-storage.md).
 
 ### ADT Runtime

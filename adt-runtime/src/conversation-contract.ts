@@ -38,6 +38,7 @@ export const conversationSubmissionSchema = z.object({
   settings: executionOverridesSchema.optional(),
   references: conversationReferencesSchema.optional(),
   files: fileSelections.optional(),
+  fileContextAcknowledged: z.literal(true).optional(),
   fork: z.discriminatedUnion("mode", [
     conversationForkSchema.extend({ mode: z.literal("regenerate") }),
     conversationForkSchema.extend({ mode: z.literal("edit"),

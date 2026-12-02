@@ -155,10 +155,11 @@
 ## 11. Files and Conversation attachments
 
 - Files is the repository-scoped workspace for persistent uploads, downloads, categorisation, previews and version history.
-- Content replacement creates an immutable version. File owners can archive and restore files or confirm permanent deletion of unreferenced files.
+- Content replacement creates an immutable version. File owners can recover, retry or discard an unpublished upload. They can archive and restore files or confirm permanent deletion of unreferenced files. Recovery claims are exclusive and expired workers cannot change a newer attempt or a published version.
 - Conversations and Advisor use a rich text composer with canonical Markdown, clipboard and local uploads, and selection of existing Files.
 - Attachment-only messages require a compatible target. Run admission records the exact versions and authorised consumers. Editing and regenerating a turn preserve its attachments unless the author removes or replaces them.
-- Agents receive extracted excerpts or supported native images through their authorised Connections. Workflow authors opt individual Agents into attached content.
+- Agents receive extracted text or supported native images through their authorised Connections. Workflow authors opt individual Agents into attached content. The Advisor starter opts its read-only analysis Agent in. The composer explains known target, provider and model constraints before submission.
+- Attached documents share a 96 KiB execution budget. The composer distinguishes original bytes, extracted text and covered text. When automatic coverage is incomplete, the user approves the shortened input or selects a passage. Run provenance records the exact text range, extraction revision and applicable budget.
 - The availability of optional object storage does not decide whether ordinary text execution is available.
 
 ## 12. Current product boundaries

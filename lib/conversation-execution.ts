@@ -14,6 +14,23 @@ export type ExecutionOption = {
 };
 type SettingsRun = Pick<WorkflowRun, "executionPlan" | "agentSnapshots" | "connectionSnapshots">;
 
+export type FileContextRecipient = { nodeId: string; name: string; adapter?: string; model?: string };
+
+export function fileContextNodes(run: Pick<SettingsRun, "executionPlan">, singleAgent: boolean): AgentNode[] {
+  const plan = run.executionPlan;
+  if (!plan || !("planVersion" in plan)) return [];
+  return plan.nodes.filter((node): node is AgentNode => node.blockType === "agent" &&
+    (singleAgent || node.blockVersion !== 1 && node.config.context?.includeFiles === true));
+}
+
+export function fileContextRecipients(run: SettingsRun, singleAgent: boolean): FileContextRecipient[] {
+  return fileContextNodes(run, singleAgent).map(node => {
+    const agent = run.agentSnapshots[node.config.agentId];
+    const connection = agent && run.connectionSnapshots[agent.connectionKey];
+    return { nodeId: node.id, name: agent?.name ?? node.config.agentId, adapter: connection?.adapter, model: connection?.defaultModel };
+  });
+}
+
 function toolRestrictions(node: AgentNode) {
   return node.blockVersion === 4 ? node.config.toolRestrictions : undefined;
 }

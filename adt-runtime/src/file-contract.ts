@@ -3,7 +3,10 @@ import { z } from "zod";
 export const FILE_CONTROL_PATH = "/v1/files";
 export const FILE_TRANSFER_PATH = "/v1/file-content";
 export const FILE_CONTROL_BYTES = 16_384;
-export const FILE_EXTRACTION_REVISION = 1;
+export const FILE_EXTRACTION_REVISION = 2;
+export const MAX_EXTRACTED_TEXT_BYTES = 128 * 1024;
+export const DOCUMENT_CONTEXT_BYTES = 96 * 1024;
+export const AGENT_FILE_INPUT_BYTES = 256 * 1024;
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
 export const MAX_TURN_FILE_BYTES = 50 * 1024 * 1024;
 export const MAX_TURN_FILES = 8;
@@ -24,7 +27,10 @@ export function imageModelSupported(adapter: string, model: string | undefined) 
 export const fileId = z.uuid().transform(value => value.toLowerCase());
 export const fileChecksum = z.string().regex(/^[a-f0-9]{64}$/);
 export const fileSelection = z.object({ id: fileId, versionId: fileId }).strict();
-export const fileSelections = z.array(fileSelection).max(MAX_TURN_FILES).refine(values =>
+export const fileExcerpt = z.object({ start: z.number().int().min(0).max(MAX_EXTRACTED_TEXT_BYTES - 1),
+  end: z.number().int().min(1).max(MAX_EXTRACTED_TEXT_BYTES) }).strict().refine(range => range.end > range.start);
+export const attachmentSelection = fileSelection.extend({ excerpt: fileExcerpt.optional() });
+export const fileSelections = z.array(attachmentSelection).max(MAX_TURN_FILES).refine(values =>
   new Set(values.map(value => value.id)).size === values.length);
 const label = (size: number) => z.string().trim().min(1).max(size).refine(value => !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value));
 export const fileMetadata = z.object({
@@ -48,6 +54,7 @@ export const fileCommands = z.discriminatedUnion("action", [
   z.object({ action: z.literal("get"), id: fileId, beforeVersion: z.number().int().min(1).max(2_147_483_647).optional() }).strict(),
   z.object({ action: z.literal("excerpt"), selection: fileSelection }).strict(),
   z.object({ action: z.literal("reserve"), upload: fileAdmission }).strict(),
+  z.object({ action: z.enum(["recover-upload", "discard-upload"]), selection: fileSelection }).strict(),
   z.object({ action: z.literal("metadata"), id: fileId, revision: z.number().int().positive(), metadata: fileMetadata }).strict(),
   z.object({ action: z.enum(["archive", "restore"]), id: fileId, revision: z.number().int().positive() }).strict(),
   z.object({ action: z.literal("delete"), id: fileId, revision: z.number().int().positive(), confirm: z.literal(true) }).strict(),
@@ -60,7 +67,7 @@ export const fileFailureCodes = {
   unauthorized: [401, "Runtime file request authentication failed."],
   forbidden: [403, "This file operation requires additional permission."],
   file_not_found: [404, "The file or version is unavailable."],
-  file_conflict: [409, "The file changed or has an operation in progress. Refresh and try again."],
+  file_conflict: [409, "The file changed or has an operation in progress. Open its version history to check recovery and retry options."],
   file_referenced: [409, "This file is referenced by retained executions and cannot be deleted."],
   file_checksum_mismatch: [422, "The bytes received did not match the upload reservation."],
   file_size_limit: [413, "The file exceeds the permitted upload size."],
@@ -78,12 +85,14 @@ export type FileFailureCode = keyof typeof fileFailureCodes;
 export type FileCommand = z.infer<typeof fileCommands>;
 export type FileAdmission = z.infer<typeof fileAdmission>;
 export type FileSelection = z.infer<typeof fileSelection>;
+export type FileExcerpt = z.infer<typeof fileExcerpt>;
+export type AttachmentSelection = z.infer<typeof attachmentSelection>;
 export type FileMetadata = z.infer<typeof fileMetadata>;
 export type FileVersion = {
   id: string; fileId: string; version: number; filename: string; extension: string; hasText: boolean; size: number; sha256: string; mediaType: string;
   status: "pending" | "uploading" | "uncertain" | "available" | "failed" | "deleted";
   extraction: "pending" | "ready" | "unsupported" | "failed" | "no_text" | "limited";
-  image: boolean; createdAt: string; creatorId: number; source: "library" | "conversation"; failure: FileFailureCode | null;
+  image: boolean; extractedBytes?: number; extractionRevision?: number; recoverAfter?: string | null; createdAt: string; creatorId: number; source: "library" | "conversation"; failure: FileFailureCode | null;
 };
 export type LibraryFile = FileMetadata & {
   id: string; creatorId: number; revision: number; status: "pending" | "available" | "failed" | "archived" | "deleting" | "deleted";
@@ -93,4 +102,11 @@ export type FilePage = { files: LibraryFile[]; nextOffset: number | null; maxFil
 export type FileDetail = LibraryFile & { versions: FileVersion[]; nextVersionBefore: number | null; uses: { runId: string; conversationId: string | null; versionId: string }[] };
 export type FileReservation = FileSelection & { status: FileVersion["status"] };
 export type FrozenFileInput = FileSelection & { formatVersion: 1; filename: string; sha256: string; size: number; mediaType: string;
-  mode: "document" | "image"; text?: string; shortened?: boolean };
+  mode: "document" | "image"; text?: string; shortened?: boolean; textBytes?: number; textStart?: number;
+  extractedBytes?: number; extractionRevision?: number; contextBudget?: number; textSha256?: string; requestedExcerpt?: boolean };
+
+export function fileSelectionReceipt(file: FrozenFileInput): AttachmentSelection {
+  const { id, versionId, requestedExcerpt, textStart, textBytes } = file;
+  return { id, versionId, ...(requestedExcerpt && textStart != null && textBytes
+    ? { excerpt: { start: textStart, end: textStart + textBytes } } : {}) };
+}

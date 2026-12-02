@@ -1,3 +1,4 @@
+import { fileSelectionReceipt } from "../adt-runtime/src/file-contract.ts";
 import { ollamaVisionAvailable } from "../adt-runtime/src/ollama.ts";
 import { parseOllamaAllowedBaseUrls } from "../adt-runtime/src/ollama-configuration.ts";
 import { freezeFileInputs, recordFileInputs, runFileInputs } from "./file-execution.ts";
@@ -423,6 +424,8 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         let selectionDigest: string | undefined;
         let fileDigest: string | undefined;
         const confirmFileCapabilities = async (frozen: Awaited<ReturnType<typeof freezeFileInputs>>) => {
+          if (frozen.requiresAcknowledgement && !(submission?.fileContextAcknowledged || command.fileContextAcknowledged))
+            throw new Error("file_context_acknowledgement_required");
           if (!frozen.visionChecks?.length) return;
           const resolve = createWorkflowExecutionConnectionResolver(env, vault);
           try {
@@ -501,7 +504,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
           const saved = await scoped.createRun(run);
           if (!submission && saved.run.id !== run.id) {
             const originalFiles = await runFileInputs(database, saved.run.id);
-            if (agentDigest(originalFiles.map(({ id, versionId }) => ({ id, versionId }))) !== agentDigest(command.files ?? []))
+            if (agentDigest(originalFiles.map(fileSelectionReceipt)) !== agentDigest(command.files ?? []))
               throw new Error("workflow_idempotency_conflict");
           }
           if (!sameRepositoryContext(saved.run.repositoryContext, context) || saved.run.workflowId !== run.workflowId ||

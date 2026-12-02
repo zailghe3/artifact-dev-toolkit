@@ -1,12 +1,13 @@
 "use client";
 
+import Link from "next/link";
 import { FilePlus2, Paperclip, X } from "lucide-react";
 import { useRef, useState, type DragEvent } from "react";
-import { MAX_IMAGE_BYTES, MAX_TURN_FILES, MAX_TURN_FILE_BYTES, MAX_TURN_IMAGE_BYTES, type FilePage, type FileVersion } from "../adt-runtime/src/file-contract.ts";
+import { MAX_IMAGE_BYTES, MAX_TURN_FILES, MAX_TURN_FILE_BYTES, MAX_TURN_IMAGE_BYTES, type FilePage, type FileReservation, type FileVersion } from "../adt-runtime/src/file-contract.ts";
 import { fileHref, fileRequest, formatFileSize, selectVersion, uploadLibraryFile, type SelectedFile } from "@/lib/file-client";
 import { buttonStyles } from "./Ui";
 
-type UploadJob = { file: File; id: string; progress: number; error?: string; done?: boolean };
+type UploadJob = { file: File; id: string; progress: number; error?: string; done?: boolean; reservation?: FileReservation };
 export function useFileUploads(source: "library" | "conversation", complete: (version: FileVersion) => void, fileId?: string) {
   const [jobs, setJobs] = useState<UploadJob[]>([]);
   const running = useRef(false);
@@ -20,7 +21,7 @@ export function useFileUploads(source: "library" | "conversation", complete: (ve
       for (const job of items) {
         update(job.id, { error: undefined, progress: 0 });
         try {
-          const version = await uploadLibraryFile(job.file, job.id, source, progress => update(job.id, { progress }), fileId);
+          const version = await uploadLibraryFile(job.file, job.id, source, progress => update(job.id, { progress }), fileId, reservation => update(job.id, { reservation }));
           update(job.id, { done: true, progress: 100 });
           complete(version);
         } catch (error) { update(job.id, { error: error instanceof Error ? error.message : "The upload failed." }); }
@@ -44,7 +45,8 @@ export function FileUploadJobs({ uploads }: { uploads: ReturnType<typeof useFile
     <span>{job.file.name}</span>
     {job.error ? <><span role="alert" className="text-destructive">{job.error}</span>
       <button type="button" className={buttonStyles.subtle} disabled={uploads.busy} onClick={() => uploads.retry(job)}>Retry</button>
-      <button type="button" className={buttonStyles.subtle} onClick={() => uploads.discard(job)}>Remove</button></> :
+      <button type="button" className={buttonStyles.subtle} onClick={() => uploads.discard(job)}>Remove</button>
+      {job.reservation && <Link href={`/files?file=${job.reservation.id}`} className={buttonStyles.subtle}>Open upload in Files</Link>}</> :
       <><progress aria-label={`Uploading ${job.file.name}`} max={100} value={job.progress} />
         <span>{job.progress === 100 ? "Verifying and extracting…" : `${job.progress}%`}</span></>}
   </li>)}</ul>;

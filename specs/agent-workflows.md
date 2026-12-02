@@ -211,4 +211,5 @@
 
 - Workflow authors explicitly opt individual Agent blocks into attached files. Other blocks receive the normal Workflow inputs and outputs.
 - Admission preserves the exact file versions, authorised consumers and consumption modes. Retrieved file content is untrusted model input.
-- Text execution uses bounded excerpts and compatible multimodal execution can receive native images. The Run details show exact provenance and shortened excerpts.
+- Text execution shares 96 KiB across attached documents, counting JSON text escaping. The document context and the existing Agent input together must fit within 256 KiB. The composer shows automatic coverage and requires approval or an explicit passage when automatic coverage is shortened.
+- Run provenance freezes the exact UTF-8 range, text checksum, extraction revision and budget. Retained versions and ranges provide the same content on retries and regeneration, including for archived versions. Compatible multimodal execution can receive native images. Runtime validates each authorised Agent and model before admission.

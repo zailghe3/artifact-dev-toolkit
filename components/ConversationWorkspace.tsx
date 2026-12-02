@@ -1,8 +1,9 @@
 "use client";
 
-import { fileSelection, MAX_TURN_FILES, type FileDetail, type FileSelection } from "../adt-runtime/src/file-contract.ts";
+import { attachmentSelection, MAX_TURN_FILES, type FileDetail, type AttachmentSelection, type FileExcerpt, type FileSelection } from "../adt-runtime/src/file-contract.ts";
 import { fileRequest, selectVersion, type SelectedFile } from "@/lib/file-client";
 import { FilePicker, SelectedFiles, fileDrop, selectFileError, useFileUploads } from "./FilePicker";
+import { AttachmentReview, useAttachmentReview } from "./AttachmentReview";
 import { MarkdownComposer } from "./MarkdownComposer";
 import { ArrowUp, GitBranch, History, MessageSquarePlus, Pencil, Pin, Search, Settings } from "lucide-react";
 import Link from "next/link";
@@ -33,10 +34,13 @@ import { isTerminalTurn, type ConversationDetail, type ConversationList, type Co
 type Focus = { turnId: string; sectionId?: string };
 type HistoryFilters = ConversationFilters & { target?: string };
 const storedFile = (file: NonNullable<ConversationTurn["files"]>[number]): SelectedFile =>
-  ({ ...file, image: file.mode === "image", extracted: file.mode === "document" });
+  ({ ...file, image: file.mode === "image", extracted: file.mode === "document", historical: true,
+    ...(file.textBytes ? { excerpt: { start: file.textStart ?? 0, end: (file.textStart ?? 0) + file.textBytes } } : {}) });
 const pick = (current: SelectedFile[], incoming: SelectedFile) => current.some(item => item.id === incoming.id)
   ? current : [...current, incoming];
-const fileProof = ({ id, versionId }: FileSelection) => ({ id, versionId });
+const fileProof = ({ id, versionId, excerpt }: AttachmentSelection) => ({ id, versionId, ...(excerpt ? { excerpt } : {}) });
+const updatePassage = (files: SelectedFile[], id: string, excerpt?: FileExcerpt) =>
+  files.map(file => file.id === id ? { ...file, excerpt } : file);
 
 const listUrl = (view: ConversationView, query: string, filters: HistoryFilters, before?: ConversationCursor) => {
   const params = new URLSearchParams({ q: query, view: view.slice(1) });
@@ -267,8 +271,9 @@ function AlternativeActions({ conversation, view, turn, earlierTurns, alternativ
   const [addedFiles, setAddedFiles] = useState<SelectedFile[]>([]);
   const selectedFiles = [...(turn.files ?? []).filter(file => !removedFiles.includes(file.id)).map(storedFile), ...addedFiles];
   const editFileError = selectFileError(selectedFiles);
+  const editReview = useAttachmentReview(edit === undefined ? [] : selectedFiles, conversation.target, conversation.preferences?.settings);
   function pickForEdit(file: SelectedFile) {
-    setAddedFiles(previous => pick(previous, file));
+    if (!selectedFiles.some(item => item.id === file.id)) setAddedFiles(previous => pick(previous, file));
   }
   const editUploads = useFileUploads("conversation", version => pickForEdit(selectVersion(version)));
   const [removedReferences, setRemovedReferences] = useState<number[]>([]);
@@ -299,10 +304,11 @@ function AlternativeActions({ conversation, view, turn, earlierTurns, alternativ
   }
   async function create(mode: ConversationFork["mode"]) {
     const message = mode === "edit" ? edit ?? "" : turn.message;
-    if (mode === "edit" && (editUploads.jobs.length || editFileError || !message.trim() && !selectedFiles.length)) return;
+    if (mode === "edit" && (editUploads.jobs.length || editFileError || editReview.blocked || !message.trim() && !selectedFiles.length)) return;
     const changes = mode === "edit" ? { removeReferences: removedReferences, removeExactTurns: removedExactTurns,
       ...(removedFiles.length ? { removeFiles: removedFiles } : {}) } : {};
-    const additions = mode === "edit" ? { exactTurnIds: addedExactTurns, references: addedReferences.map(item => item.reference), ...(addedFiles.length ? { files: addedFiles.map(fileProof) } : {}) } : {};
+    const additions = mode === "edit" ? { exactTurnIds: addedExactTurns, references: addedReferences.map(item => item.reference), ...(addedFiles.length ? { files: addedFiles.map(fileProof) } : {}),
+      ...(editReview.acknowledged ? { fileContextAcknowledged: true } : {}) } : {};
     const key = JSON.stringify([mode, message, turn.generation, changes, additions]);
     if (request.current?.key !== key) request.current = { key, id: crypto.randomUUID(), turnId: crypto.randomUUID() };
     const { id, turnId } = request.current;
@@ -343,6 +349,8 @@ function AlternativeActions({ conversation, view, turn, earlierTurns, alternativ
         if (addedFiles.some(file => file.id === fileId)) setAddedFiles(previous => previous.filter(file => file.id !== fileId));
         else setRemovedFiles(previous => [...previous, fileId]);
       }} />
+      <AttachmentReview review={editReview} disabled={pending}
+        change={(fileId, excerpt) => setAddedFiles(previous => updatePassage(previous, fileId, excerpt))} />
       {editFileError && <p role="alert" className="text-destructive">{editFileError}</p>}
       <ConversationReferences disabled={pending} options={selectedReferences.map(item => item.option)} add={option => {
         if (selectedReferences.length >= MAX_CONVERSATION_REFERENCES || selectedReferences.some(item =>
@@ -376,7 +384,7 @@ function AlternativeActions({ conversation, view, turn, earlierTurns, alternativ
         </select>
       </label>}
       <div className="flex gap-2">
-        <button type="button" className={buttonStyles.primary} onClick={() => void create("edit")} disabled={pending || !!editUploads.jobs.length || !!editFileError || !edit.trim() && !selectedFiles.length}>Send in new branch</button>
+        <button type="button" className={buttonStyles.primary} onClick={() => void create("edit")} disabled={pending || !!editUploads.jobs.length || !!editFileError || editReview.blocked || !edit.trim() && !selectedFiles.length}>Send in new branch</button>
         <button type="button" className={buttonStyles.subtle} disabled={pending} onClick={() => setEdit(undefined)}>Discard edit</button>
       </div>
     </div>}
@@ -485,7 +493,7 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
         if (Array.isArray(local?.references)) setReferences(local.references.slice(0, 8).filter(item =>
           typeof item?.label === "string" && conversationReferenceSchema.safeParse(item.reference).success));
         if (Array.isArray(local?.files)) setFiles(local.files.slice(0, MAX_TURN_FILES * 2).filter(item =>
-          fileSelection.safeParse(item && fileProof(item)).success && typeof item.filename === "string" &&
+          attachmentSelection.safeParse(item && fileProof(item)).success && typeof item.filename === "string" &&
           Number.isSafeInteger(item.size) && item.size >= 0 && typeof item.mediaType === "string"));
         if (Array.isArray(local?.settings) && !id) setSettings(local.settings);
         const submission = saved && conversationSubmissionSchema.safeParse(JSON.parse(saved)).data;
@@ -560,8 +568,9 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
   const message = draft ?? selectedTarget?.starter ?? "";
   const availableTarget = data?.conversation.target ?? selectedTarget;
   const waitingForLaunch = Boolean(accepted && (!id || data?.head?.id !== accepted));
+  const review = useAttachmentReview(files, availableTarget, settings ?? data?.conversation.preferences?.settings);
   const canSend = !active && !waitingForLaunch && !sending && (Boolean(pending) ||
-    (Boolean(availableTarget) && (Boolean(message.trim()) || files.length > 0) && !fileIssue && !uploads.jobs.length && !seedLoading && (!id || Boolean(data))));
+    (Boolean(availableTarget) && (Boolean(message.trim()) || files.length > 0) && !fileIssue && !review.blocked && !uploads.jobs.length && !seedLoading && (!id || Boolean(data))));
   async function send(event: FormEvent) {
     event.preventDefault();
     if (sendingRef.current || !canSend) return;
@@ -571,6 +580,7 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
       settings: settings ?? data?.conversation.preferences?.settings,
       ...(references.length ? { references: references.map(item => item.reference) } : {}),
       ...(files.length ? { files: files.map(fileProof) } : {}),
+      ...(review.acknowledged ? { fileContextAcknowledged: true } : {}),
     }).data;
     if (!candidate) { setError("Enter a message within the 64 KiB input limit."); return; }
     sendingRef.current = true;
@@ -774,6 +784,8 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
         <FilePicker files={files} select={file => setFiles(previous => pick(previous, file))}
           remove={fileId => setFiles(previous => previous.filter(file => file.id !== fileId))} uploads={uploads}
           disabled={Boolean(pending || sending || active || waitingForLaunch)} />
+        <AttachmentReview review={review} disabled={Boolean(pending || sending || active || waitingForLaunch)}
+          change={(fileId, excerpt) => setFiles(previous => updatePassage(previous, fileId, excerpt))} />
         {fileIssue && <p role="alert" className="text-xs text-destructive">{fileIssue}</p>}
         {seedLoading && <p role="status" className="text-xs">Loading the selected file…</p>}
         {exactTurns.length > 0 && <p className="text-xs text-muted-foreground">{exactTurns.length} exact {exactTurns.length === 1 ? "exchange" : "exchanges"} selected for the next message.</p>}

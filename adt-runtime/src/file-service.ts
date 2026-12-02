@@ -18,7 +18,8 @@ type FileRow = { id: string; creator_id: string; revision: number; status: Libra
 type VersionRow = { id: string; file_id: string; version: number; filename: string; extension: string; size: number; sha256: string;
   has_text?: boolean; extracted_text?: string | null;
   media_type: string; status: FileVersion["status"]; extraction: FileVersion["extraction"]; created_at: Date | string;
-  creator_id: string; source: FileVersion["source"]; failure: FileFailureCode | null; object_key: string };
+  creator_id: string; source: FileVersion["source"]; failure: FileFailureCode | null; object_key: string; operation_token: string | null; operation_expires_at: Date | null;
+  extracted_bytes?: number; extraction_revision?: number };
 type Extraction = Awaited<ReturnType<typeof extractFile>>;
 type Query = Pick<Pool, "query">;
 
@@ -28,6 +29,9 @@ const versionView = (v: VersionRow): FileVersion => ({
   mediaType: v.media_type, status: v.status, extraction: v.extraction,
   image: ["image/jpeg", "image/png", "image/webp"].includes(v.media_type), createdAt: new Date(v.created_at).toISOString(),
   creatorId: Number(v.creator_id), source: v.source, failure: v.failure,
+  recoverAfter: v.operation_expires_at ? new Date(v.operation_expires_at).toISOString() : null,
+  extractedBytes: v.extracted_bytes ?? Buffer.byteLength(v.extracted_text ?? ""),
+  extractionRevision: v.extraction_revision ?? undefined,
 });
 const fileView = (f: FileRow, current: VersionRow | null): LibraryFile => ({
   id: f.id, creatorId: Number(f.creator_id), revision: f.revision, status: f.status, modifiedAt: f.modified_at.toISOString(),
@@ -120,13 +124,15 @@ export class FileService {
       case "get": return this.detail(scope, command.id, command.beforeVersion);
       case "excerpt": {
         await this.file(scope, command.selection.id);
-        const row = (await this.pool.query<{ extracted_text: string | null }>(`SELECT extracted_text FROM file_versions
+        const row = (await this.pool.query<{ extracted_text: string | null; extraction: FileVersion["extraction"] }>(`SELECT extracted_text,extraction FROM file_versions
           WHERE repository_id=$1 AND file_id=$2 AND id=$3 AND status='available'`,
         [scope.repositoryId, command.selection.id, command.selection.versionId])).rows[0];
         if (!row?.extracted_text) throw missing();
-        return { text: row.extracted_text };
+        return { text: row.extracted_text, limited: row.extraction === "limited" };
       }
       case "reserve": return this.reserve(scope, command.upload);
+      case "recover-upload": return this.recoverUpload(scope, command.selection);
+      case "discard-upload": return this.discardUpload(scope, command.selection);
       case "metadata":
       case "archive":
       case "restore":
@@ -140,8 +146,8 @@ export class FileService {
   private async list(scope: Scope, input: Extract<FileCommand, { action: "list" }>): Promise<FilePage> {
     const order = { name: "lower(f.name),f.id", modified: "f.modified_at DESC,f.id", size: "v.size DESC NULLS LAST,f.id" }[input.sort];
     const query = input.query.replace(/[\\%_]/g, "\\$&");
-    const result = await this.pool.query<FileRow & { current: VersionRow | null }>(`SELECT f.*, CASE WHEN v.id IS NOT NULL THEN (row_to_json(v)::jsonb - 'extracted_text' - 'object_key') ||
-      jsonb_build_object('has_text',v.extracted_text IS NOT NULL) END AS current
+    const result = await this.pool.query<FileRow & { current: VersionRow | null }>(`SELECT f.*, CASE WHEN v.id IS NOT NULL THEN (row_to_json(v)::jsonb - 'extracted_text' - 'object_key' - 'operation_token') ||
+      jsonb_build_object('has_text',v.extracted_text IS NOT NULL,'extracted_bytes',coalesce(octet_length(v.extracted_text),0)) END AS current
       FROM files f LEFT JOIN file_versions v ON v.id=f.current_version_id
       WHERE f.repository_id=$1 AND f.status NOT IN ('deleting','deleted')
         AND ($2='all' OR ($2='active' AND f.status<>'archived') OR ($2='archived' AND f.status='archived'))
@@ -159,7 +165,8 @@ export class FileService {
     const file = await this.file(scope, id);
     const [versions, uses, current] = await Promise.all([
       this.pool.query<VersionRow>(`SELECT id,file_id,version,filename,extension,size,sha256,media_type,status,extraction,created_at,
-        creator_id,source,failure,extracted_text IS NOT NULL AS has_text FROM file_versions
+        creator_id,source,failure,operation_expires_at,extraction_revision,
+        COALESCE(octet_length(extracted_text),0) AS extracted_bytes,extracted_text IS NOT NULL AS has_text FROM file_versions
         WHERE repository_id=$1 AND file_id=$2 AND ($3::int IS NULL OR version<$3) ORDER BY version DESC LIMIT 31`,
       [scope.repositoryId, id, beforeVersion ?? null]),
       this.pool.query<FileDetail["uses"][number]>(`SELECT run_id AS "runId",conversation_id AS "conversationId",
@@ -183,14 +190,18 @@ export class FileService {
         if (input.fileId && input.fileId !== prior.file_id || input.filename !== prior.filename || input.sha256 !== prior.sha256 ||
           input.size !== prior.size || input.source !== prior.source) throw conflict();
         const file = await this.file(scope, prior.file_id, db, true);
-        if (prior.status === "failed" && ["pending", "available", "failed"].includes(file.status) &&
+        const current = await this.version(scope, { id: file.id, versionId: prior.id }, db, true);
+        if (current.status === "failed" && ["pending", "available", "failed"].includes(file.status) &&
           !(await db.query("SELECT 1 FROM file_versions WHERE file_id=$1 AND version>$2 LIMIT 1", [file.id, prior.version])).rowCount) {
-          await db.query(`UPDATE file_versions SET status='pending',failure=NULL,operation_expires_at=NULL,modified_at=now()
-            WHERE id=$1 AND status='failed'`, [prior.id]);
+          await this.retire(db, scope.repositoryId, current.object_key);
+          await db.query(`UPDATE file_versions SET status='pending',object_key=$2,failure=NULL,
+            operation_token=NULL,operation_expires_at=NULL,modified_at=now() WHERE id=$1 AND status='failed'`,
+          [prior.id, this.attemptKey(scope, prior.id)]);
           await db.query("UPDATE files SET status='pending',revision=revision+1,modified_at=now() WHERE id=$1 AND status='failed'", [file.id]);
           return { id: prior.file_id, versionId: prior.id, status: "pending" };
         }
-        return { id: prior.file_id, versionId: prior.id, status: prior.status };
+        if (current.status === "deleted") throw missing();
+        return { id: prior.file_id, versionId: prior.id, status: current.status };
       }
       const id = input.fileId ?? randomUUID();
       const versionId = randomUUID();
@@ -207,9 +218,17 @@ export class FileService {
       await db.query(`INSERT INTO file_versions(id,file_id,repository_id,creator_id,request_id,version,filename,extension,size,sha256,object_key,status,source)
         SELECT $1,$2,$3,$4,$5,COALESCE(MAX(version),0)+1,$6,$7,$8,$9,$10,'pending',$11 FROM file_versions WHERE file_id=$2`,
       [versionId, id, scope.repositoryId, scope.actorId, input.requestId, input.filename,
-        extname(input.filename).slice(1, 33).toLowerCase(), input.size, input.sha256, `files/${scope.repositoryId}/${versionId}`, input.source]);
+        extname(input.filename).slice(1, 33).toLowerCase(), input.size, input.sha256, this.attemptKey(scope, versionId), input.source]);
       return { id, versionId, status: "pending" };
     });
+  }
+
+  private attemptKey(scope: Scope, versionId: string) {
+    return `files/${scope.repositoryId}/${versionId}-${randomUUID()}`;
+  }
+
+  private async retire(db: Query, repositoryId: number, key: string) {
+    await db.query("INSERT INTO file_retired_objects(object_key,repository_id) VALUES($1,$2) ON CONFLICT DO NOTHING", [key, repositoryId]);
   }
 
   private async claim(scope: Scope, selection: FileSelection, checksum: string) {
@@ -218,11 +237,13 @@ export class FileService {
       this.requireOwner(scope, file);
       const version = await this.version(scope, selection, db, true);
       if (Number(version.creator_id) !== scope.actorId || version.sha256 !== checksum) throw new FileFailure("file_checksum_mismatch");
-      if (version.size > this.limit) throw new FileFailure("file_size_limit");
       if (version.status === "available") return version;
+      if (version.size > this.limit) throw new FileFailure("file_size_limit");
       if (version.status !== "pending" || file.status === "archived") throw conflict();
-      await db.query(`UPDATE file_versions SET status='uploading',operation_expires_at=now()+interval '5 minutes',modified_at=now() WHERE id=$1`, [version.id]);
-      return version;
+      const token = randomUUID();
+      const result = await db.query<VersionRow>(`UPDATE file_versions SET status='uploading',operation_token=$2,
+        operation_expires_at=clock_timestamp()+interval '5 minutes',modified_at=now() WHERE id=$1 RETURNING *`, [version.id, token]);
+      return result.rows[0];
     });
   }
 
@@ -230,23 +251,39 @@ export class FileService {
     await inTransaction(this.pool, async db => {
       const file = await this.file(scope, version.file_id, db, true);
       const updated = await db.query(`UPDATE file_versions SET status='available',media_type=$2,extraction=$3,
-        extracted_text=$4,extraction_revision=$5,failure=NULL,operation_expires_at=NULL,modified_at=now()
-        WHERE id=$1 AND status IN ('uploading','uncertain')`, [version.id, result.mediaType, result.extraction, result.text ?? null, FILE_EXTRACTION_REVISION]);
+        extracted_text=$4,extraction_revision=$5,failure=NULL,operation_token=NULL,operation_expires_at=NULL,modified_at=now()
+        WHERE id=$1 AND status=$6 AND operation_token=$7 AND operation_expires_at>clock_timestamp() AND object_key=$8`,
+      [version.id, result.mediaType, result.extraction, result.text ?? null, FILE_EXTRACTION_REVISION,
+        version.status, version.operation_token, version.object_key]);
       if (!updated.rowCount || file.status === "archived") throw conflict();
       await db.query("UPDATE files SET status='available',current_version_id=$2,revision=revision+1,modified_at=now() WHERE id=$1",
         [file.id, version.id]);
     });
   }
 
-  private async failed(scope: Scope, version: VersionRow, code: FileFailureCode, uncertain: boolean, expected?: VersionRow["status"]) {
-    await inTransaction(this.pool, async db => {
-      await this.file(scope, version.file_id, db, true);
-      const result = await db.query(`UPDATE file_versions SET status=$2,failure=$3,modified_at=now()
-        WHERE id=$1 AND status IN ('uploading','uncertain','pending') AND ($4::text IS NULL OR status=$4)`,
-      [version.id, uncertain ? "uncertain" : "failed", code, expected ?? null]);
-      if (result.rowCount && !uncertain)
+  private async settleFailure(scope: Scope, version: VersionRow, code: FileFailureCode, retryAfterSeconds?: number) {
+    return inTransaction(this.pool, async db => {
+      await db.query("SELECT id FROM files WHERE repository_id=$1 AND id=$2 FOR UPDATE", [scope.repositoryId, version.file_id]);
+      const result = await db.query(`UPDATE file_versions SET status=$2,failure=$3,modified_at=now(),operation_token=NULL,
+        operation_expires_at=CASE WHEN $4::integer IS NULL THEN NULL
+          ELSE clock_timestamp()+$4 * interval '1 second' END
+        WHERE id=$1 AND status=$5 AND operation_token=$6 AND operation_expires_at>clock_timestamp() AND object_key=$7`,
+      [version.id, retryAfterSeconds === undefined ? "failed" : "uncertain", code, retryAfterSeconds ?? null,
+        version.status, version.operation_token, version.object_key]);
+      if (!result.rowCount) return false;
+      if (retryAfterSeconds === undefined) {
+        await this.retire(db, scope.repositoryId, version.object_key);
         await db.query("UPDATE files SET status='failed',revision=revision+1,modified_at=now() WHERE id=$1 AND status='pending'", [version.file_id]);
+      }
+      return true;
     });
+  }
+
+  private async checkUploadClaim(version: VersionRow, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (!(await this.pool.query(`SELECT 1 FROM file_versions WHERE id=$1 AND status='uploading'
+      AND operation_token=$2 AND object_key=$3 AND operation_expires_at>clock_timestamp()`,
+    [version.id, version.operation_token, version.object_key])).rowCount) throw conflict();
   }
 
   async upload(scope: Scope, selection: FileSelection, checksum: string, source: Readable, signal: AbortSignal) {
@@ -258,6 +295,7 @@ export class FileService {
       try {
         await temporary(async path => {
           await spool(source, path, version.size, checksum, signal, "file_checksum_mismatch");
+          await this.checkUploadClaim(version, signal);
           enteredStorage = true;
           await storage.put(version.object_key, path, version.size, checksum, signal);
           const observed = await storage.info(version.object_key, signal);
@@ -270,7 +308,7 @@ export class FileService {
       } catch (error) {
         const failure = enteredStorage ? storageFailure(error) :
           error instanceof FileFailure ? error : new FileFailure("file_checksum_mismatch");
-        await this.failed(scope, version, failure.code, enteredStorage).catch(() => undefined);
+        await this.settleFailure(scope, version, failure.code, enteredStorage ? 300 : undefined).catch(() => undefined);
         throw failure;
       }
     });
@@ -363,29 +401,47 @@ export class FileService {
   }
 
   private async finishDeletion(repositoryId: number, id: string, signal: AbortSignal) {
+    const token = randomUUID();
+    const claimed = await this.pool.query(`UPDATE files SET deletion_token=$3,deletion_expires_at=clock_timestamp()+interval '2 minutes'
+      WHERE repository_id=$1 AND id=$2 AND status='deleting' AND
+        (deletion_expires_at IS NULL OR deletion_expires_at<=clock_timestamp())
+        AND NOT EXISTS (SELECT 1 FROM file_execution_inputs WHERE file_id=$2)`, [repositoryId, id, token]);
+    if (!claimed.rowCount) return false;
     try {
-      const pending = (await this.pool.query<VersionRow>(`SELECT id,object_key FROM file_versions WHERE repository_id=$1
-        AND file_id=$2 AND status<>'deleted' ORDER BY version LIMIT 20`, [repositoryId, id])).rows;
+      const pending = (await this.pool.query<VersionRow>(`SELECT id,object_key,status FROM file_versions WHERE repository_id=$1
+        AND file_id=$2 AND status IN ('available','failed') ORDER BY version LIMIT 20`, [repositoryId, id])).rows;
       for (const version of pending) {
-        if (signal.aborted) return false;
-        await this.storage.remove(version.object_key, signal);
-        await this.pool.query("UPDATE file_versions SET status='deleted',extracted_text=NULL WHERE id=$1 AND file_id=$2", [version.id, id]);
+        if (signal.aborted || !(await this.pool.query(`SELECT 1 FROM files WHERE id=$1 AND deletion_token=$2
+          AND deletion_expires_at>clock_timestamp()`, [id, token])).rowCount) return false;
+        if (version.status === "available") await this.storage.remove(version.object_key, signal);
+        await inTransaction(this.pool, async db => {
+          const removed = await db.query(`UPDATE file_versions SET status='deleted',extracted_text=NULL WHERE id=$1 AND file_id=$2
+            AND EXISTS (SELECT 1 FROM files WHERE id=$2 AND deletion_token=$3 AND deletion_expires_at>clock_timestamp())`,
+          [version.id, id, token]);
+          if (removed.rowCount && version.status === "failed") await this.retire(db, repositoryId, version.object_key);
+        });
       }
       const changed = await this.pool.query(`UPDATE files SET status='deleted',current_version_id=NULL,modified_at=now()
-        WHERE repository_id=$1 AND id=$2 AND status='deleting'
-        AND NOT EXISTS (SELECT 1 FROM file_versions WHERE file_id=$2 AND status<>'deleted')`, [repositoryId, id]);
+        WHERE repository_id=$1 AND id=$2 AND status='deleting' AND deletion_token=$3 AND deletion_expires_at>clock_timestamp()
+        AND NOT EXISTS (SELECT 1 FROM file_versions WHERE file_id=$2 AND status<>'deleted')`, [repositoryId, id, token]);
       return Boolean(changed.rowCount);
     } catch (error) { throw storageFailure(error); }
+    finally {
+      await this.pool.query(`UPDATE files SET deletion_token=NULL,deletion_expires_at=NULL WHERE id=$1 AND deletion_token=$2`,
+        [id, token]);
+    }
   }
 
   async readiness(scope: Scope) {
     const metrics = (await this.pool.query<{
-      files: number; bytes: string; pending: number; failed: number; unconfirmed: number; extractionFailures: number; integrityFailures: number;
+      files: number; bytes: string; pending: number; failed: number; unconfirmed: number; extractionFailures: number; integrityFailures: number; cleanupPending: number; cleanupFailures: number;
     }>(`SELECT
       (SELECT count(*)::int FROM files WHERE repository_id=$1 AND status NOT IN ('deleting','deleted')) AS files,
       COALESCE(sum(size) FILTER (WHERE status='available'),0)::text AS bytes,
       count(*) FILTER (WHERE status IN ('pending','uploading'))::int AS pending,
       count(*) FILTER (WHERE status='failed')::int AS failed,
+      (SELECT count(*)::int FROM file_retired_objects WHERE repository_id=$1) AS "cleanupPending",
+      (SELECT count(*)::int FROM file_retired_objects WHERE repository_id=$1 AND failure IS NOT NULL) AS "cleanupFailures",
       count(*) FILTER (WHERE status='available' AND failure IS NOT NULL)::int AS "integrityFailures",
       (count(*) FILTER (WHERE status='uncertain')+(SELECT count(*) FROM files WHERE repository_id=$1 AND status='deleting')+
         (SELECT count(*) FROM file_storage_probes WHERE repository_id=$1))::int AS unconfirmed,
@@ -435,46 +491,127 @@ export class FileService {
     });
   }
 
-  async reconcile(scope: Scope) {
-    const storage = this.storage;
+  private async claimRecovery(scope: Scope, selection: FileSelection, manual: boolean) {
+    return inTransaction(this.pool, async db => {
+      const file = await this.file(scope, selection.id, db, true).catch(error => {
+        if (!manual && error instanceof FileFailure && error.code === "file_not_found") return undefined;
+        throw error;
+      });
+      if (!file) return undefined;
+      if (manual) this.requireOwner(scope, file);
+      const claimed = await db.query<VersionRow>(`UPDATE file_versions SET status='uncertain',operation_token=$4,
+        operation_expires_at=clock_timestamp()+interval '2 minutes',modified_at=now()
+        WHERE id=$1 AND file_id=$2 AND repository_id=$3 AND
+          (status IN ('uploading','uncertain') AND COALESCE(operation_expires_at,modified_at+interval '5 minutes')<=clock_timestamp()
+            OR status='pending' AND modified_at<=clock_timestamp()-interval '1 day')
+        AND NOT EXISTS (SELECT 1 FROM file_execution_inputs WHERE version_id=$1)
+        RETURNING *`, [selection.versionId, selection.id, scope.repositoryId, randomUUID()]);
+      return claimed.rows[0];
+    });
+  }
+
+  private async inspectUpload(scope: Scope, version: VersionRow, signal: AbortSignal) {
+    try {
+      await temporary(async path => {
+        await this.verified(version, path, signal);
+        const extraction = await extract(path, version.filename, version.size);
+        signal.throwIfAborted();
+        await this.available(scope, version, extraction);
+      });
+      return "recovered" as const;
+    } catch (error) {
+      const code = storageFailure(error).code;
+      const definitive = code === "storage_object_missing" || code === "storage_object_corrupt";
+      if (!await this.settleFailure(scope, version, code, definitive ? undefined : 30)) return "deferred" as const;
+      return definitive ? "failed" as const : "deferred" as const;
+    }
+  }
+
+  private async recoverUpload(scope: Scope, selection: FileSelection) {
+    void this.storage;
     return this.transfer(async () => {
-      const expired = await this.pool.query<VersionRow>(`SELECT * FROM file_versions WHERE repository_id=$1 AND
-        (status IN ('uploading','uncertain') AND operation_expires_at < now() OR status='pending' AND modified_at < now()-interval '1 day')
+      const version = await this.claimRecovery(scope, selection, true);
+      if (!version) throw conflict();
+      const result = await this.inspectUpload(scope, version, AbortSignal.timeout(60_000));
+      return { result };
+    });
+  }
+
+  private async discardUpload(scope: Scope, selection: FileSelection) {
+    await inTransaction(this.pool, async db => {
+      const file = await this.file(scope, selection.id, db, true);
+      this.requireOwner(scope, file);
+      const discarded = await db.query<{object_key: string}>(`UPDATE file_versions SET status='deleted',
+        operation_token=NULL,operation_expires_at=NULL,modified_at=now()
+        WHERE id=$1 AND file_id=$2 AND repository_id=$3 AND id IS DISTINCT FROM $4 AND
+          (status IN ('pending','failed') OR status IN ('uploading','uncertain') AND
+            COALESCE(operation_expires_at,modified_at+interval '5 minutes')<=clock_timestamp())
+          AND NOT EXISTS (SELECT 1 FROM file_execution_inputs WHERE version_id=$1)
+        RETURNING object_key`, [selection.versionId, selection.id, scope.repositoryId, file.current_version_id]);
+      if (!discarded.rows[0]) throw conflict();
+      await this.retire(db, scope.repositoryId, discarded.rows[0].object_key);
+      if (!file.current_version_id) await db.query(`UPDATE files SET status='deleted',revision=revision+1,modified_at=now()
+        WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM file_versions WHERE file_id=$1 AND status IN ('pending','uploading','uncertain','available'))`, [file.id]);
+    });
+    return { discarded: true };
+  }
+
+  private async cleanRetired(scope: Scope, deadline: AbortSignal) {
+    let cleaned = 0, cleanupFailed = 0;
+    for (let count = 0; count < 3 && !deadline.aborted; count++) {
+      const token = randomUUID();
+      const claimed = await this.pool.query<{object_key: string}>(`WITH candidate AS (
+          SELECT object_key FROM file_retired_objects WHERE repository_id=$1 AND eligible_at<=clock_timestamp()
+            AND (operation_expires_at IS NULL OR operation_expires_at<=clock_timestamp())
+            AND NOT EXISTS (SELECT 1 FROM file_versions v WHERE v.object_key=file_retired_objects.object_key
+              AND (v.status IN ('pending','uploading','uncertain','available') OR
+                EXISTS (SELECT 1 FROM file_execution_inputs i WHERE i.version_id=v.id)))
+          ORDER BY eligible_at FOR UPDATE SKIP LOCKED LIMIT 1
+        )
+        UPDATE file_retired_objects r SET operation_token=$2,operation_expires_at=clock_timestamp()+interval '2 minutes'
+        FROM candidate WHERE r.object_key=candidate.object_key RETURNING r.object_key`, [scope.repositoryId, token]);
+      const key = claimed.rows[0]?.object_key;
+      if (!key) break;
+      try {
+        await this.storage.abortAbandoned(key, deadline);
+        await this.storage.remove(key, deadline);
+        cleaned += (await this.pool.query(`DELETE FROM file_retired_objects
+          WHERE object_key=$1 AND operation_token=$2 AND operation_expires_at>clock_timestamp()`, [key, token])).rowCount ?? 0;
+      } catch (error) {
+        cleanupFailed += (await this.pool.query(`UPDATE file_retired_objects SET operation_token=NULL,operation_expires_at=NULL,
+          eligible_at=clock_timestamp()+interval '30 seconds',failure=$3
+          WHERE object_key=$1 AND operation_token=$2 AND operation_expires_at>clock_timestamp()`,
+        [key, token, storageFailure(error).code])).rowCount ?? 0;
+      }
+    }
+    return { cleaned, cleanupFailed };
+  }
+
+  async reconcile(scope: Scope) {
+    void this.storage;
+    return this.transfer(async () => {
+      const expired = await this.pool.query<{file_id: string; id: string}>(`SELECT file_id,id FROM file_versions WHERE repository_id=$1 AND
+        (status IN ('uploading','uncertain') AND COALESCE(operation_expires_at,modified_at+interval '5 minutes')<=clock_timestamp()
+          OR status='pending' AND modified_at<=clock_timestamp()-interval '1 day')
         ORDER BY modified_at LIMIT 3`, [scope.repositoryId]);
-      const deadline = AbortSignal.timeout(18_000);
-      let recovered = 0, failed = 0;
-      for (const version of expired.rows) {
+      const deadline = AbortSignal.timeout(60_000);
+      const totals = { recovered: 0, failed: 0, deferred: 0, deleted: 0 };
+      for (const row of expired.rows) {
         if (deadline.aborted) break;
-        if (version.status === "pending") {
-          await this.failed(scope, version, "storage_operation_unconfirmed", false, "pending");
-          failed++;
-          continue;
-        }
-        try {
-          await storage.abortAbandoned(version.object_key, deadline);
-          await temporary(async path => {
-            await this.verified(version, path, deadline);
-            await this.available(scope, version, await extract(path, version.filename, version.size));
-          });
-          recovered++;
-        } catch (error) {
-          if (storageFailure(error).code === "storage_object_missing") {
-            await this.failed(scope, version, "storage_object_missing", false);
-            failed++;
-          }
-        }
+        const version = await this.claimRecovery(scope, { id: row.file_id, versionId: row.id }, false);
+        if (version) totals[await this.inspectUpload(scope, version, deadline)]++;
       }
-      const deleting = await this.pool.query<{ id: string }>("SELECT id FROM files WHERE repository_id=$1 AND status='deleting' ORDER BY modified_at LIMIT 1", [scope.repositoryId]);
-      let deleted = 0;
-      if (!deadline.aborted && deleting.rows[0]) deleted = Number(await this.finishDeletion(scope.repositoryId, deleting.rows[0].id, deadline));
-      const probes = await this.pool.query<{ object_key: string }>(`SELECT object_key FROM file_storage_probes
-        WHERE repository_id=$1 AND recover_after<now() ORDER BY recover_after LIMIT 3`, [scope.repositoryId]);
-      for (const probe of probes.rows) {
-        if (deadline.aborted) break;
-        await storage.remove(probe.object_key, deadline);
-        await this.pool.query("DELETE FROM file_storage_probes WHERE object_key=$1", [probe.object_key]);
-      }
-      return { recovered, failed, deleted };
+      await this.pool.query(`WITH expired AS (
+        SELECT object_key FROM file_storage_probes WHERE repository_id=$1 AND recover_after<=clock_timestamp()
+        ORDER BY recover_after LIMIT 3 FOR UPDATE SKIP LOCKED
+      ), probes AS (
+        DELETE FROM file_storage_probes p USING expired WHERE p.object_key=expired.object_key RETURNING p.object_key,p.repository_id
+      ) INSERT INTO file_retired_objects(object_key,repository_id) SELECT object_key,repository_id FROM probes ON CONFLICT DO NOTHING`,
+      [scope.repositoryId]);
+      const cleanup = await this.cleanRetired(scope, deadline);
+      const deleting = await this.pool.query<{ id: string }>("SELECT id FROM files WHERE repository_id=$1 AND status='deleting' AND (deletion_expires_at IS NULL OR deletion_expires_at<=clock_timestamp()) ORDER BY modified_at LIMIT 1", [scope.repositoryId]);
+      if (!deadline.aborted && deleting.rows[0]) totals.deleted = Number(await this.finishDeletion(scope.repositoryId, deleting.rows[0].id, deadline));
+      return { ...totals, ...cleanup };
     });
   }
 }
