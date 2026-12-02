@@ -6,6 +6,7 @@ import { createFixture } from '../fixtures/worker-ui-fixture.mjs';
 const runtime = Promise.withResolvers();
 const revision = Promise.withResolvers();
 const management = Promise.withResolvers();
+const advisorSettings = Promise.withResolvers();
 const incrementalTree = Promise.withResolvers();
 const failingTree = Promise.withResolvers();
 const scriptPath = process.argv[2];
@@ -16,12 +17,16 @@ const request = (path, session, extraHeaders = {}) => fetch(fixture.origin + pat
   signal: AbortSignal.timeout(20_000),
 });
 
-const post = (path, session, origin, body) => fetch(fixture.origin + path, {
-  method: 'POST',
+const mutate = (method, path, session, origin, body) => fetch(fixture.origin + path, {
+  method,
   headers: { origin, 'content-type': 'application/json', ...(session ? { cookie: `__Host-adt_session=${session}` } : {}) },
   body: JSON.stringify(body),
   signal: AbortSignal.timeout(5000),
 });
+const post = (...args) => mutate('POST', ...args);
+const saveAdvisor = (workflowId, revision, session = fixture.session, origin = fixture.origin) =>
+  mutate('PUT', '/api/advisor/settings', session, origin, { workflowId, revision });
+const advisorTargetsPath = '/api/conversations/targets?view=advisor';
 
 try {
   for (const [session, destination] of [[undefined, '/sign-in'], [fixture.deniedSession, '/access-denied']]) {
@@ -249,12 +254,38 @@ try {
   const legacy = await request('/advisor/settings', fixture.session);
   assert.ok(legacy.headers.get('location')?.includes('/settings#advisor') || (await legacy.text()).includes('/settings#advisor'));
   const settingsStart = fixture.calls.length;
-  const configured = await (await request('/settings', fixture.session)).text();
+  fixture.advisor.settingsGate = advisorSettings.promise;
+  const settingsResponse = await request('/settings', fixture.session);
+  assert.equal(settingsResponse.status, 200);
+  const settingsReader = settingsResponse.body.getReader();
+  const settingsDecoder = new TextDecoder();
+  let configured = '';
+  while (!configured.includes('Loading Advisor configuration')) {
+    const { value, done } = await settingsReader.read();
+    assert.equal(done, false, 'Settings must stream a loading shell while Runtime settings are pending');
+    configured += settingsDecoder.decode(value, { stream: true });
+  }
+  assert.match(configured, /Advisor configuration/);
+  assert.doesNotMatch(configured, /Repository Advisor|Configured and structurally valid/);
+  assert.ok(!fixture.calls.slice(settingsStart).some(call => call.vaultMethod === 'hasCredential'));
+  advisorSettings.resolve();
+  while (true) {
+    const { value, done } = await settingsReader.read();
+    if (done) break;
+    configured += settingsDecoder.decode(value, { stream: true });
+  }
+  configured += settingsDecoder.decode();
   assert.match(configured, /Repository Advisor/);
+  assert.match(configured, /<code>advisor<\/code>/);
+  assert.deepEqual(fixture.advisor.record, { settings: { workflowId: null, override: null }, revision: 0 });
   assert.match(configured, /Research Agent/);
   assert.match(configured, /Configured and structurally valid/);
-  assert.deepEqual(fixture.calls.slice(settingsStart).filter(call => call.hostname === 'runtime.example.test').map(call => [call.operation, call.vaultMethod]),
-    [['vault', 'hasCredential']]);
+  const settingsCalls = fixture.calls.slice(settingsStart).filter(call => call.hostname === 'runtime.example.test');
+  assert.deepEqual(settingsCalls.map(call => [call.operation, call.vaultMethod]), [['advisor.get', undefined], ['vault', 'hasCredential']]);
+  assert.equal(settingsCalls[0].method, 'POST');
+  assert.equal(settingsCalls[0].pathname, '/v1/management/settings');
+  assert.equal(settingsCalls[0].repositoryId, 42);
+  assert.match(settingsCalls[0].requestId, /^[A-Za-z0-9_-]{32}$/);
   fixture.advisor.connectionKey = 'codex-cloud-primary';
   const disabled = await (await request('/settings', fixture.session)).text();
   assert.match(disabled, /Configured dependency unavailable/);
@@ -267,12 +298,41 @@ try {
   assert.match(await (await request('/settings', fixture.session)).text(), /Set an explicit execution policy/);
   fixture.advisor.commissioned = true;
   assert.match(configured, /href="\/workflows\/definitions\/advisor\/edit"/);
-  const targets = await (await request('/api/conversations/targets?view=advisor', fixture.session)).json();
+  const targets = await (await request(advisorTargetsPath, fixture.session)).json();
   assert.deepEqual(targets.targets, [{ kind: 'workflow', id: 'advisor', name: 'Repository Advisor' }]);
   for (const [state, label] of [['missing', 'Configuration missing'], ['invalid', 'Invalid configuration'], ['unavailable', 'Configuration evidence unavailable']]) {
     fixture.advisor.state = state;
     assert.match(await (await request('/settings', fixture.session)).text(), new RegExp(label));
   }
+
+  fixture.advisor.state = 'available';
+  const saveStart = fixture.calls.length;
+  const saved = await saveAdvisor('evidence-review', 0);
+  assert.equal(saved.status, 200);
+  assert.deepEqual(await saved.json(), { workflowId: 'evidence-review', revision: 1 });
+  assert.deepEqual(fixture.calls.slice(saveStart).filter(call => call.pathname === '/v1/management/settings')
+    .map(call => [call.operation, call.repositoryId]), [['advisor.get', 42], ['advisor.save', 42]]);
+  const staleSave = await saveAdvisor('advisor', 0);
+  assert.equal(staleSave.status, 409);
+  assert.equal((await staleSave.json()).code, 'advisor_settings_conflict');
+  const changedAdvisor = await (await request('/settings', fixture.session)).text();
+  assert.match(changedAdvisor, /<code>evidence-review<\/code>/);
+  assert.match(changedAdvisor, /Configured and structurally valid/);
+  assert.match(changedAdvisor, /href="\/workflows\/definitions\/evidence-review\/edit"/);
+  const updatedTargets = await (await request(advisorTargetsPath, fixture.session)).json();
+  assert.deepEqual(updatedTargets.targets, [{ kind: 'workflow', id: 'evidence-review', name: 'Evidence Review' }]);
+
+  fixture.advisor.settingsAvailable = false;
+  const unavailableSettingsStart = fixture.calls.length;
+  const unavailableSettings = await (await request('/settings', fixture.session)).text();
+  assert.match(unavailableSettings, /Advisor settings could not be loaded/);
+  assert.doesNotMatch(unavailableSettings, /Repository Advisor|Evidence Review|Configured and structurally valid/);
+  assert.deepEqual(fixture.calls.slice(unavailableSettingsStart).filter(call => call.hostname === 'runtime.example.test')
+    .map(call => call.pathname), ['/v1/management/settings']);
+  const unavailableTargets = await request(advisorTargetsPath, fixture.session);
+  assert.equal(unavailableTargets.status, 502);
+  assert.equal((await unavailableTargets.json()).code, 'runtime_settings_endpoint_unavailable');
+  fixture.advisor.settingsAvailable = true;
 
   const callsBeforeRejections = fixture.calls.length;
   const runnerOperations = '/api/workflow-connections/codex-runner';
@@ -288,6 +348,11 @@ try {
   assert.equal((await post(`${runnerOperations}/test`, fixture.session, 'https://other.example.test', {})).status, 403);
   assert.equal((await post('/api/workflow-connections/adt-runtime/execution-path', undefined, fixture.origin, {})).status, 401);
   assert.equal((await request('/api/diagnostics/repository/validation', fixture.deniedSession)).status, 403);
+  assert.equal((await request(advisorTargetsPath)).status, 401);
+  assert.equal((await request(advisorTargetsPath, fixture.deniedSession)).status, 403);
+  assert.equal((await mutate('PUT', '/api/advisor/settings', undefined, fixture.origin, { workflowId: 'advisor', revision: 1 })).status, 401);
+  assert.equal((await saveAdvisor('advisor', 1, fixture.deniedSession)).status, 403);
+  assert.equal((await saveAdvisor('advisor', 1, fixture.session, 'https://other.example.test')).status, 403);
   assert.ok(fixture.calls.slice(callsBeforeRejections).every(call => call.hostname !== 'runtime.example.test'), 'Rejected operations must not reach Runtime or Runner');
 
   const signOut = await fetch(fixture.origin + '/sign-out', {
@@ -307,6 +372,7 @@ try {
   runtime.resolve();
   revision.resolve();
   management.resolve();
+  advisorSettings.resolve();
   incrementalTree.resolve();
   failingTree.resolve();
   await fixture.worker.dispose();

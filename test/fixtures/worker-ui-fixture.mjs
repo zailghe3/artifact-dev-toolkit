@@ -1,9 +1,12 @@
-import { createCipheriv, createHash, createHmac, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createCipheriv, createHash, createHmac, generateKeyPairSync, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import {
+  OPERATIONAL_SETTINGS_BYTES, OPERATIONAL_SETTINGS_PATH, operationalSettingsCommandSchema, operationalSettingsFailures,
+} from '../../adt-runtime/src/operational-settings-contract.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const require = createRequire(root + '/package.json');
@@ -25,7 +28,11 @@ export async function createFixture(scriptPath, {
   const calls = [];
   const catalogue = { revision: 'c'.repeat(40), fail: false, files: [], blobs: new Map(), treeGate: undefined };
   const runner = { fail: runnerFails };
-  const advisor = { state: advisorState, connectionKey: "research-provider", credentialAvailable: true, commissioned: true };
+  const advisor = { state: advisorState, connectionKey: "research-provider", credentialAvailable: true, commissioned: true,
+    record: { settings: { workflowId: null, override: null }, revision: 0 }, settingsAvailable: true, settingsGate: undefined };
+  const settingsNonces = new Set();
+  const userToken = 'fixture-github-user-token';
+  const deniedToken = 'fixture-github-denied-token';
   const connection = {
     schemaVersion: 1, id: 'research-provider', name: 'Research provider', runtime: 'openai-agents',
     provider: 'openai', model: 'gpt-5', credential: { source: 'adt-vault', secretRef: `sec_${'a'.repeat(43)}` },
@@ -40,6 +47,7 @@ export async function createFixture(scriptPath, {
     edges: [{ id: 'investigate-to-present', source: 'investigate', target: 'present' }],
     limits: { maxStepExecutions: 8 },
   };
+  const alternativeDefinition = { ...advisorDefinition, id: 'evidence-review', name: 'Evidence Review' };
   const advisorAgent = {
     schemaVersion: 2, id: 'research', name: 'Research Agent', description: '', status: 'draft',
     executionPolicy: 'read-only', connectionKey: 'research-provider',
@@ -97,6 +105,44 @@ export async function createFixture(scriptPath, {
           runtimeReleaseRevision: runtimeRelease.releaseRevision,
         });
       }
+      if (hostname === 'runtime.example.test' && pathname === OPERATIONAL_SETTINGS_PATH) {
+        if (!advisor.settingsAvailable) return Response.json({}, { status: 404 });
+        const raw = Buffer.from(await request.arrayBuffer());
+        const nonce = request.headers.get('x-adt-nonce') ?? '';
+        const timestamp = request.headers.get('x-adt-timestamp') ?? '';
+        const protocolVersion = request.headers.get('x-adt-protocol') ?? '';
+        const digest = createHash('sha256').update(raw).digest('base64url');
+        const requestId = createHash('sha256').update(nonce).digest('base64url').slice(0, 32);
+        const fail = code => Response.json({ protocolVersion: 'adt-runtime-v1', ok: false, code, requestId },
+          { status: operationalSettingsFailures[code].status });
+        if (raw.length > OPERATIONAL_SETTINGS_BYTES) return fail('runtime_settings_body_too_large');
+        const canonical = [protocolVersion, request.method, pathname, timestamp, nonce, digest].join('\n');
+        const expected = Buffer.from(createHmac('sha256', runtimeSecret).update(canonical).digest('base64url'));
+        const provided = Buffer.from(request.headers.get('x-adt-signature') ?? '');
+        if (!/^adt-runtime-v\d{1,3}$/.test(protocolVersion) || !/^\d{13}$/.test(timestamp) ||
+          !/^[A-Za-z0-9_-]{16,128}$/.test(nonce) || Math.abs(Date.now() - Number(timestamp)) > 300_000 ||
+          request.headers.get('x-adt-content-sha256') !== digest ||
+          provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+          return fail('runtime_settings_authentication_failed');
+        }
+        if (protocolVersion !== 'adt-runtime-v1') return fail('runtime_settings_protocol_incompatible');
+        if (request.method !== 'POST') return fail('runtime_settings_request_rejected');
+        let command;
+        try { command = operationalSettingsCommandSchema.parse(JSON.parse(raw.toString('utf8'))); }
+        catch { return fail('runtime_settings_request_rejected'); }
+        if (command.repositoryId !== 42 || !['advisor.get', 'advisor.save'].includes(command.operation))
+          return fail('runtime_settings_request_rejected');
+        if (settingsNonces.has(nonce)) return fail('runtime_settings_replay_rejected');
+        settingsNonces.add(nonce);
+        Object.assign(call, { operation: command.operation, repositoryId: command.repositoryId, requestId });
+        if (command.operation === 'advisor.save') {
+          if (command.revision !== advisor.record.revision) return fail('advisor_settings_conflict');
+          advisor.record = { settings: command.settings, revision: command.revision + 1 };
+        } else if (advisor.settingsGate) {
+          await advisor.settingsGate;
+        }
+        return Response.json({ protocolVersion, ok: true, result: advisor.record, requestId });
+      }
       if (hostname === 'runtime.example.test' && pathname === '/v1/management/control') {
         const command = await request.json();
         call.operation = command.operation;
@@ -134,9 +180,11 @@ export async function createFixture(scriptPath, {
         }
       }
       if (hostname === 'api.github.com') {
-        if (fileRuntime && pathname === "/repos/fixture-owner/fixture-repository")
+        if (pathname === "/repos/fixture-owner/fixture-repository") {
+          if (request.headers.get('authorization') !== `Bearer ${userToken}`) return Response.json({}, { status: 404 });
           return Response.json({ id: 42, name: "fixture-repository", owner: { login: "fixture-owner" } });
-        if (fileRuntime && pathname === "/repos/fixture-owner/fixture-repository/installation") return Response.json({ id: 61 });
+        }
+        if (pathname === "/repos/fixture-owner/fixture-repository/installation") return Response.json({ id: 61 });
         if (fileRuntime && pathname.endsWith("/contents/agents/research.agent.json"))
           return file({ ...advisorAgent, connectionKey: "deterministic-test", executionPolicy: undefined });
         if (pathname.endsWith('/access_tokens')) {
@@ -160,11 +208,13 @@ export async function createFixture(scriptPath, {
         }
         if (pathname.endsWith('/contents/workflows')) {
           if (advisor.state === 'unavailable') return Response.json({}, { status: 503 });
-          return Response.json(advisor.state === 'missing' ? [] : [{ name: 'advisor.workflow.json', path: 'workflows/advisor.workflow.json' }]);
+          const ids = advisor.state === 'missing' ? [alternativeDefinition.id] : [advisorDefinition.id, alternativeDefinition.id];
+          return Response.json(ids.map(id => ({ name: `${id}.workflow.json`, path: `workflows/${id}.workflow.json` })));
         }
         if (pathname.endsWith('/contents/workflows/advisor.workflow.json')) {
           return file(advisor.state === 'invalid' ? { invalid: true } : { ...advisorDefinition, executionPolicy: advisor.commissioned ? 'read-only' : undefined });
         }
+        if (pathname.endsWith('/contents/workflows/evidence-review.workflow.json')) return file(alternativeDefinition);
         if (pathname.endsWith('/contents/agents')) return Response.json([{ name: 'research.agent.json', path: 'agents/research.agent.json' }]);
         if (pathname.endsWith('/contents/agents/research.agent.json')) return file({
           ...advisorAgent, connectionKey: advisor.connectionKey, executionPolicy: advisor.commissioned ? 'read-only' : undefined,
@@ -191,11 +241,11 @@ export async function createFixture(scriptPath, {
         repository_owner, repository_name, repository_id, installation_id, authorization_checked_at)
         VALUES (?, 123, 'fixture-user', ?, ?, ?, 'fixture-owner', 'fixture-repository', 42, 61, ?)`)
         .bind(hash, now + 3_600_000, now, state, id === staleSession ? now - 3_600_000 : now).run();
-      if (fileRuntime && id === session) {
+      if (id === session || id === deniedSession) {
         const key = createHmac("sha256", sessionSecret).update("adt-web-session:v1:github-oauth-encryption").digest();
         const iv = randomBytes(12);
         const cipher = createCipheriv("aes-256-gcm", key, iv);
-        const encrypted = Buffer.concat([cipher.update("fixture-github-user-token"), cipher.final(), cipher.getAuthTag()]);
+        const encrypted = Buffer.concat([cipher.update(id === session ? userToken : deniedToken), cipher.final(), cipher.getAuthTag()]);
         await database.prepare(`UPDATE auth_sessions SET encrypted_user_access_token=?,token_iv=?,user_access_token_expires_at=? WHERE id=?`)
           .bind(encrypted.toString("base64"), iv.toString("base64"), now + 3_600_000, hash).run();
       }
