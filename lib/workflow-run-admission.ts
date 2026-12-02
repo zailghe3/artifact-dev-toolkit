@@ -34,7 +34,7 @@ function assertWorkflowReplay(run: WorkflowRun, access: RepositoryAccessContext,
 
 /** Resolve current Git definitions through the same admission boundary for both target types. */
 export async function resolveWorkflowRunSnapshot(access: RepositoryAccessContext, target: ConversationTarget,
-  initialInput: string, idempotencyKey: string, dependencies: Dependencies = {}) {
+  initialInput: string, idempotencyKey: string, dependencies: Dependencies = {}, advisorShortcut?: true) {
   const service = { ...defaults, ...dependencies };
   const repo = service.createWorkflowDefinitionRepository(access);
   const allWorkflows = target.kind === "workflow" ? await repo.listWorkflows() : [];
@@ -49,7 +49,7 @@ export async function resolveWorkflowRunSnapshot(access: RepositoryAccessContext
       edges: [], limits: { maxStepExecutions: 1 },
     }),
   } : allWorkflows.find(item => item.definition.id === target.id);
-  if (!versioned) throw new Error("missing_workflow");
+  if (!versioned) throw new Error(advisorShortcut ? "advisor_workflow_missing" : "missing_workflow");
 
   const composed = composeVersionedWorkflowV2(versioned, allWorkflows), definition = composed.workflow;
   const versions = single ? [single] : await Promise.all([...new Set(workflowAgentReferences(definition))].map(agentId => repo.getAgent(agentId)));
@@ -58,7 +58,7 @@ export async function resolveWorkflowRunSnapshot(access: RepositoryAccessContext
   const agentSnapshots = Object.fromEntries(agents.map(item => [item.definition.id, item.definition]));
   const policySources = { workflowId: versioned.definition.id, semanticWorkflowSnapshot: versioned.definition,
     compositionSnapshot: composed.composition, agentSnapshots };
-  assertWorkflowPolicyCommissioned(policySources);
+  assertWorkflowPolicyCommissioned(policySources, advisorShortcut);
   const policy = requiredExecutionPolicy(policySources);
   const catalog = policy ? undefined : await service.readCodexRunnerCatalog(access.repositoryId);
   const identities = policy ? await service.listWorkflowConnectionIdentityDescriptors(access)
@@ -122,18 +122,18 @@ export async function launchWorkflowRun(access: RepositoryAccessContext, body: W
   }
 }
 
-export async function launchConversationTurn(access: RepositoryAccessContext, submission: ConversationSubmission, dependencies: Dependencies = {}) {
+export async function launchConversationTurn(access: RepositoryAccessContext, submission: ConversationSubmission, dependencies: Dependencies = {}, advisorShortcut?: true) {
   const service = { ...defaults, ...dependencies };
   const scope = workflowRepositoryContext(access);
   const prepared = await service.workflowRuntimeCommand<ConversationPreparation>({
-    operation: "conversations.prepare", repositoryId: scope.repositoryId, scope, submission,
+    operation: "conversations.prepare", repositoryId: scope.repositoryId, scope, submission, advisorShortcut,
     ...(submission.fork ? { historicalContext: true } : {}),
   });
   if (prepared && "replay" in prepared) return prepared;
   if (submission.fork && !prepared) throw new Error("conversation_runtime_unavailable");
   if (prepared) await authorizeHistoricalGitReferences(access, prepared.historicalGitReferences);
-  const run = await resolveWorkflowRunSnapshot(access, submission.target, submission.message, conversationRunKey(submission), dependencies);
+  const run = await resolveWorkflowRunSnapshot(access, submission.target, submission.message, conversationRunKey(submission), dependencies, advisorShortcut && !submission.after && !submission.fork ? true : undefined);
   const references = await resolveGitReferences(access, (submission.references ?? []).filter(isGitReference));
   return (await service.getWorkflowRunStorage(access.repositoryId)).createConversationRun(run, submission, access.githubId,
-    references.length ? references : undefined, prepared?.historicalGitReferences);
+    references.length ? references : undefined, prepared?.historicalGitReferences, advisorShortcut);
 }

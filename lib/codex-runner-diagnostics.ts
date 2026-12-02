@@ -51,7 +51,11 @@ async function collectEnvironmentDiagnostics(client: RunnerDiagnosticClient, env
 }
 
 function connectionFrom(capabilities: RunnerCapabilityObservation, authentication: RunnerObservation<RunnerAuthStatus>): SafeCodexConnectionStatus {
-  if (capabilities.state === "unavailable") return capabilities.reason === "update-required" ? { state: "update-required", label: "Runner update required" } : { state: "unavailable", label: "Runner unavailable" };
+  if (capabilities.state === "unavailable") {
+    if (capabilities.failure?.category === "configuration_missing") return { state: "configuration-missing", label: "Runner configuration missing or invalid" };
+    if (capabilities.reason === "update-required") return { state: "update-required", label: "Runner update required" };
+    return { state: "unavailable", label: "Runner unavailable" };
+  }
   const value = capabilities.value, compatibility = evaluateRunnerCompatibility(value);
   if (!value.codexAvailable) return { state: "unavailable", label: "Runner unavailable", capabilities: value, compatibility };
   if (!value.deviceAuth) return { state: "update-required", label: "Runner update required", capabilities: value, compatibility };

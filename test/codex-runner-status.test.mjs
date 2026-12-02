@@ -24,6 +24,53 @@ async function probe(fetcher){
  return{status,log:JSON.parse(serialized)};
 }
 
+test("Runner clients agree on the endpoint and Access header boundary", async () => {
+ const { CodexRunnerWorkflowGateway } = await import("../lib/codex-runner-workflow-gateway.ts");
+ const endpoint = "http://codex-runner-controller:8789";
+ const internal = { ...configuration, baseUrl: endpoint, transport: "swarm-internal" };
+ const observed = [];
+ const fetcher = async (url, options) => {
+  observed.push({ url: String(url), redirect: options.redirect, headers: new Headers(options.headers) });
+  return Response.json({ connected: true });
+ };
+ await new CodexRunnerClient(internal, fetcher).authStatus();
+ await new CodexRunnerWorkflowGateway(internal, fetcher).publish({ environmentKey: "repo", taskId: "task", credential: "git-fixture",
+  message: "Test", expectedRepository: { owner: "owner", repo: "repo", baseBranch: "main" } });
+ assert.deepEqual(observed.map(item => item.url), [endpoint + "/v1/auth/status", endpoint + "/v1/repositories/publish"]);
+ for (const request of observed) {
+  assert.equal(request.redirect, "manual");
+  assert.equal(request.headers.get("x-codex-runner-secret"), configuration.sharedSecret);
+  assert.equal(request.headers.has("cf-access-client-id"), false);
+  assert.equal(request.headers.has("cf-access-client-secret"), false);
+ }
+ for (const unsafe of [
+  { ...internal, transport: undefined },
+  { ...internal, transport: "invalid" },
+  { ...internal, sharedSecret: "" },
+  { ...internal, baseUrl: "https://codex-runner-controller:8789" },
+  { ...internal, baseUrl: "http://127.0.0.1:8789" },
+  { ...internal, baseUrl: "http://codex-runner-controller.evil.test:8789" },
+  { ...internal, baseUrl: "http://user@codex-runner-controller:8789" },
+  { ...internal, baseUrl: "http://codex-runner-controller:9999" },
+  ...["?", "#", "/v1", "/%2e", "/x/..", "/?a=1"].map(suffix => ({ ...internal, baseUrl: endpoint + suffix })),
+  { ...configuration, accessClientSecret: undefined },
+ ]) {
+  assert.throws(() => new CodexRunnerClient(unsafe, fetcher), { category: "configuration_missing" });
+  await assert.rejects(new CodexRunnerWorkflowGateway(unsafe, fetcher).get("a".repeat(48)), { code: "connection_unavailable" });
+ }
+ assert.equal(observed.length, 2);
+ const redirection = [];
+ const redirect = async (url, options) => {
+  redirection.push({ url: String(url), method: options.method });
+  return new Response(null, { status: 307, headers: { location: "https://other.example/secret" } });
+ };
+ await assert.rejects(new CodexRunnerClient(internal, redirect).authStatus(), { category: "invalid_response" });
+ await assert.rejects(new CodexRunnerWorkflowGateway(internal, redirect).publish({ environmentKey: "repo", taskId: "task",
+  credential: "git-fixture", message: "Test", expectedRepository: { owner: "owner", repo: "repo", baseBranch: "main" } }),
+ { code: "invalid_response", ambiguous: true });
+ assert.deepEqual(redirection.map(item => item.url), [endpoint + "/v1/auth/status", endpoint + "/v1/repositories/publish"]);
+});
+
 test("logs a safe category for an access rejection of unverified origin",async()=>{
  const {status,log}=await probe(async()=>new Response("response-body-sentinel",{status:403,headers:{"cf-ray":"ray-id"}}));
  assert.deepEqual(log,{event:"codex_runner_status_failed",stage:"capabilities",category:"access_denied"});

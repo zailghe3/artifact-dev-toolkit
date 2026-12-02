@@ -12,23 +12,20 @@ services:
       ADT_RUNTIME_ROOT_KEY_FILE: /runtime-keys/root.json
       ADT_RUNTIME_OLLAMA_ALLOWED_BASE_URLS: ""
       ADT_RUNTIME_WORKER_URL: https://adt.pouchet.net
-      CODEX_RUNNER_BASE_URL: https://cr.pouchet.net
-      CODEX_RUNNER_ACCESS_CLIENT_ID_FILE: /run/secrets/adt_runner_access_client_id
-      CODEX_RUNNER_ACCESS_CLIENT_SECRET_FILE: /run/secrets/adt_runner_access_client_secret
-      CODEX_RUNNER_SHARED_SECRET_FILE: /run/secrets/adt_runner_shared_secret
+      CODEX_RUNNER_TRANSPORT: swarm-internal
+      CODEX_RUNNER_BASE_URL: http://codex-runner-controller:8789
+      CODEX_RUNNER_SHARED_SECRET_FILE: /run/secrets/Codex_Runner_Shared_Secret
       ADT_TOOL_APPROVERS: ""
       ADT_TOOL_OPERATORS: ""
       ADT_TOOL_POLICY_ADMINS: ""
     secrets:
       - adt_runtime_auth
-      - adt_runner_access_client_id
-      - adt_runner_access_client_secret
-      - adt_runner_shared_secret
+      - Codex_Runner_Shared_Secret
       - source: ADT_Runtime_Postgres_Password
         uid: "1000"
         gid: "1000"
         mode: 0400
-    networks: [ingress, database]
+    networks: [ingress, database, adt-runtime-runner-private]
     volumes:
       - runtime-keys:/runtime-keys
     healthcheck:
@@ -46,11 +43,11 @@ services:
         reservations: {cpus: "0.25", memory: 256M}
 secrets:
   adt_runtime_auth: {external: true}
-  adt_runner_access_client_id: {external: true}
-  adt_runner_access_client_secret: {external: true}
-  adt_runner_shared_secret: {external: true}
+  Codex_Runner_Shared_Secret: {external: true}
   ADT_Runtime_Postgres_Password: {external: true}
 networks:
+  # Create and verify the encrypted overlay before deploying this stack.
+  adt-runtime-runner-private: {external: true}
   ingress: {external: true, name: replace-with-ingress-network}
   database: {external: true, name: replace-with-existing-private-postgres-overlay}
 volumes:

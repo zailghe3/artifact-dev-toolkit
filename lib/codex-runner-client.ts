@@ -1,5 +1,6 @@
 import "server-only";
 import {readResponseJson,ResponseJsonError} from "./bounded-json.ts";
+import { runnerTransportFromEnvironment, validateRunnerTransport, type CodexRunnerTransportConfiguration } from "./codex-runner-transport.ts";
 import { classifyTransportException } from "./safe-transport-exception.ts";
 import { jobFailureReasons, parseRunnerJobDiagnostic, readRunnerFailureEvidence, type JobFailureReason, type RunnerFailureEvidence, type RunnerJobDiagnostic } from "../codex-runner/src/runner-failure-contract.ts";
 import {EXPECTED_RUNNER_RELEASE} from "./codex-runner-release";
@@ -15,7 +16,7 @@ export type RunnerOperationError="backup_inventory_unavailable"|"workflow_resour
 export type DeviceAuthFailureReason="chatgpt_login_disabled"|"device_auth_not_enabled"|"device_auth_upstream_forbidden"|"device_auth_rate_limited"|"device_auth_upstream_unavailable"|"device_auth_upstream_rejected"|"device_auth_transport_error"|"device_auth_ca_configuration"|"device_auth_http_client_configuration"|"device_auth_internal"|"device_auth_unknown";
 export type RunnerFailureDetails=RunnerFailureEvidence&{deviceAuthReason?:DeviceAuthFailureReason};
 export class CodexRunnerError extends Error{readonly category:RunnerErrorCategory;readonly transport?:RunnerTransportReason;readonly runnerCode?:RunnerOperationError;readonly details:RunnerFailureDetails;constructor(category:RunnerErrorCategory,transport?:RunnerTransportReason,runnerCode?:RunnerOperationError,details:RunnerFailureDetails={}){super(category);this.category=category;this.transport=transport;this.runnerCode=runnerCode;this.details=details}}
-export interface CodexRunnerConfiguration{baseUrl:string;accessClientId:string;accessClientSecret:string;sharedSecret:string;production:boolean;timeoutMs?:number}
+export interface CodexRunnerConfiguration extends CodexRunnerTransportConfiguration {production:boolean;timeoutMs?:number}
 interface RunnerCapabilitiesBase{protocolVersion:number;runnerVersion:string;codexAvailable:boolean;deviceAuth:boolean;jobExecution:boolean;conversationContinuation?:boolean}
 export interface LegacyRunnerCapabilities extends RunnerCapabilitiesBase{releaseMetadata:"legacy"}
 export interface CurrentRunnerCapabilities extends RunnerCapabilitiesBase{releaseMetadata:"current";runnerRevision:number;codexVersion:string}
@@ -88,14 +89,18 @@ function accessLogin(response:Response,base:URL){
 }
 
 export function readCodexRunnerConfiguration(environment:Record<string,string|undefined>=process.env):CodexRunnerConfiguration{
- const values=[environment.CODEX_RUNNER_BASE_URL,environment.CODEX_RUNNER_ACCESS_CLIENT_ID,environment.CODEX_RUNNER_ACCESS_CLIENT_SECRET,environment.CODEX_RUNNER_SHARED_SECRET];
- if(values.every(v=>!v))throw new CodexRunnerError("configuration_missing");if(values.some(v=>!v))throw new CodexRunnerError("configuration_missing");
- return{baseUrl:values[0]!,accessClientId:values[1]!,accessClientSecret:values[2]!,sharedSecret:values[3]!,production:environment.NODE_ENV==="production"};
+ const configuration = { ...runnerTransportFromEnvironment(environment), production: environment.NODE_ENV === "production" };
+ try { validateRunnerTransport(configuration); }
+ catch { throw new CodexRunnerError("configuration_missing"); }
+ return configuration;
 }
 function requiredString(value:unknown){return typeof value==="string"&&value.length>0?value:undefined}
 export class CodexRunnerClient{
- private readonly baseUrl:URL;private readonly configuration:CodexRunnerConfiguration;private readonly fetcher:typeof fetch;
- constructor(configuration:CodexRunnerConfiguration,fetcher:typeof fetch=fetch){this.configuration=configuration;this.fetcher=fetcher;this.baseUrl=new URL(configuration.baseUrl);if(configuration.production&&this.baseUrl.protocol!=="https:")throw new CodexRunnerError("configuration_missing");}
+ private readonly transport: ReturnType<typeof validateRunnerTransport>;
+ constructor(private readonly configuration: CodexRunnerConfiguration, private readonly fetcher: typeof fetch = fetch, private readonly requestId?: string) {
+  try { this.transport = validateRunnerTransport(configuration); }
+  catch { throw new CodexRunnerError("configuration_missing"); }
+ }
  private async request(path:string,method="GET",timeoutMs=this.configuration.timeoutMs??DEFAULT_RUNNER_TIMEOUT_MS,maxResponseBytes=MAX_RESPONSE_BYTES,allowNotFound=false,payload?:unknown,externalSignal?:AbortSignal){
   const controller=new AbortController();let timedOut=false;
   const onExternalAbort=()=>controller.abort();
@@ -110,14 +115,13 @@ export class CodexRunnerClient{
   try{
    let response:Response;
    try{
-    response=await this.fetcher(new URL(path,this.baseUrl),{method,headers:{accept:"application/json","content-type":"application/json",
-     "CF-Access-Client-Id":this.configuration.accessClientId,"CF-Access-Client-Secret":this.configuration.accessClientSecret,
-     "X-Codex-Runner-Secret":this.configuration.sharedSecret,"X-ADT-Runner-Diagnostics":"1","X-ADT-Runner-Evidence":"1"},
+    response=await this.fetcher(new URL(path,this.transport.endpoint),{method,headers:{...this.transport.headers,"X-ADT-Runner-Evidence":"1",
+     ...(this.requestId ? {"X-ADT-Request-ID":this.requestId} : {})},
      ...(payload===undefined?{}:{body:JSON.stringify(payload)}),signal:controller.signal,redirect:"manual"});
    }catch(error){throw transportFailure(error)}
    if(response.status>=300&&response.status<400){
     void response.body?.cancel().catch(()=>undefined);
-    throw new CodexRunnerError(accessLogin(response,this.baseUrl)?"access_denied":"invalid_response");
+    throw new CodexRunnerError(this.transport.mode==="https"&&accessLogin(response,this.transport.endpoint)?"access_denied":"invalid_response");
    }
    if(allowNotFound&&response.status===404){
     void response.body?.cancel().catch(()=>undefined);
@@ -127,7 +131,7 @@ export class CodexRunnerClient{
    try{value=await readResponseJson(response,maxResponseBytes)}
    catch(error){
     if(controller.signal.aborted)throw transportFailure(error);
-    const category=response.status===401||response.status===403?"access_denied":response.ok?"invalid_response":"runner_unavailable";
+    const category=(response.status===401||response.status===403)?this.transport.mode==="swarm-internal"?"runner_unauthorized":"access_denied":response.ok?"invalid_response":"runner_unavailable";
     const failureCause=error instanceof ResponseJsonError?
      error.causeCode==="response_too_large"?"runner_response_too_large":
       error.causeCode==="response_body_unreadable"?"runner_response_body_unreadable":"runner_response_json_invalid":
@@ -139,7 +143,7 @@ export class CodexRunnerClient{
     const wire=value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:{};
     const runnerCode=typeof wire.error==="string"&&SAFE_RUNNER_ERRORS.has(wire.error as RunnerOperationError)?
      wire.error as RunnerOperationError:undefined;
-    const category=response.status===401||response.status===403?wire.error==="unauthorized"?"runner_unauthorized":"access_denied":"runner_unavailable";
+    const category=response.status===401||response.status===403?wire.error==="unauthorized"||this.transport.mode==="swarm-internal"?"runner_unauthorized":"access_denied":"runner_unavailable";
     throw new CodexRunnerError(category,undefined,runnerCode,runnerFailureDetails(wire));
    }
    return value;
@@ -183,4 +187,6 @@ export class CodexRunnerClient{
  async startDeviceAuth():Promise<RunnerDeviceCeremony>{const value=await this.request("/v1/auth/device/start","POST") as Partial<RunnerDeviceCeremony>;if(!requiredString(value.loginId)||!requiredString(value.verificationUrl)||!requiredString(value.userCode))throw new CodexRunnerError("invalid_response");try{const url=new URL(value.verificationUrl!);if(url.protocol!=="https:"||!(url.hostname==="openai.com"||url.hostname.endsWith(".openai.com")))throw new Error()}catch{throw new CodexRunnerError("invalid_response")}return value as RunnerDeviceCeremony}
  async logout(){await this.request("/v1/auth/logout","POST");return{connected:false as const}}
 }
-export function getCodexRunnerClient(environment:Record<string,string|undefined>=process.env){return new CodexRunnerClient(readCodexRunnerConfiguration(environment))}
+export function getCodexRunnerClient(environment: Record<string, string | undefined>, fetcher?: typeof fetch, requestId?: string) {
+ return new CodexRunnerClient(readCodexRunnerConfiguration(environment), fetcher, requestId);
+}

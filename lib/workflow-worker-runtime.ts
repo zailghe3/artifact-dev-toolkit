@@ -1,3 +1,4 @@
+import { runnerTransportFromEnvironment, type RunnerTransportEnvironment } from "./codex-runner-transport.ts";
 import { appendDocumentContext, runFileInputs } from "./file-execution.ts";
 import type { ProviderImage, RunFileAuthority } from "../adt-runtime/src/file-contract.ts";
 import type { PostgresWorkflowDatabase } from "../adt-runtime/src/workflow-database.ts";
@@ -43,10 +44,10 @@ export function createWorkflowExecutionConnectionResolver(env:WorkflowExecutionE
  return (key:string,snapshot?:ConnectionDescriptor):Promise<ResolvedConnection>=>snapshot?resolveAuthenticationForExecution(requireProviderConnectionType(snapshot.adapter),()=>resolveApiKeySnapshotCredential(key,snapshot,vault),()=>import("./work-iq-auth.ts").then(({resolveWorkIqConnection})=>resolveWorkIqConnection(key,snapshot,vault))):Promise.reject(new Error("connection_unavailable"));
 }
 
-function executionComposition(env:WorkflowExecutionEnvironment,sourceBranch?:string,injectedVault?:D1ProviderCredentialVault,guided?:{expectedSourceRevision:string;expectedBaseRevision?:string;guidedConversationRef?:string}){const resolveProviderConnection=createWorkflowExecutionConnectionResolver(env,injectedVault),runtimeEnv=env as unknown as Record<string,string|undefined>,runtimes=createAgentRuntimeRegistry(undefined,createWorkflowADTRuntimeConfiguration(runtimeEnv)),resolveConnectionForRun=(key:string,snapshot?:ConnectionDescriptor)=>key==="deterministic-test"?Promise.resolve(resolveConnection(key,env as unknown as Record<string,string|undefined>)):key==="codex-primary"?Promise.resolve({...codexRunnerDescriptor(true),serverConfiguration:{baseUrl:(env.CODEX_RUNNER_BASE_URL??""),accessClientId:(env.CODEX_RUNNER_ACCESS_CLIENT_ID??""),accessClientSecret:(env.CODEX_RUNNER_ACCESS_CLIENT_SECRET??""),sharedSecret:(env.CODEX_RUNNER_SHARED_SECRET??"")},...(sourceBranch||guided?{privateOptions:{sourceBranch,...guided}}:{})}):resolveProviderConnection(key,snapshot);return{runtimes,resolveConnectionForRun,runtimeEnv}}
+function executionComposition(env:WorkflowExecutionEnvironment,sourceBranch?:string,injectedVault?:D1ProviderCredentialVault,guided?:{expectedSourceRevision:string;expectedBaseRevision?:string;guidedConversationRef?:string},runnerFetcher?:typeof fetch){const resolveProviderConnection=createWorkflowExecutionConnectionResolver(env,injectedVault),runtimeEnv=env as unknown as Record<string,string|undefined>,runtimes=createAgentRuntimeRegistry(undefined,createWorkflowADTRuntimeConfiguration(runtimeEnv)),resolveConnectionForRun=(key:string,snapshot?:ConnectionDescriptor)=>key==="deterministic-test"?Promise.resolve(resolveConnection(key,env as unknown as Record<string,string|undefined>)):key==="codex-primary"?Promise.resolve({...codexRunnerDescriptor(true),serverConfiguration:{...runnerTransportFromEnvironment(env),fetcher:runnerFetcher},...(sourceBranch||guided?{privateOptions:{sourceBranch,...guided}}:{})}):resolveProviderConnection(key,snapshot);return{runtimes,resolveConnectionForRun,runtimeEnv}}
 
-export function cancelRuntimeWorkflow(env:WorkflowExecutionEnvironment,detail:RunDetail,storage:D1WorkflowRunStorage,vault:D1ProviderCredentialVault){
- const {runtimes,resolveConnectionForRun}=executionComposition(env,undefined,vault);
+export function cancelRuntimeWorkflow(env:WorkflowExecutionEnvironment,detail:RunDetail,storage:D1WorkflowRunStorage,vault:D1ProviderCredentialVault,runnerFetcher?:typeof fetch){
+ const {runtimes,resolveConnectionForRun}=executionComposition(env,undefined,vault,undefined,runnerFetcher);
  return cancelDurableWorkflow({detail,storage,runtimes,resolveConnection:resolveConnectionForRun});
 }
 
@@ -56,16 +57,13 @@ export function validateManagedContinuationAssociation(row:ManagedContinuationAs
 const managedTaskId=async(runId:string,stepId:string,iteration:number)=>{const bytes=new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(`${runId}:${stepId}:${iteration}`)));return[...bytes].slice(0,16).map(value=>value.toString(16).padStart(2,"0")).join("")};
 export async function reconcileManagedPullRequestAssociation(database:WorkflowD1Database,detail:RunDetail,publishNodeId:string,sourceNodeId:string){const source=detail.attempts.filter(value=>value.stepId===sourceNodeId&&value.status==="succeeded").at(-1),context=source?detail.run.managedCodeRepositoryContexts?.[source.agentId]:undefined;if(!context||!source?.providerTaskId)return undefined;const row=await database.prepare("SELECT runner_job_id,repository_task_id,repository_id,installation_id,owner,repository,base_branch,head_branch,commit_sha,pull_request_number,pull_request_url,draft,publication_created,state FROM workflow_managed_pull_requests WHERE run_id=? AND step_id=?").bind(detail.run.id,publishNodeId).first<ManagedPrAssociation>();if(!row)return undefined;const expectedTask=await managedTaskId(detail.run.id,sourceNodeId,source.iteration),expectedUrl=`https://github.com/${context.owner}/${context.repository}/pull/${row.pull_request_number}`;if(row.runner_job_id!==source.providerTaskId||row.repository_task_id!==expectedTask||row.repository_id!==context.repositoryId||row.installation_id!==context.installationId||row.owner!==context.owner||row.repository!==context.repository||row.base_branch!==context.baseBranch||!/^adt\/codex\/[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(row.head_branch)||!/^[a-f0-9]{40}$/.test(row.commit_sha)||!Number.isSafeInteger(row.pull_request_number)||row.pull_request_number<1||row.pull_request_url!==expectedUrl||![0,1].includes(row.draft)||![0,1].includes(row.publication_created)||!['open','closed'].includes(row.state))throw new Error("invalid_managed_pr_association");return{outputText:JSON.stringify({pullRequestNumber:row.pull_request_number,pullRequestUrl:row.pull_request_url,headBranch:row.head_branch,commitSha:row.commit_sha,draft:row.draft===1,created:row.publication_created===1}),url:row.pull_request_url}}
 
-export type WorkflowExecutionEnvironment={
+export type WorkflowExecutionEnvironment = RunnerTransportEnvironment & {
  AUTH_SESSIONS_DB?:unknown;
  WORKFLOW_PROVIDER_SECRET_ENCRYPTION_KEY?:string;
- CODEX_RUNNER_BASE_URL?:string;
- CODEX_RUNNER_ACCESS_CLIENT_ID?:string;
- CODEX_RUNNER_ACCESS_CLIENT_SECRET?:string;
- CODEX_RUNNER_SHARED_SECRET?:string;
 };
 type WorkflowNodeDependencies={
  database:WorkflowD1Database;
+ runnerFetcher?:typeof fetch;
  suspendedRunMs?:number;
  vault:D1ProviderCredentialVault;
  nativeData?:Parameters<typeof executeJournaledWorkflowAgent>[0]["nativeData"];
@@ -117,8 +115,7 @@ export async function executeWorkflowGraphNode(env:WorkflowExecutionEnvironment,
    access:{owner:context.owner,repo:context.repository,repositoryId:context.repositoryId,installationId:context.installationId,
     login:"workflow",githubId:0,checkedAt:Date.now(),ok:true,installationCredentialProvider:async()=>{throw new Error("unused")}},
    database,credentialProvider:dependencies?.managedCredential?capability=>dependencies.managedCredential!(detail.run,node.config.sourceNodeId,capability):undefined,
-   runner:{baseUrl:env.CODEX_RUNNER_BASE_URL??"",accessClientId:env.CODEX_RUNNER_ACCESS_CLIENT_ID??"",
-    accessClientSecret:env.CODEX_RUNNER_ACCESS_CLIENT_SECRET??"",sharedSecret:env.CODEX_RUNNER_SHARED_SECRET??""}});
+   runner:runnerTransportFromEnvironment(env),runnerFetcher:dependencies?.runnerFetcher});
  }catch(error){return failPublication(managedPublicationFailure(error,"preparation"),active)}
  const output=JSON.stringify({pullRequestNumber:result.number,pullRequestUrl:result.url,headBranch:result.branch,
   commitSha:result.commitSha,draft:result.draft,created:result.created});
@@ -134,7 +131,7 @@ export async function executeWorkflowGraphNode(env:WorkflowExecutionEnvironment,
       if(sourceBranch||conversation||continuation)throw new ConversationUnavailableError();
       guided={expectedSourceRevision:lineage.baseline};
     }
-  }catch(error){if(!(error instanceof ConversationUnavailableError)&&!(error instanceof Error&&["invalid_managed_continuation","conversation_source_incompatible"].includes(error.message)))throw error;let active=attempt;if(active.status==="pending"){const claim=await storage.claimGraphNode(scope.runId,scope.nodeId,inputText,scope.activationId);active=claim.attempt}if(active.status==="starting")await storage.failStep(scope.runId,scope.nodeId,active.iteration,active.attempt,{category:"conversation_unavailable",safeMessage:CONVERSATION_UNAVAILABLE_MESSAGE,retryable:false});await storage.recordGraphFailure(scope.runId,"conversation_unavailable",CONVERSATION_UNAVAILABLE_MESSAGE);return{state:"failed" as const,safeMessage:CONVERSATION_UNAVAILABLE_MESSAGE}}}const composition=executionComposition(env,sourceBranch,dependencies?.vault,guided),agent=node.blockType==="agent"?detail.run.agentSnapshots[node.config.agentId]:undefined;
+  }catch(error){if(!(error instanceof ConversationUnavailableError)&&!(error instanceof Error&&["invalid_managed_continuation","conversation_source_incompatible"].includes(error.message)))throw error;let active=attempt;if(active.status==="pending"){const claim=await storage.claimGraphNode(scope.runId,scope.nodeId,inputText,scope.activationId);active=claim.attempt}if(active.status==="starting")await storage.failStep(scope.runId,scope.nodeId,active.iteration,active.attempt,{category:"conversation_unavailable",safeMessage:CONVERSATION_UNAVAILABLE_MESSAGE,retryable:false});await storage.recordGraphFailure(scope.runId,"conversation_unavailable",CONVERSATION_UNAVAILABLE_MESSAGE);return{state:"failed" as const,safeMessage:CONVERSATION_UNAVAILABLE_MESSAGE}}}const composition=executionComposition(env,sourceBranch,dependencies?.vault,guided,dependencies?.runnerFetcher),agent=node.blockType==="agent"?detail.run.agentSnapshots[node.config.agentId]:undefined;
 const adapter=agent && detail.run.connectionSnapshots[agent.connectionKey]?.adapter;
 const fileAuthority={runId:scope.runId,nodeId:scope.nodeId,generation:scope.workflowGeneration};
 const attachments=agent && database.dialect==="postgres" ? await runFileInputs(database as PostgresWorkflowDatabase,scope.runId,scope.nodeId) : [];

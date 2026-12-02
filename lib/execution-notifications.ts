@@ -1,3 +1,4 @@
+import { ADVISOR_WORKFLOW_ID } from "../adt-runtime/src/conversation-contract.ts";
 import type { PostgresWorkflowDatabase } from "../adt-runtime/src/workflow-database.ts";
 import type { ExecutionNotification, NotificationPage, NotificationUpdate } from "../adt-runtime/src/execution-notification-contract.ts";
 import { hasToolRole } from "./agent-tool-roles.ts";
@@ -35,14 +36,15 @@ export class ExecutionNotifications {
             ELSE false END AS resolved,
           c.id AS "conversationId", CASE WHEN c.id IS NOT NULL THEN t.id END AS "turnId",
           CASE WHEN a.interaction_version IS NOT NULL THEN a.request_id END AS "sectionId",
-          COALESCE(c.target_kind='workflow' AND c.target_id='advisor',false) AS advisor
+          COALESCE(c.target_kind='workflow' AND c.target_id=COALESCE(settings.settings_json->>'workflowId',?),false) AS advisor
         FROM visible n JOIN workflow_runs r ON r.id=n.run_id
         LEFT JOIN execution_notification_reads state ON state.notification_id=n.id AND state.user_id=?
         LEFT JOIN workflow_approvals a ON n.kind='human-review' AND a.request_id=n.subject_id
         LEFT JOIN agent_tool_approvals tool ON n.kind='tool-review' AND tool.id=n.subject_id
         LEFT JOIN conversation_turns t ON t.run_id=n.run_id
         LEFT JOIN conversations c ON c.id=t.conversation_id AND c.deleted_at IS NULL
-        ORDER BY n.id DESC`).bind(...scope, before ?? Number.MAX_SAFE_INTEGER, this.actor.githubId).all<ExecutionNotification>(),
+        LEFT JOIN advisor_settings settings ON settings.repository_id=n.repository_id
+        ORDER BY n.id DESC`).bind(...scope, before ?? Number.MAX_SAFE_INTEGER, ADVISOR_WORKFLOW_ID, this.actor.githubId).all<ExecutionNotification>(),
       this.db.prepare(`SELECT count(*) AS total FROM (SELECT n.id ${source} AND NOT EXISTS
         (SELECT 1 FROM execution_notification_reads s WHERE s.notification_id=n.id AND s.user_id=?) LIMIT 1000) unread`)
         .bind(...scope, this.actor.githubId).first<{ total: number }>(),

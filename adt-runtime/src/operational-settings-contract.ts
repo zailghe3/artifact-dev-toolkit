@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ADVISOR_WORKFLOW_ID } from "./conversation-contract.ts";
 
 const id = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80);
 export const operationalIdempotencyKeySchema = z.string().regex(/^[A-Za-z0-9._:-]{8,128}$/);
@@ -19,6 +20,11 @@ export const advisorSettingsRecordSchema = z.object({
   revision: z.number().int().min(0).max(maxAdvisorRevision),
 }).strict();
 export type AdvisorSettings = z.infer<typeof advisorSettingsSchema>;
+export type AdvisorSettingsRecord = z.infer<typeof advisorSettingsRecordSchema>;
+
+export function selectedAdvisorWorkflowId(settings: AdvisorSettings) {
+  return settings.workflowId ?? ADVISOR_WORKFLOW_ID;
+}
 
 export const codexEnvironmentInputSchema = z.object({
   key: id,

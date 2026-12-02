@@ -45,7 +45,7 @@ import {REDEPLOY_CAPABILITY,REDEPLOY_PATH,redeployAvailable,requestRedeploy,type
 export const RUNTIME_INBOUND_REQUEST_TIMEOUT_MS=60_000,RUNTIME_HEADERS_TIMEOUT_MS=10_000,RUNTIME_EXECUTION_RESPONSE_TIMEOUT_MS=150_000;
 type Logger=(event:Record<string,unknown>)=>void;
 export type AdrianRuntimeLifecycle=Pick<typeof adrian,"init"|"shutdown"|"getHandler"|"getWebSocketClient">;
-type RuntimeApplication={store(command:RuntimeControlCommand):Promise<unknown>;start():void;stop():Promise<void>};
+type RuntimeApplication={store(command:RuntimeControlCommand,requestId?:string):Promise<unknown>;start():void;stop():Promise<void>};
 type ApplicationFactory=(options:{pool:Pool;files:FileService;rootKey:RuntimeRootKey;activeKeyVersion:number;env:Record<string,string|undefined>;onError(stage:string,evidence?:{runId?:string;cause?:string}):void})=>RuntimeApplication;
 type Options={files?:FileService;responseStreams?:ResponseStreams;control?:RuntimeApplication["store"];recordManagementNonce?:(nonce:string,timestamp:number)=>Promise<boolean>;operateSettings?:(command:OperationalSettingsCommand)=>Promise<unknown>;operationalDatabaseReady?:()=>Promise<boolean>;ollamaAllowedBaseUrls?:string;host:string;port:number;authSecret:string;privateKeyPem:string;revision:string;factories?:Partial<Factories>;providerHttp?:ProviderHttpDependencies;mcpFetcher?:NetworkFetch;mcpResolver?:McpNetworkDependencies["resolve"];redeployFetcher?:typeof fetch;redeploy?:RedeployConfiguration;now?:()=>number;logger?:Logger;adrianRuntime?:AdrianRuntimeLifecycle;adrianProbe?:typeof probeAdrianControlChannel};
 type ErrorCode="runtime_authentication_failed"|"invalid_request"|"credential_invalid"|"unsupported_operation"|"protocol_incompatible"|"capability_unavailable"|"runtime_unavailable"|"execution_failed"|"adrian_initialization_failed"|"adrian_policy_unavailable";
@@ -119,7 +119,7 @@ export async function createRuntimeServer(options:Options){
    if(!progress.noncePersisted)return finish(401,"nonce","authentication_failed",{ok:false,code:"runtime_authentication_failed",cause:"replay_rejected"});
    progress.accepted=true;
    progress.dispatched=true;
-   try{return finish(200,"complete","ok",{ok:true,result:await options.control(command)??null})}
+   try{return finish(200,"complete","ok",{ok:true,result:await options.control(command,requestId)??null})}
    catch(value){
     const execution=value instanceof Error&&"executionEvidence" in value?executionFailureEvidenceSchema.safeParse(value.executionEvidence).data:undefined;
     const storageCause=postgresFailureCause(value);
@@ -343,6 +343,9 @@ async function main() {
  const optional = (name: string) => {
   try { return secretValue(name); } catch { return undefined; }
  };
+ const runnerAccess = (name: string) =>
+  process.env.CODEX_RUNNER_TRANSPORT === "swarm-internal" ? undefined
+   : optional(name) ?? (process.env[name] !== undefined || process.env[`${name}_FILE`] !== undefined ? "" : undefined);
  const redeploy: RedeployConfiguration = {
   runtime: optional("ADT_RUNTIME_REDEPLOY_WEBHOOK"),
   controller: optional("CODEX_RUNNER_CONTROLLER_REDEPLOY_WEBHOOK"),
@@ -377,8 +380,8 @@ async function main() {
    pool,files,...installation,
    env:{...process.env,ADT_RUNTIME_BASE_URL:`http://127.0.0.1:${port}`,ADT_RUNTIME_AUTH_SECRET:authSecret,
     ADT_RUNTIME_WRAPPING_PUBLIC_KEY:createPublicKey(privateKeyPem).export({type:"spki",format:"pem"}).toString(),
-    CODEX_RUNNER_ACCESS_CLIENT_ID:optional("CODEX_RUNNER_ACCESS_CLIENT_ID"),
-    CODEX_RUNNER_ACCESS_CLIENT_SECRET:optional("CODEX_RUNNER_ACCESS_CLIENT_SECRET"),
+    CODEX_RUNNER_ACCESS_CLIENT_ID:runnerAccess("CODEX_RUNNER_ACCESS_CLIENT_ID"),
+    CODEX_RUNNER_ACCESS_CLIENT_SECRET:runnerAccess("CODEX_RUNNER_ACCESS_CLIENT_SECRET"),
     CODEX_RUNNER_SHARED_SECRET:optional("CODEX_RUNNER_SHARED_SECRET"),
    },
    onError:(stage,evidence)=>process.stderr.write(JSON.stringify({...runtimeStartupRecord(revision,"workflow_progression_error",{stage}),...evidence})+"\n"),

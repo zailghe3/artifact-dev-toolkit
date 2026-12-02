@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { mkdtemp, chmod, copyFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { initializeRuntimeDatabase, runtimePostgresPool } from '../../adt-runtime/dist/postgres.js';
 import { PostgresWorkflowDatabase } from '../../adt-runtime/dist/workflow-database.js';
@@ -27,6 +27,9 @@ import { AdtDataTools } from '../../lib/adt-data-tools.ts';
 import { nativeFixture } from '../support/native-adt-fixture.mjs';
 import { run as workflowRun } from '../support/advisor-fixtures.mjs';
 import { installTsxHook } from '../render-tsx.mjs';
+import { compileWorkflowV2ExecutionPlan } from '../../lib/workflow-definitions.ts';
+import { codexRunnerDescriptor } from '../../lib/workflow-connections.ts';
+import { conversationRunKey } from '../../adt-runtime/src/conversation-contract.ts';
 
 const connectionString = process.env.ADT_TEST_POSTGRES_URL;
 
@@ -53,8 +56,11 @@ function loadSettingsRoutes(getRepositoryAccess, getEnvironment) {
 
 async function verifyProductionStartup(t, keyPath, pool) {
   let brokerUp = true;
-  let runnerReply;
-  const runner = createHttpServer((request, response) => {
+  let runnerReply, job, jobId;
+  let starts = 0, lookups = 0, polls = 0, proxyRequests = 0;
+  const handleJson = (response, value, status = 200) => response.writeHead(status, { 'content-type': 'application/json' })
+    .end(JSON.stringify(value));
+  const runner = createHttpServer(async (request, response) => {
     if (request.url === '/api/runtime-repository-credential') {
       request.resume();
       const value = brokerUp
@@ -63,17 +69,48 @@ async function verifyProductionStartup(t, keyPath, pool) {
       return response.writeHead(brokerUp ? 200 : 503, { 'content-type': 'application/json' })
         .end(JSON.stringify({ protocolVersion: 'adt-runtime-v1', ...value }));
     }
-    if (request.headers['x-codex-runner-secret'] !== 'fixture-runner-secret') return response.writeHead(401).end();
+    if (request.url.startsWith('http://')) {
+      proxyRequests++;
+      return handleJson(response, { error: 'proxy_must_not_receive_runner_requests' }, 500);
+    }
+    assert.equal(request.headers.host, 'codex-runner-controller:8789');
+    assert.equal(request.headers['cf-access-client-id'], undefined);
+    assert.equal(request.headers['cf-access-client-secret'], undefined);
+    assert.match(request.headers['x-adt-request-id'], /^adt-[a-f0-9-]{36}$/);
+    if (request.headers['x-codex-runner-secret'] !== 'fixture-runner-secret') return handleJson(response, { error: 'unauthorized' }, 401);
     if (runnerReply && request.url === (runnerReply.path ?? '/v1/capabilities')) {
       return response.writeHead(runnerReply.status, { 'content-type': 'application/json', ...runnerReply.headers })
         .end(JSON.stringify(runnerReply.body));
     }
+    if (request.url === '/v1/jobs' && request.method === 'POST') {
+      starts++;
+      let raw = '';
+      for await (const chunk of request) raw += chunk;
+      job = JSON.parse(raw);
+      jobId = createHash('sha256').update(job.idempotencyKey).digest('hex').slice(0, 48);
+      // Commit admission before losing the receipt to exercise exact digest reconciliation.
+      response.destroy();
+      return;
+    }
+    if (request.url.startsWith('/v1/jobs/by-idempotency/')) {
+      lookups++;
+      assert.equal(request.url.split('/').at(-1), createHash('sha256').update(job.idempotencyKey).digest('hex'));
+      return handleJson(response, { jobId, state: 'running' });
+    }
+    if (request.url === `/v1/jobs/${jobId}`) {
+      polls++;
+      return handleJson(response, { jobId, state: 'completed', outputText: 'Completed through Swarm transport.' });
+    }
     const value = request.url === '/v1/capabilities'
       ? { protocolVersion: 1, runnerVersion: 'a'.repeat(40), runnerRevision: 19, codexVersion: '0.159.3',
-          codexAvailable: false, deviceAuth: false, jobExecution: true }
-      : request.url === '/v1/auth/status' ? { connected: true, authMode: 'chatgpt' } : undefined;
-    response.writeHead(value ? 200 : 404, { 'content-type': 'application/json' }).end(JSON.stringify(value));
-  }).listen(0, '127.0.0.1');
+          codexAvailable: true, deviceAuth: true, jobExecution: true }
+      : request.url === '/v1/auth/status' ? { connected: true, authMode: 'chatgpt' }
+      : request.url === '/v1/control/status' ? { emergencyStopped: false, updatedAt: new Date().toISOString(),
+        hardRestart: { attempted: false, succeeded: false }, role: 'controller',
+        executor: { healthy: true, generation: 'fixture-executor', activeExecutionId: null, activity: null, boundary: 'container' } }
+      : undefined;
+    return handleJson(response, value ?? { error: 'not_found' }, value ? 200 : 404);
+  }).listen(8789, '127.0.0.1');
   await once(runner, 'listening');
   t.after(() => runner.close());
   const reservation = createTcpServer();
@@ -83,16 +120,25 @@ async function verifyProductionStartup(t, keyPath, pool) {
   await new Promise(resolve => reservation.close(resolve));
   const db = new URL(connectionString);
   const authSecret = 'postgres-production-startup-test'.repeat(2);
+  const resolver = join(dirname(keyPath), 'runner-dns.cjs');
+  const secret = join(dirname(keyPath), 'runner-secret');
+  await writeFile(secret, 'fixture-runner-secret\n', { mode: 0o600 });
+  await writeFile(resolver, `
+    const dns = require("node:dns");
+    const lookup = dns.lookup;
+    dns.lookup = (name, ...args) => lookup(name === "codex-runner-controller" ? "127.0.0.1" : name, ...args);
+  `);
   const child = spawn(process.execPath, [new URL('../../adt-runtime/dist/server.js', import.meta.url).pathname], { env: {
+    NODE_ENV: 'production', NODE_OPTIONS: `--require=${resolver}`, NODE_USE_ENV_PROXY: '1',
+    HTTP_PROXY: 'http://127.0.0.1:8789', NO_PROXY: '127.0.0.1',
     ADT_RUNTIME_HOST: '127.0.0.1', ADT_RUNTIME_PORT: String(port), ADT_RUNTIME_AUTH_SECRET: authSecret,
     ADT_RUNTIME_REVISION: 'fixture-runtime-build-revision',
     ADT_RUNTIME_DB_HOST: db.hostname, ADT_RUNTIME_DB_PORT: db.port, ADT_RUNTIME_DB_NAME: db.pathname.slice(1),
     ADT_RUNTIME_DB_USER: decodeURIComponent(db.username), ADT_RUNTIME_DB_PASSWORD: decodeURIComponent(db.password),
     ADT_RUNTIME_ROOT_KEY_FILE: keyPath,
     ADT_RUNTIME_WORKER_URL: `http://127.0.0.1:${runner.address().port}`,
-    CODEX_RUNNER_BASE_URL: `http://127.0.0.1:${runner.address().port}`,
-    CODEX_RUNNER_ACCESS_CLIENT_ID: 'fixture-client-id', CODEX_RUNNER_ACCESS_CLIENT_SECRET: 'fixture-client-secret',
-    CODEX_RUNNER_SHARED_SECRET: 'fixture-runner-secret',
+    CODEX_RUNNER_TRANSPORT: 'swarm-internal', CODEX_RUNNER_BASE_URL: 'http://codex-runner-controller:8789',
+    CODEX_RUNNER_SHARED_SECRET_FILE: secret,
   } });
   const closed = once(child, 'close');
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
@@ -264,11 +310,15 @@ async function verifyProductionStartup(t, keyPath, pool) {
 
     const runnerCaps = await runtimeControl(config, { operation: 'runner', repositoryId: scope.repositoryId, method: 'capabilities', arguments: [] });
     const runnerAuth = await runtimeControl(config, { operation: 'runner', repositoryId: scope.repositoryId, method: 'authStatus', arguments: [] });
-    assert.equal(runnerCaps.result.codexAvailable, false);
+    assert.equal(runnerCaps.result.codexAvailable, true);
     assert.equal(runnerAuth.result.connected, true);
+    const control = { operation: 'runner', repositoryId: scope.repositoryId, method: 'controlStatus', arguments: [] };
+    const runnerControl = await runtimeControl(config, control);
+    assert.equal(runnerControl.result.emergencyStopped, false);
+    assert.equal(runnerControl.result.executor.healthy, true);
     for (const [status, body, headers, code, managementStatus] of [
       [401, { error: 'unauthorized' }, {}, 'runner_unauthorized', 502],
-      [403, {}, { 'cf-ray': 'fixture' }, 'access_denied', 502],
+      [403, {}, {}, 'runner_unauthorized', 502],
       [503, {}, {}, 'runner_unavailable', 503],
       [200, {}, {}, 'invalid_response', 502],
       [200, { protocolVersion: 2, runnerVersion: 'a'.repeat(40), codexAvailable: false, deviceAuth: false, jobExecution: true },
@@ -288,7 +338,70 @@ async function verifyProductionStartup(t, keyPath, pool) {
     });
     assert.deepEqual(repositoryFailure, { ok: false, failure: { category: 'runner_unavailable',
       runnerCode: 'repository_manager_unavailable', details: { origin: 'repository_manager', failureCause: 'repository_manager_timeout' } } });
+    for (let i = 0; i < 30 && !diagnostic.includes('"reason":"repository_manager_timeout"'); i++)
+      await new Promise(resolve => setTimeout(resolve, 10));
+    const runnerLog = diagnostic.split('\n').slice(0, -1).filter(line => line.includes('"event":"runtime_runner_operation"')).map(JSON.parse);
+    const downstream = runnerLog.find(event => event.reason === 'repository_manager_timeout');
+    assert.ok(downstream, 'expected a safe correlated downstream outcome');
+    assert.equal(downstream.transport, 'swarm-internal');
+    assert.equal(downstream.outcome, 'runner_unavailable');
+    assert.match(downstream.clientRequestId, /^adt-[a-f0-9-]{36}$/);
+    const management = diagnostic.split('\n').filter(line => line.includes('"event":"runtime_management_request"'))
+      .map(line => JSON.parse(line)).find(event => event.requestId === downstream.requestId);
+    assert.equal(management.httpStatus, 200);
+    assert.doesNotMatch(JSON.stringify(runnerLog), /synthetic-private-manager-response|fixture-runner-secret|codex-runner-controller:/);
     runnerReply = undefined;
+    const advisorScope = { ...scope, repositoryId: 889 };
+    const newTurn = id => ({ conversationId: crypto.randomUUID(), turnId: crypto.randomUUID(), after: null,
+      target: { kind: 'workflow', id }, message: 'private-runner-integration-message', exactTurnIds: [] });
+    const prepare = submission => runtimeControl(config, { operation: 'conversations.prepare', repositoryId: advisorScope.repositoryId,
+      scope: advisorScope, submission, advisorShortcut: true });
+    const agent = { schemaVersion: 2, id: 'execute', name: 'Execute', description: '', status: 'draft',
+      connectionKey: 'codex-primary', prompt: { source: 'custom', text: 'private-runner-integration-prompt' },
+      adapterOptions: { environmentKey: 'example' } };
+    const launchAdvisor = (submission, executionPolicy) => {
+      const workflow = { schemaVersion: 2, id: submission.target.id, name: 'Review', description: '', status: 'draft',
+        executionPolicy, nodes: [{ id: 'execute', blockType: 'agent', blockVersion: 1, config: { agentId: agent.id } }],
+        edges: [], limits: { maxStepExecutions: 1 } };
+      const run = workflowRun({ workflow, executionPlan: compileWorkflowV2ExecutionPlan(workflow, [agent]), agents: [agent],
+        connections: [codexRunnerDescriptor(true)], repositoryContext: advisorScope, initialInput: submission.message,
+        clientIdempotencyKey: conversationRunKey(submission) });
+      return runtimeControl(config, { operation: 'runs.launch', repositoryId: advisorScope.repositoryId,
+        snapshot: run, conversation: submission, initiatorId: 9, advisorShortcut: true });
+    };
+    const original = newTurn('advisor'), replacement = newTurn('analysis');
+    assert.equal(await prepare(original), null);
+    await assert.rejects(prepare(replacement), { code: 'advisor_selection_changed' });
+    const launched = await launchAdvisor(original, 'standard');
+    assert.equal(launched.conversationId, original.conversationId);
+    const runState = () => runtimeControl(config, { operation: 'runs.detail', repositoryId: advisorScope.repositoryId, runId: launched.runId });
+    for (let i = 0; i < 80; i++) {
+      if (['succeeded', 'failed'].includes((await runState()).run.status)) break;
+      await new Promise(resolve => setTimeout(resolve, 125));
+    }
+    const completed = await runState();
+    assert.equal(completed.run.status, 'succeeded', JSON.stringify(completed.run.status));
+    assert.equal(completed.attempts[0].outputText, 'Completed through Swarm transport.');
+    assert.equal(starts, 1);
+    assert.equal(lookups, 1);
+    assert.ok(polls >= 1);
+    assert.equal(proxyRequests, 0);
+    const save = settings => requestRuntimeOperationalSettings(config, { operation: 'advisor.save',
+      repositoryId: advisorScope.repositoryId, ...settings });
+    await save({ revision: 0, settings: { workflowId: 'analysis', override: { connectionKey: 'legacy', model: 'legacy-model' } } });
+    assert.equal((await prepare(original)).replay, true);
+    await assert.rejects(prepare(newTurn('advisor')), { code: 'advisor_selection_changed' });
+    assert.equal(await prepare(replacement), null);
+    await assert.rejects(launchAdvisor(replacement), { code: 'workflow_policy_commissioning_required' });
+    const next = await launchAdvisor(replacement, 'standard');
+    assert.equal(next.conversationId, replacement.conversationId);
+    const advisorList = { operation: 'conversations.list', repositoryId: advisorScope.repositoryId, scope: advisorScope, actorId: 9, query: '' };
+    const currentHistory = await runtimeControl(config, { ...advisorList, target: replacement.target });
+    assert.deepEqual(currentHistory.items.map(item => item.target.id), ['analysis']);
+    const history = await runtimeControl(config, advisorList);
+    assert.deepEqual(history.items.map(item => item.target.id).sort(), ['advisor', 'analysis']);
+    assert.equal((await runState()).run.workflowId, 'advisor');
+    assert.doesNotMatch(diagnostic, /private-runner-integration-(message|prompt)/);
     await assert.rejects(runtimeControl(config, { operation: 'runs.diagnose', repositoryId: 7, scope }), error =>
       error.message === 'permission_denied' && error.observation.httpStatus === 403 && error.observation.dispatched === true);
 

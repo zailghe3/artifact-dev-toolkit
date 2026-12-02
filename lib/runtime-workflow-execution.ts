@@ -111,6 +111,7 @@ export type WorkflowExecutionOptions = {
   pool: Pool;
   fileImages?: (authority: import("../adt-runtime/src/file-contract.ts").RunFileAuthority) => Promise<import("../adt-runtime/src/file-contract.ts").ProviderImage[]>;
   env: WorkflowExecutionEnvironment;
+  runnerFetcher?: typeof fetch;
   vaultFor(database: WorkflowD1Database, repositoryId: number): D1ProviderCredentialVault;
   credential(context: RunRepositoryContext): Promise<RepositoryCredential>;
   managedCredential(run: WorkflowRun, stepId: string, capability: "write" | "pull_requests"): Promise<RepositoryCredential>;
@@ -138,7 +139,7 @@ export function createWorkflowCoordinator(options: WorkflowExecutionOptions) {
     if (run.cancelRequestedAt || run.status === "cancelling") {
       await journal.cancelPending(run.id);
       if (!run.repositoryContext) throw new Error("invalid_run_snapshot");
-      const outcome = await cancelRuntimeWorkflow(options.env, detail, storage, options.vaultFor(database, run.repositoryContext.repositoryId));
+      const outcome = await cancelRuntimeWorkflow(options.env, detail, storage, options.vaultFor(database, run.repositoryContext.repositoryId), options.runnerFetcher);
       return outcome === "cancellation_pending" ? 5_000 : 0;
     }
     const suspended = await approvals.suspendedMs(run.id) + await journal.suspendedMs(run.id);
@@ -169,6 +170,7 @@ export function createWorkflowCoordinator(options: WorkflowExecutionOptions) {
         const result = await executeWorkflowGraphNode(options.env, scope, inputText, {
           database, vault, nativeData: options.nativeDataFor?.(database), suspendedRunMs: suspended,
           repositoryCredential: options.credential, managedCredential: options.managedCredential, fileImages: options.fileImages,
+          runnerFetcher: options.runnerFetcher,
         });
         return Response.json(result, { status: result.state === "failed" ? 422 : 200 });
       } catch (error) {

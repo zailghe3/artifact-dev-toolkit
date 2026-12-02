@@ -1,3 +1,4 @@
+import { selectedAdvisorWorkflowId } from "../adt-runtime/src/operational-settings-contract.ts";
 import { fileSelectionReceipt } from "../adt-runtime/src/file-contract.ts";
 import { ollamaVisionAvailable } from "../adt-runtime/src/ollama.ts";
 import { parseOllamaAllowedBaseUrls } from "../adt-runtime/src/ollama-configuration.ts";
@@ -13,7 +14,7 @@ import { createWorkflowExecutionConnectionResolver } from "./workflow-worker-run
 import { requireProviderConnectionType } from "./provider-connection-types.ts";
 import { ResponseStreams } from "../adt-runtime/src/response-stream.ts";
 import { PostgresWorkflowDatabase } from "../adt-runtime/src/workflow-database.ts";
-import { recordManagementNonce } from "../adt-runtime/src/operational-settings.ts";
+import { readAdvisorSettings, recordManagementNonce } from "../adt-runtime/src/operational-settings.ts";
 import { AUTH_WINDOW_MS } from "../adt-runtime/src/protocol.ts";
 import type { Pool } from "../adt-runtime/src/postgres.ts";
 import type { RuntimeRootKey } from "../adt-runtime/src/runtime-key.ts";
@@ -53,6 +54,8 @@ import { createRuntimeKnowledgeIndex } from "./runtime-knowledge.ts";
 import { createNativeAdtDataAccess } from "./adt-data-services.ts";
 import { KnowledgeProposalStore } from "./advisor-knowledge-proposals.ts";
 import { CodexRunnerError, getCodexRunnerClient } from "./codex-runner-client.ts";
+import { runnerTransportCategory, runnerTransportFromEnvironment } from "./codex-runner-transport.ts";
+import { fetchSwarmRunner } from "../adt-runtime/src/runner-fetch.ts";
 import { ManagedPublicationFailure, managedPublicationFailure, managedPublicationTaskId, publishManagedPullRequest } from "./managed-pull-request-publication.ts";
 import { parseStoredOperationDiagnostics, workflowOperationDiagnosticSchema } from "./workflow-operation-diagnostics.ts";
 
@@ -81,6 +84,8 @@ export type RuntimeApplicationOptions = {
 export function createRuntimeApplication(options: RuntimeApplicationOptions) {
   const { pool, rootKey, activeKeyVersion, env } = options;
   const db = new PostgresWorkflowDatabase(pool);
+  const runnerTransport = runnerTransportCategory(env.CODEX_RUNNER_TRANSPORT);
+  const runnerFetcher = runnerTransport === "swarm-internal" ? fetchSwarmRunner : undefined;
   const service = { base: env.ADT_RUNTIME_WORKER_URL, authSecret: env.ADT_RUNTIME_AUTH_SECRET };
   const credential = (context: RunRepositoryContext) => requestRepositoryCredential(service, { purpose: "artifacts", context });
   const vaultFor = (database: WorkflowD1Database, repositoryId: number) =>
@@ -123,25 +128,46 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
   });
   const knowledgeIndex = (database: PostgresWorkflowDatabase, context: RunRepositoryContext, token: RepositoryCredential) =>
     createRuntimeKnowledgeIndex(database, context, token, vaultFor(database, context.repositoryId), env, options.providerFetcher);
-  const coordinator = createWorkflowCoordinator({ pool, env, vaultFor, credential, managedCredential,
+  const coordinator = createWorkflowCoordinator({ pool, env, vaultFor, credential, managedCredential, runnerFetcher,
     fileImages: options.files && (authority => options.files!.imagesForRun(authority)),
     nativeDataFor: database => createNativeAdtDataAccess(database, {}, credential, (context, token) => knowledgeIndex(database, context, token)),
     onError: options.onError });
-  async function store(command: RuntimeControlCommand) {
+  async function assertAdvisorTarget(database: PostgresWorkflowDatabase, repositoryId: number,
+    target: import("../adt-runtime/src/conversation-contract.ts").ConversationTarget) {
+    const { settings } = await readAdvisorSettings(database, repositoryId);
+    if (target.kind !== "workflow" || target.id !== selectedAdvisorWorkflowId(settings)) throw new Error("advisor_selection_changed");
+  }
+
+  async function store(command: RuntimeControlCommand, requestId?: string) {
     if(command.operation==="broker.claim"){
       if(Math.abs(Date.now()-command.timestamp)>AUTH_WINDOW_MS)return false;
       return recordManagementNonce(pool,`broker:${command.nonce}`,command.timestamp);
     }
-    if(command.operation==="runner.release")return getCodexRunnerClient(env).capabilities();
-    if(command.operation==="runner"){
-      try{
-        const runner=getCodexRunnerClient(env);
-        const result=await Reflect.apply(runner[command.method],runner,command.arguments);
-        return {ok:true,result};
-      }catch(error){
-        if(error instanceof CodexRunnerError)return {ok:false,failure:{category:error.category,transport:error.transport,
-          runnerCode:error.runnerCode,details:error.details}};
-        throw error;
+    if (command.operation === "runner.release" || command.operation === "runner") {
+      const started = Date.now(), clientRequestId = `adt-${crypto.randomUUID()}`;
+      const method = command.operation === "runner" ? command.method : "capabilities";
+      const observe = (stage: string, outcome: string, reason?: string) => {
+        console.info(JSON.stringify({ event: "runtime_runner_operation", operation: command.operation, method, stage,
+          outcome, transport: runnerTransport, reason, requestId, clientRequestId, elapsedMs: Date.now() - started }));
+      };
+      try {
+        const runner = getCodexRunnerClient(env, runnerFetcher, clientRequestId);
+        const result = command.operation === "runner.release" ? await runner.capabilities()
+          : await Reflect.apply(runner[command.method], runner, command.arguments);
+        observe("response", "ok");
+        return command.operation === "runner.release" ? result : { ok: true, result };
+      } catch (error) {
+        if (!(error instanceof CodexRunnerError)) {
+          observe("dispatch", "unexpected_failure");
+          throw error;
+        }
+        const stage = error.category === "configuration_missing" ? "configuration"
+          : error.transport ? "connection" : error.category === "runner_unauthorized" || error.category === "access_denied" ? "authentication"
+          : error.category === "runner_update_required" ? "compatibility" : "response";
+        observe(stage, error.category, error.transport ?? error.details.failureCause ?? error.runnerCode);
+        if (command.operation === "runner.release") throw error;
+        return { ok: false, failure: { category: error.category, transport: error.transport,
+          runnerCode: error.runnerCode, details: error.details } };
       }
     }
     const storage = new D1WorkflowRunStorage(db, undefined, command.repositoryId);
@@ -153,6 +179,8 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
       case "conversations.prepare": {
         const prepared = await new ConversationStore(db, command.scope).prepare(command.submission);
         if (prepared.replay) return prepared.replay;
+        if (command.advisorShortcut && prepared.create && !command.submission.fork)
+          await assertAdvisorTarget(db, command.repositoryId, command.submission.target);
         if (!prepared.historical) return null;
         if (!command.historicalContext) throw new Error("conversation_runtime_unavailable");
         return { historicalGitReferences: historicalGitReferences(prepared.historical.references) };
@@ -389,6 +417,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         if (managed.length !== Object.keys(authorities).length || managed.some(([agentId, value]) =>
           !managedContextSchema.safeParse(value).success || !Object.hasOwn(authorities, agentId))) throw new Error("invalid_run_snapshot");
         const submission = command.conversation;
+        if (command.advisorShortcut && !submission) throw new Error("invalid_run_snapshot");
         if (command.files?.length && (submission || command.writing || command.implementation || command.verification || !command.initiatorId))
           throw new Error("invalid_run_snapshot");
         const writing = command.writing;
@@ -449,6 +478,10 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
           }
           const prepared = await conversations.prepare(submission);
           if (prepared.replay) return prepared.replay;
+          if (command.advisorShortcut && prepared.create && !submission.fork) {
+            await assertAdvisorTarget(db, command.repositoryId, submission.target);
+            assertWorkflowPolicyCommissioned(run, true);
+          }
           if (submission.settings?.length) {
             const resolve = createWorkflowExecutionConnectionResolver(env, vault);
             run.executionOverrides = await validateConversationExecution(run, submission.settings, submission.target.kind === "agent", async (snapshot, model) => {
@@ -494,7 +527,9 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
             throw new Error("invalid_run_snapshot");
           const prepared = submission && await conversationStore.prepare(submission);
           if (prepared?.replay) return prepared.replay;
-          if (prepared) {
+          if (prepared && submission) {
+            if (command.advisorShortcut && prepared.create && !submission.fork)
+              await assertAdvisorTarget(database, command.repositoryId, submission.target);
             const current = await resolveSelections(conversationStore, prepared, database);
             if (agentDigest(current) !== selectionDigest) throw new Error("conversation_reference_unavailable");
           }
@@ -604,8 +639,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
           policies: new D1McpPolicyAuthority(db), vault, env, wake: coordinator.wake });
       case "runs.publish": {
         assertPublicationPolicy(run);
-        const runner = { baseUrl: env.CODEX_RUNNER_BASE_URL!, accessClientId: env.CODEX_RUNNER_ACCESS_CLIENT_ID!,
-          accessClientSecret: env.CODEX_RUNNER_ACCESS_CLIENT_SECRET!, sharedSecret: env.CODEX_RUNNER_SHARED_SECRET! };
+        const runner = runnerTransportFromEnvironment(env);
         const attempt=detail.attempts.filter(value=>value.stepId===command.stepId&&value.status==="succeeded").at(-1);
         if(!attempt)throw new Error("managed_codex_result_required");
         const taskId=await managedPublicationTaskId(run.id,command.stepId,attempt.iteration);
@@ -627,7 +661,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         let claimed=false,stage:"preparation"|"persistence"="preparation";
         try{
         const result=await publishManagedPullRequest({
-          ...command, detail, database: db, runner, credentialProvider: capability => managedCredential(run, command.stepId, capability),
+          ...command, detail, database: db, runner, runnerFetcher, credentialProvider: capability => managedCredential(run, command.stepId, capability),
           beforeDispatch:async()=>{
             const claim=await pool.query(`INSERT INTO manual_workflow_publications (run_id,step_id,repository_task_id,request_digest)
               SELECT id,$2,$3,$4 FROM workflow_runs WHERE id=$1 AND cancel_requested_at IS NULL
