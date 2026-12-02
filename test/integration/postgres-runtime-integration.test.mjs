@@ -27,7 +27,7 @@ import { AdtDataTools } from '../../lib/adt-data-tools.ts';
 import { nativeFixture } from '../support/native-adt-fixture.mjs';
 import { run as workflowRun } from '../support/advisor-fixtures.mjs';
 import { installTsxHook } from '../render-tsx.mjs';
-import { compileWorkflowV2ExecutionPlan } from '../../lib/workflow-definitions.ts';
+import { agentDefinitionSchema, compileWorkflowV2ExecutionPlan, validateAgentConnectionOptions } from '../../lib/workflow-definitions.ts';
 import { codexRunnerDescriptor } from '../../lib/workflow-connections.ts';
 import { conversationRunKey } from '../../adt-runtime/src/conversation-contract.ts';
 
@@ -356,15 +356,18 @@ async function verifyProductionStartup(t, keyPath, pool) {
       target: { kind: 'workflow', id }, message: 'private-runner-integration-message', exactTurnIds: [] });
     const prepare = submission => runtimeControl(config, { operation: 'conversations.prepare', repositoryId: advisorScope.repositoryId,
       scope: advisorScope, submission, advisorShortcut: true });
-    const agent = { schemaVersion: 2, id: 'execute', name: 'Execute', description: '', status: 'draft',
+    const connection = codexRunnerDescriptor(true);
+    const agent = validateAgentConnectionOptions(agentDefinitionSchema.parse({
+      schemaVersion: 2, id: 'execute', name: 'Execute', description: '', status: 'draft',
       connectionKey: 'codex-primary', prompt: { source: 'custom', text: 'private-runner-integration-prompt' },
-      adapterOptions: { environmentKey: 'example' } };
+      adapterOptions: { environmentKey: 'example' },
+    }), connection);
     const launchAdvisor = (submission, executionPolicy) => {
       const workflow = { schemaVersion: 2, id: submission.target.id, name: 'Review', description: '', status: 'draft',
         executionPolicy, nodes: [{ id: 'execute', blockType: 'agent', blockVersion: 1, config: { agentId: agent.id } }],
         edges: [], limits: { maxStepExecutions: 1 } };
       const run = workflowRun({ workflow, executionPlan: compileWorkflowV2ExecutionPlan(workflow, [agent]), agents: [agent],
-        connections: [codexRunnerDescriptor(true)], repositoryContext: advisorScope, initialInput: submission.message,
+        connections: [connection], repositoryContext: advisorScope, initialInput: submission.message,
         clientIdempotencyKey: conversationRunKey(submission) });
       return runtimeControl(config, { operation: 'runs.launch', repositoryId: advisorScope.repositoryId,
         snapshot: run, conversation: submission, initiatorId: 9, advisorShortcut: true });
