@@ -13,7 +13,7 @@ export function CodexRunnerTestDiagnostic() {
     setPending(true);
     setMessage("");
     try {
-      const result = await apiRequest("/api/workflow-connections/codex-runner/test", { method: "POST" }, undefined,
+      const result = await apiRequest("/api/workflow-connections/codex-runner/test", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }, undefined,
         { schema: codexTestResultSchema, maxBytes: 32_768 });
       if (result.ok) setMessage(`Codex test passed · ${(result.durationMs / 1000).toFixed(1)} s`);
       else {

@@ -123,3 +123,95 @@ test("Runner routes preserve rollback and control evidence while rejecting malfo
  assert.equal(resume.runnerEvidence.failureCause, "executor_request_timeout");
  assert.deepEqual(calls, ["latest", "resume"]);
 });
+
+test("Runner buttons send same-origin JSON mutations to their matching handlers", async t => {
+  const React = require("react");
+  const { act, create } = require("react-test-renderer");
+  const { CodexRunnerConnection } = require("../components/CodexRunnerConnection.tsx");
+  const { CodexRunnerTestDiagnostic } = require("../components/CodexRunnerTestDiagnostic.tsx");
+  const Module = require("node:module");
+  const { browserMutationRejection } = require("../lib/request-origin.ts");
+  const origin = "https://adt.example";
+  const cases = [
+    { route: "test", method: "testCodex", element: React.createElement(CodexRunnerTestDiagnostic),
+      result: { ok: true, durationMs: 100 }, feedback: /Codex test passed/ },
+    { route: "device", method: "startDeviceAuth", result: { loginId: "login", userCode: "TEST-CODE", verificationUrl: "https://auth.openai.com/device" },
+      element: React.createElement(CodexRunnerConnection, { initialStatus: { state: "disconnected", label: "Disconnected" } }),
+      feedback: /TEST-CODE/ },
+    { route: "logout", method: "logout", result: { connected: false },
+      element: React.createElement(CodexRunnerConnection, { initialStatus: { state: "connected", label: "Connected" } }),
+      feedback: /Disconnected/ },
+  ];
+  const calls = [];
+  const runner = Object.fromEntries(cases.map(({ method, result }) => [method, async () => {
+    calls.push(method);
+    return result;
+  }]));
+  const originalLoad = Module._load;
+  const handlers = new Map();
+  try {
+    Module._load = function (request, ...args) {
+      if (request === "@/lib/auth") return { requireApiRepositoryAccess: async request => browserMutationRejection(request) ?? { access: { repositoryId: 1 } } };
+      if (request === "@/lib/workflow-services") return { getRuntimeCodexRunnerClient: async () => runner };
+      return originalLoad.call(this, request, ...args);
+    };
+    for (const { route } of cases) {
+      handlers.set(route, require(`../app/api/workflow-connections/codex-runner/${route}/route.ts`).POST);
+    }
+  } finally {
+    Module._load = originalLoad;
+  }
+
+  const previousActEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
+  const previousWindow = globalThis.window, previousSelf = globalThis.self;
+  globalThis.window = { location: { origin } };
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  globalThis.self = globalThis;
+  t.after(() => {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
+    globalThis.self = previousSelf;
+    globalThis.window = previousWindow;
+  });
+
+  for (const { route, method, element, feedback } of cases) {
+    await t.test(route, async t => {
+      const url = new URL(`/api/workflow-connections/codex-runner/${route}`, origin);
+      const handler = handlers.get(route);
+      const callCount = calls.length;
+      for (const rejectedOrigin of [undefined, "https://other.example"]) {
+        const headers = { "content-type": "application/json" };
+        if (rejectedOrigin) headers.origin = rejectedOrigin;
+        const response = await handler(new Request(url, { method: "POST", headers, body: "{}" }));
+        assert.equal(response.status, 403);
+      }
+      const wrongType = await handler(new Request(url, { method: "POST", headers: { origin }, body: "{}" }));
+      assert.equal(wrongType.status, 415);
+      assert.equal(calls.length, callCount);
+
+      const mutations = [];
+      t.mock.method(globalThis, "fetch", async (path, init) => {
+        const request = new Request(new URL(path, origin), init);
+        if (request.method === "GET" && new URL(request.url).pathname.endsWith("/status")) {
+          return Response.json({ state: "disconnected", label: "Disconnected" });
+        }
+        request.headers.set("origin", origin);
+        mutations.push(request.clone());
+        return handlers.get(new URL(request.url).pathname.split("/").at(-1))(request);
+      });
+      let view;
+      await act(async () => { view = create(element); });
+      try {
+        await act(async () => view.root.findByType("button").props.onClick());
+        assert.equal(mutations.length, 1);
+        assert.equal(mutations[0].url, url.href);
+        assert.equal(mutations[0].method, "POST");
+        assert.equal(mutations[0].headers.get("content-type"), "application/json");
+        assert.deepEqual(await mutations[0].json(), {});
+        assert.deepEqual(calls.slice(callCount), [method]);
+        assert.match(JSON.stringify(view.toJSON()), feedback);
+      } finally {
+        await act(async () => view.unmount());
+      }
+    });
+  }
+});
