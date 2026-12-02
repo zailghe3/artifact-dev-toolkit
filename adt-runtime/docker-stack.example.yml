@@ -24,7 +24,7 @@ services:
         uid: "1000"
         gid: "1000"
         mode: 0400
-    networks: [ingress, database, adt-runtime-runner-private]
+    networks: [ingress, database]
     volumes:
       - runtime-keys:/runtime-keys
     healthcheck:
@@ -86,9 +86,7 @@ configs:
   adt_postgres_init_v1:
     file: ./scripts/init-postgres.sh
 networks:
-  # Create and verify the encrypted overlay before deploying this stack.
-  adt-runtime-runner-private: {external: true}
-  ingress: {external: true, name: replace-with-ingress-network}
+  ingress: {external: true, name: traefik-overlay}
   database: {driver: overlay, internal: true}
 volumes:
   postgres-data:

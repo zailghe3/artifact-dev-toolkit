@@ -17,10 +17,7 @@ services:
     configs:
       - source: codex_environments
         target: /run/config/codex-environments.json
-    networks:
-      adt-runtime-runner-private:
-        aliases: [codex-runner-controller]
-      codex-runner-control-overlay: {}
+    networks: [traefik-overlay, codex-runner-control-overlay]
   codex-runner-executor:
     image: poulti/adt-codex-runner:REPLACE_WITH_MERGED_GIT_SHA
     environment:
@@ -149,8 +146,7 @@ volumes:
   # Trusted mirrors, Git control files, and task records. Never mount this into executor.
   codex-runner-repository-state: {}
 networks:
-  # Create and verify the encrypted overlay before deploying this stack.
-  adt-runtime-runner-private: {external: true}
+  traefik-overlay: {external: true}
   codex-runner-control-overlay: {driver: overlay, internal: true}
   codex-runner-executor-egress-overlay: {driver: overlay, internal: true}
   codex-runner-repository-egress-overlay: {driver: overlay, internal: true}

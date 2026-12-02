@@ -188,7 +188,7 @@ Operator/security contract: [Codex Runner](codex-runner/README.md).
 - **Runtime -> PostgreSQL:** durable transitions are fenced so stale workers cannot commit after losing authority.
 - **Runtime -> providers/tools/private services:** destinations and credentials are resolved through explicit configuration and policy; raw external failures do not become trusted application data.
 - **Runtime -> Worker GitHub broker:** Runtime requests only the repository capability required for an admitted operation; broad GitHub App signing authority stays in the Worker.
-- **Runtime -> Codex Runner:** Runtime owns the authenticated Controller connection over HTTPS or a dedicated encrypted internal Swarm overlay. Browser and Workflow inputs cannot select the destination. The Executor retains Codex identity.
+- **Runtime -> Codex Runner:** Runtime owns the authenticated Controller connection over HTTPS or HTTP on a trusted shared Swarm overlay. Browser and Workflow inputs cannot select the destination. The Executor retains Codex identity.
 - **Runner Controller -> Executor/Repository Manager:** Controller signs internal authority; execution and Git roles receive verification authority only.
 - **Executor -> Repository Manager:** model-directed execution cannot manufacture trusted Git authority.
 

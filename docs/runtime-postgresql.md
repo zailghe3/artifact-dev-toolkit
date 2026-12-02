@@ -18,7 +18,7 @@ Current deployment invariants:
 - Delegated tool-policy roles are configured explicitly; repository access alone does not imply policy-administrator, approver, or reconciliation authority.
 - Private provider/tool/infrastructure services remain reachable from the Runtime/private-service boundary rather than being exposed to the Cloudflare Worker.
 
-When using the direct Runner connection, provision the encrypted private overlay before deploying either stack. [Runtime-to-Runner Swarm setup](runtime-runner-swarm.md)
+For a direct Runner connection, use the existing overlay shared by Runtime and Runner Controller. [Runtime-to-Runner Swarm setup](runtime-runner-swarm.md)
 
 The committed stack examples remain authoritative for exact variable names, secret mounts, storage drivers, healthchecks, network names, and resource settings.
 
