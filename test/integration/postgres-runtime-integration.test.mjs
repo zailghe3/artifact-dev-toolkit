@@ -143,7 +143,7 @@ async function verifyProductionStartup(t, keyPath, pool) {
   const closed = once(child, 'close');
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
   let diagnostic = '';
-  for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { diagnostic = (diagnostic + chunk.toString()).slice(-32_768); });
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { diagnostic = (diagnostic + chunk.toString()).slice(-131_072); });
   const target = `http://127.0.0.1:${port}`;
   let proxyMode = 'forward';
   const proxy = createHttpServer((request, response) => {
