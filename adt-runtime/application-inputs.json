@@ -38,6 +38,7 @@
   "lib/codex-runner-client.ts",
   "lib/codex-runner-operational-contract.ts",
   "lib/codex-runner-release.ts",
+  "lib/codex-runner-transport.ts",
   "lib/codex-runner-workflow-gateway.ts",
   "lib/conversation-context.ts",
   "lib/conversation-execution.ts",

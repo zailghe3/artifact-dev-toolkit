@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import Link from "next/link";
-import { ADVISOR_WORKFLOW_ID } from "@/adt-runtime/src/conversation-contract";
+import { selectedAdvisorWorkflowId } from "@/adt-runtime/src/operational-settings-contract";
+import { AdvisorWorkflowSelector } from "@/components/AdvisorWorkflowSelector";
 import { ContentLoading } from "@/components/ContentLoading";
 import { PageHeader, buttonStyles } from "@/components/Ui";
 import { requireRepositoryAccess } from "@/lib/auth";
@@ -13,8 +14,7 @@ import { assertReadOnlyExecution, assertWorkflowPolicyCommissioned, requiredExec
 import { assertUniqueConnectionDescriptors, codexRunnerConnection, listConnectionDescriptors } from "@/lib/workflow-connections";
 import { workflowRuntimeCommand } from "@/lib/worker-runtime-service";
 import { requireProviderConnectionType } from "@/lib/provider-connection-types";
-
-const workflowPath = `/workflows/definitions/${ADVISOR_WORKFLOW_ID}`;
+import { getAdvisorSettingsStore } from "@/lib/workflow-services";
 
 function invalidSavedDefinition(error: unknown) {
   if (error instanceof GitHubDefinitionFailure) {
@@ -27,18 +27,10 @@ function invalidSavedDefinition(error: unknown) {
   ].includes(error.message));
 }
 
-async function readAdvisorConfiguration(access: RepositoryAccessContext) {
+async function readAdvisorConfiguration(access: RepositoryAccessContext, workflowId: string,
+  versions: Awaited<ReturnType<ReturnType<typeof createWorkflowDefinitionRepository>["listWorkflows"]>>) {
   const repository = createWorkflowDefinitionRepository(access);
-  let versions;
-  try {
-    versions = await repository.listWorkflows();
-  } catch (error) {
-    if (invalidSavedDefinition(error)) {
-      return { state: "invalid" as const, message: "A saved Workflow definition is invalid. Review it in Workflow definitions." };
-    }
-    return { state: "unavailable" as const };
-  }
-  const versioned = versions.find(value => value.definition.id === ADVISOR_WORKFLOW_ID);
+  const versioned = versions.find(value => value.definition.id === workflowId);
   if (!versioned) return { state: "missing" as const };
   const definition = versioned.definition;
 
@@ -76,22 +68,23 @@ async function readAdvisorConfiguration(access: RepositoryAccessContext) {
     const connection = connections.find(value => value.key === agent?.connectionKey);
     return { id, agent, connection };
   });
-  const resolved = { definition, linkedAgents };
+  const advisorAgents = linkedAgents.flatMap(({ agent }) => agent ? [agent] : []);
+  const policySources = { workflowId: definition.id, semanticWorkflowSnapshot: definition,
+    compositionSnapshot: composed.composition, agentSnapshots: Object.fromEntries(advisorAgents.map(agent => [agent.id, agent])) };
+  const inheritedPolicy = requiredExecutionPolicy(policySources);
+  const resolved = { definition, linkedAgents, effectivePolicy: inheritedPolicy ?? definition.executionPolicy };
   if (linkedAgents.some(({ agent, connection }) => !agent || !connection)) {
     return { ...resolved, state: "invalid" as const,
       message: "Configure the missing Agents or Connections before starting a new Advisor run." };
   }
 
-  const advisorAgents = linkedAgents.map(({ agent }) => agent!);
-  const policySources = { workflowId: definition.id, semanticWorkflowSnapshot: definition,
-    compositionSnapshot: composed.composition, agentSnapshots: Object.fromEntries(advisorAgents.map(agent => [agent.id, agent])) };
   try {
-    assertWorkflowPolicyCommissioned(policySources);
+    assertWorkflowPolicyCommissioned(policySources, true);
   } catch {
     return { ...resolved, state: "invalid" as const,
       message: "Set an explicit execution policy in the Workflow editor before starting an Advisor run." };
   }
-  const readOnly = Boolean(requiredExecutionPolicy(policySources));
+  const readOnly = inheritedPolicy === "read-only";
   const usesRunner = linkedAgents.some(({ connection }) => connection?.key === codexRunnerConnection.key);
   if (linkedAgents.some(({ connection }) => connection && !connection.enabled &&
     (connection.key !== codexRunnerConnection.key || readOnly))) {
@@ -133,8 +126,20 @@ async function readAdvisorConfiguration(access: RepositoryAccessContext) {
 }
 
 async function AdvisorConfiguration({ access }: { access: RepositoryAccessContext }) {
-  const result = await readAdvisorConfiguration(access);
-  const definition = result.definition;
+  const [record, workflows] = await Promise.allSettled([
+    getAdvisorSettingsStore(access.repositoryId).then(store => store.read()),
+    createWorkflowDefinitionRepository(access).listWorkflows(),
+  ]);
+  if (record.status === "rejected") return <p role="alert" className="mt-4 text-sm">
+    Advisor settings could not be loaded. Check Runtime readiness in <Link className="underline" href="/diagnostics">Diagnostics</Link> and reload Settings.
+  </p>;
+  const workflowId = selectedAdvisorWorkflowId(record.value.settings);
+  const workflowPath = `/workflows/definitions/${workflowId}`;
+  const result = workflows.status === "fulfilled" ? await readAdvisorConfiguration(access, workflowId, workflows.value)
+    : invalidSavedDefinition(workflows.reason)
+      ? { state: "invalid" as const, message: "A saved Workflow definition is invalid. Review it in Workflow definitions." }
+      : { state: "unavailable" as const };
+  const definition = "definition" in result ? result.definition : undefined;
   const status = {
     available: "Configured and structurally valid",
     disabled: "Configured dependency unavailable",
@@ -144,17 +149,21 @@ async function AdvisorConfiguration({ access }: { access: RepositoryAccessContex
   }[result.state];
 
   return <div className="mt-4 space-y-4">
+    {workflows.status === "fulfilled" && <AdvisorWorkflowSelector workflowId={workflowId} revision={record.value.revision}
+      workflows={workflows.value.map(({ definition }) => ({ id: definition.id, name: definition.name }))} />}
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-2 text-sm">
-      <dt className="text-muted-foreground">Workflow ID</dt><dd><code>{ADVISOR_WORKFLOW_ID}</code></dd>
+      <dt className="text-muted-foreground">Selected Workflow ID</dt><dd><code>{workflowId}</code></dd>
       {definition && <>
         <dt className="text-muted-foreground">Workflow</dt><dd>{definition.name}</dd>
         <dt className="text-muted-foreground">Execution policy</dt>
-        <dd>{definition.executionPolicy === "read-only" ? "Read-only" : definition.executionPolicy === "standard" ? "Standard" : "Inherited from Agents and reusable Workflows"}</dd>
+        <dd>{"effectivePolicy" in result && result.effectivePolicy === "read-only" ? "Read-only"
+          : definition.executionPolicy === "standard" ? "Standard" : definition.executionPolicy === "read-only" ? "Read-only"
+          : "No explicit policy verified"}</dd>
       </>}
       <dt className="text-muted-foreground">Status</dt><dd className="font-medium">{status}</dd>
     </dl>
     {result.message && <p className="text-sm text-muted-foreground">{result.message}</p>}
-    {result.state === "missing" && <p className="text-sm text-muted-foreground">Create a Workflow with the ID <code>{ADVISOR_WORKFLOW_ID}</code>, select its Agents and configure their Connections. Choose the execution policy in the Workflow editor.</p>}
+    {result.state === "missing" && <p className="text-sm text-muted-foreground">The selected Workflow is missing. Select an existing Workflow above, or create a Workflow and then select it here.</p>}
     {result.state === "unavailable" && !result.message && <p className="text-sm text-muted-foreground">ADT could not verify the Advisor configuration. Check repository access in Diagnostics and reload Settings.</p>}
     {"linkedAgents" in result && result.linkedAgents.length > 0 && <ul className="space-y-1 text-sm">
       {result.linkedAgents.map(({ id, agent, connection }) => <li key={id}>
@@ -168,7 +177,7 @@ async function AdvisorConfiguration({ access }: { access: RepositoryAccessContex
         <Link className={buttonStyles.secondary} href={workflowPath}>View Workflow</Link>
         <Link className={buttonStyles.secondary} href={`${workflowPath}/edit`}>Edit Workflow</Link>
       </>}
-      {result.state === "missing" && <Link className={buttonStyles.primary} href="/workflows/definitions/new?advisor=1">Create Advisor Workflow</Link>}
+      {result.state === "missing" && <Link className={buttonStyles.primary} href="/workflows/definitions/new">Create a Workflow</Link>}
       {result.state === "invalid" && !definition && <Link className={buttonStyles.secondary} href="/workflows/definitions">Workflow definitions</Link>}
       <Link className={buttonStyles.subtle} href="/workflows/agents">Agents</Link>
       <Link className={buttonStyles.subtle} href="/workflows/connections">Connections</Link>
@@ -184,7 +193,7 @@ export default async function SettingsPage() {
       action={<Link className={buttonStyles.secondary} href="/advisor">Back to Advisor</Link>} />
     <section id="advisor" aria-labelledby="advisor-settings-heading" className="adt-panel scroll-mt-20">
       <h2 id="advisor-settings-heading" className="text-lg font-semibold">Advisor configuration</h2>
-      <p className="mt-1 text-sm text-muted-foreground">Advisor uses the designated repository Workflow for new and existing Advisor Conversations.</p>
+      <p className="mt-1 text-sm text-muted-foreground">Choose the Workflow Advisor uses for new conversations. Previous conversations keep their original Workflow.</p>
       <Suspense fallback={<ContentLoading label="Loading Advisor configuration" rows={2} />}>
         <AdvisorConfiguration access={access} />
       </Suspense>

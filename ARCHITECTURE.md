@@ -113,7 +113,7 @@ Operational policy and recovery: [Agent tools and recovery](docs/agent-tools-and
 
 ### Advisor and knowledge
 
-- Advisor filters Conversations to the designated Workflow. Its execution authority comes from the same Git definitions and frozen Run policy as other entry points.
+- Advisor filters Conversations to the repository Workflow selected in Runtime settings. Existing conversations keep their targets. Execution authority comes from Git definitions and frozen Run policy.
 - Read-only verification Runs use the existing one-Agent Workflow execution path and bounded native evidence tools. Admission freezes the approved proposal revision and observed implementation head, GitHub check and changed-file coverage, and evidence references. PostgreSQL binds the Run to the review and retains generated findings only after a human accepts them against fresh evidence.
 - Guided corrections associate each separate Run with a prior managed Run, Runner job, publication block and pull request. Runner prepares the same managed branch at the reviewed head and checks the approved base before executing. The existing publication block updates the trusted pull request. A replacement starts from a reviewed managed base with its own identity.
 - Readiness reads and index maintenance share the repository-scoped Runtime index. Only authorised operators initiate embedding batches. The current Git graph determines lifecycle eligibility and revision applicability before page selection for lexical, hybrid and Git fallback retrieval.
@@ -188,7 +188,7 @@ Operator/security contract: [Codex Runner](codex-runner/README.md).
 - **Runtime -> PostgreSQL:** durable transitions are fenced so stale workers cannot commit after losing authority.
 - **Runtime -> providers/tools/private services:** destinations and credentials are resolved through explicit configuration and policy; raw external failures do not become trusted application data.
 - **Runtime -> Worker GitHub broker:** Runtime requests only the repository capability required for an admitted operation; broad GitHub App signing authority stays in the Worker.
-- **Runtime -> Codex Runner:** Runtime can request bounded Runner operations but never receives the Runner's Codex identity.
+- **Runtime -> Codex Runner:** Runtime owns the authenticated Controller connection over HTTPS or a dedicated encrypted internal Swarm overlay. Browser and Workflow inputs cannot select the destination. The Executor retains Codex identity.
 - **Runner Controller -> Executor/Repository Manager:** Controller signs internal authority; execution and Git roles receive verification authority only.
 - **Executor -> Repository Manager:** model-directed execution cannot manufacture trusted Git authority.
 

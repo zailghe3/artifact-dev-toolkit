@@ -58,7 +58,7 @@ Private provider/tool services are configured according to their owning connecti
 - public-provider credentials belong in the Runtime vault, not Runtime environment variables;
 - MCP destinations follow the Runtime network-safety policy;
 - private endpoints such as Ollama must be explicitly operator-approved;
-- Codex Runner uses its own service credentials and remains a separate execution boundary;
+- Codex Runner uses its own shared secret and remains a separate execution boundary. Use the encrypted private Swarm overlay or a configured HTTPS endpoint. [Runner connection setup](../docs/runtime-runner-swarm.md)
 - Security Profile services use non-secret Git configuration plus vault-backed credentials.
 
 Do not provision Cloudflare credentials, GitHub App private keys, browser-session secrets, Codex identity, or broad Portainer/Docker credentials to Runtime.

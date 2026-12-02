@@ -9,7 +9,7 @@ import { ArrowUp, GitBranch, History, MessageSquarePlus, Pencil, Pin, Search, Se
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { ADVISOR_WORKFLOW_ID, conversationSubmissionSchema, MAX_EXACT_TURNS,
+import { conversationSubmissionSchema, MAX_EXACT_TURNS,
   type ConversationCursor, type ConversationFilters, type ConversationFork, type ConversationPreferences,
   type ConversationSubmission, type ConversationTarget } from "../adt-runtime/src/conversation-contract";
 import { AgentToolInspector } from "@/components/AgentToolInspector";
@@ -564,7 +564,7 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
     } finally { setLoadingOlder(false); }
   }
 
-  const selectedTarget = targets?.find(item => targetKey(item) === target);
+  const selectedTarget = advisor ? targets?.[0] : targets?.find(item => targetKey(item) === target);
   const message = draft ?? selectedTarget?.starter ?? "";
   const availableTarget = data?.conversation.target ?? selectedTarget;
   const waitingForLaunch = Boolean(accepted && (!id || data?.head?.id !== accepted));
@@ -588,7 +588,7 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
     setError("");
     remember(candidate);
     try {
-      const result = await submitConversationTurn(candidate);
+      const result = await submitConversationTurn(candidate, undefined, advisor && !id ? "/advisor" : "/conversations");
       remember();
       setDraft("");
       setFiles([]);
@@ -602,7 +602,8 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
     } catch (failure) {
       const rejected = failure instanceof ConversationRequestError && failure.outcome === "rejected" && failure.status >= 400 && failure.status < 500 && failure.status !== 408 &&
         failure.status !== 429 && failure.code !== "conversation_summary_pending" &&
-        (!pending || failure.diagnostic?.operation === "conversations.prepare" && failure.code === "conversation_head_changed");
+        (!pending || failure.code === "advisor_selection_changed" ||
+          failure.diagnostic?.operation === "conversations.prepare" && failure.code === "conversation_head_changed");
       if (rejected) { remember(); if (id) void reload(); }
       setError(apiErrorMessage(failure, "Submission could not be confirmed. Retry this submission to check its status.",
         "Retry this submission to check its status."));
@@ -667,8 +668,8 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
     setError("");
   }
 
-  if (advisor && data && (data.conversation.target.kind !== "workflow" || data.conversation.target.id !== ADVISOR_WORKFLOW_ID)) {
-    return <div className="p-5"><Link className={buttonStyles.secondary} href={conversationHref("/conversations", id)}>Open in Conversations</Link></div>;
+  if (advisor && data && (data.conversation.target.kind !== "workflow" || data.conversation.target.id !== preselected?.id)) {
+    return <div className="p-5"><Link className={buttonStyles.secondary} href={conversationHref("/conversations", id, undefined, focus)}>Open in Conversations</Link></div>;
   }
 
   const earlier = data?.earlier;
@@ -724,7 +725,7 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
         {!id && <div className="mx-auto max-w-md py-10 text-center sm:py-20">
           <h2 className="text-2xl font-semibold tracking-tight">{advisor ? "Ask Advisor" : "Start a conversation"}</h2>
           {targets && targets.length === 0 && <p className="mt-3 text-sm text-muted-foreground">
-            {advisor ? <>The repository has no <code>advisor</code> Workflow. <Link className="underline" href="/settings#advisor">Configure Advisor</Link>.</>
+            {advisor ? <>The selected Advisor Workflow is unavailable. <Link className="underline" href="/settings#advisor">Configure Advisor</Link>.</>
               : <>Create an <Link href="/workflows/agents" className="underline">Agent</Link> or <Link href="/workflows/definitions" className="underline">Workflow</Link> before sending a message.</>}
           </p>}
           {selectedTarget && <p className="mt-2 text-sm text-muted-foreground">{selectedTarget.name} · {selectedTarget.kind === "agent" ? "Agent" : "Workflow"}</p>}

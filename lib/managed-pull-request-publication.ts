@@ -1,3 +1,4 @@
+import type { CodexRunnerTransportConfiguration } from "./codex-runner-transport.ts";
 import {executionFailureEvidenceSchema,recordedPostgresFailureCause,type ExecutionFailureEvidence} from "../adt-runtime/src/provider-execution.ts";
 import {workflowOperationDiagnosticSchema,type WorkflowOperationDiagnostic} from "./workflow-operation-diagnostics.ts";
 import {isRepositoryBrokerError,runtimeControlErrorCodeSchema} from "../adt-runtime/src/runtime-control-contract.ts";
@@ -55,7 +56,7 @@ export function managedPublicationFailure(error:unknown,stage:PublicationStage,b
  return new ManagedPublicationFailure(code,{operation:"managed_publication",component,stage,cause,outcome,execution,
   transport:runner?.transportDiagnostics,runnerRequest:runner?.evidence},execution);
 }
-export async function publishManagedPullRequest(input:{detail:RunDetail;stepId:string;associationStepId?:string;title:string;body:string;draft:boolean;access:RepositoryAccessContext;database:WorkflowD1Database;runner:{baseUrl:string;accessClientId:string;accessClientSecret:string;sharedSecret:string};fetcher?:typeof fetch;credentialProvider?:(capability:"write"|"pull_requests")=>Promise<RepositoryCredential>;beforeDispatch?:()=>Promise<void>;runnerGateway?:Pick<CodexRunnerWorkflowGateway,"publish">;pullRequestClient?:Pick<GitHubPullRequestClient,"createOrUpdate"|"update">}){
+export async function publishManagedPullRequest(input:{detail:RunDetail;stepId:string;associationStepId?:string;title:string;body:string;draft:boolean;access:RepositoryAccessContext;database:WorkflowD1Database;runner:CodexRunnerTransportConfiguration;runnerFetcher?:typeof fetch;fetcher?:typeof fetch;credentialProvider?:(capability:"write"|"pull_requests")=>Promise<RepositoryCredential>;beforeDispatch?:()=>Promise<void>;runnerGateway?:Pick<CodexRunnerWorkflowGateway,"publish">;pullRequestClient?:Pick<GitHubPullRequestClient,"createOrUpdate"|"update">}){
  let stage:PublicationStage="preparation",branchWriteConfirmed=false;
  try{
  const {detail}=input,associationStepId=input.associationStepId??input.stepId;
@@ -71,7 +72,7 @@ export async function publishManagedPullRequest(input:{detail:RunDetail;stepId:s
  if(grantedContentsPermission!=="write")throw new Error("managed_publication_write_permission_missing");
  await input.beforeDispatch?.();
  stage="dispatch";
- const runner=input.runnerGateway??new CodexRunnerWorkflowGateway(input.runner,input.fetcher),published=await runner.publish({environmentKey:(agent.adapterOptions as {environmentKey:string}).environmentKey,taskId:id,credential:write.token,message:`ADT: ${input.title.trim().slice(0,180)}`,expectedRepository:{owner:context.owner,repo:context.repository,baseBranch:context.baseBranch}}) as Record<string,unknown>,expectedBranch=prior?.head_branch??`adt/codex/${id}`;
+ const runner=input.runnerGateway??new CodexRunnerWorkflowGateway(input.runner,input.runnerFetcher??input.fetcher),published=await runner.publish({environmentKey:(agent.adapterOptions as {environmentKey:string}).environmentKey,taskId:id,credential:write.token,message:`ADT: ${input.title.trim().slice(0,180)}`,expectedRepository:{owner:context.owner,repo:context.repository,baseBranch:context.baseBranch}}) as Record<string,unknown>,expectedBranch=prior?.head_branch??`adt/codex/${id}`;
  stage="response";
  const {changed,branch,baseBranch,commit}=validateManagedPublishResult(published,{owner:context.owner,repo:context.repository,baseBranch:context.baseBranch,branch:expectedBranch});
  branchWriteConfirmed=changed;

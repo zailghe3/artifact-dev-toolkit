@@ -1,12 +1,12 @@
 import { z } from "zod";
-import { ADVISOR_WORKFLOW_ID, conversationCursorSchema, conversationFiltersSchema,
+import { conversationCursorSchema, conversationFiltersSchema,
   conversationSubmissionSchema, conversationTargetSchema } from "../../../adt-runtime/src/conversation-contract";
 import { requireApiRepositoryAccess } from "@/lib/auth";
 import { noStoreHeaders } from "@/lib/auth-core";
 import type { ConversationList } from "@/lib/conversation-types";
 import { launchConversationTurn, workflowRepositoryContext } from "@/lib/workflow-run-admission";
 import { readBoundedJson, workflowError } from "@/lib/workflow-http";
-import { workflowRuntimeCommand } from "@/lib/workflow-services";
+import { getAdvisorTarget, workflowRuntimeCommand } from "@/lib/workflow-services";
 import { withApiMutationOutcome } from "@/lib/api-request";
 import { RuntimeManagementError } from "@/lib/runtime-service-client";
 
@@ -19,7 +19,7 @@ export async function GET(request: Request) {
     const before = params.has("before") ? conversationCursorSchema.parse({
       id: params.get("before"), updatedAt: params.get("date"), pinned: params.get("pinned") === "true",
     }) : undefined;
-    const target = params.get("view") === "advisor" ? { kind: "workflow" as const, id: ADVISOR_WORKFLOW_ID } :
+    const target = params.get("view") === "advisor" ? await getAdvisorTarget(auth.access.repositoryId) :
       params.has("targetId") ? conversationTargetSchema.parse({ kind: params.get("targetKind"), id: params.get("targetId") }) : undefined;
     const filters = conversationFiltersSchema.parse({
       state: params.get("state") ?? undefined, status: params.get("status") ?? undefined, category: params.get("category") ?? undefined,
@@ -39,12 +39,13 @@ export async function POST(request: Request) {
     input = conversationSubmissionSchema.parse(await readBoundedJson(request, 400_000));
   } catch (error) { return withApiMutationOutcome(workflowError(error), "rejected"); }
   try {
-    const launched = await launchConversationTurn(auth.access, input);
+    const advisorShortcut = new URL(request.url).searchParams.get("view") === "advisor" ? true : undefined;
+    const launched = await launchConversationTurn(auth.access, input, undefined, advisorShortcut);
     return Response.json(launched, { status: launched.replay ? 200 : 201, headers: noStoreHeaders });
   } catch (error) {
     const response = workflowError(error);
     return error instanceof RuntimeManagementError && (error.operation === "conversations.prepare" ||
-      error.operation === "runs.launch" && error.code.startsWith("file_")) &&
+      error.operation === "runs.launch" && (error.code.startsWith("file_") || error.code === "advisor_selection_changed")) &&
       error.observation.authenticated === true && error.observation.result === "operation_rejected" &&
       !error.observation.execution ? withApiMutationOutcome(response, "rejected") : response;
   }

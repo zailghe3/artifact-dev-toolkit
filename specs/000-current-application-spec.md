@@ -132,8 +132,9 @@
 
 ## 10. Advisor and knowledge
 
-- Advisor opens the shared Conversations interface filtered to the designated `advisor` Workflow.
-- Settings identifies the designated Workflow, its availability, policy, Agents, and Connections and links to the relevant definition management pages.
+- Advisor opens the shared Conversations interface filtered to the Workflow saved for the current repository. An unset selection defaults to `advisor`.
+- Settings lets authorised users select an existing Workflow and shows its readiness, policy, Agents and Connections. A missing selection remains visible until it is repaired or changed.
+- Changes to the selection affect new Advisor conversations. Existing conversations and frozen Runs retain their targets and remain accessible through Conversations.
 - Settings checks saved Workflow structure, execution policy, referenced Agents, and known Connection prerequisites. It distinguishes missing, invalid, and unusable configuration from unavailable evidence. Live provider readiness is checked separately.
 - Advisor uses the selected Agents and Connections from that Workflow and the same Git-defined execution policy as other entry points. Previously protected Advisor definitions need explicit configuration before they can start new Runs with standard authority.
 - An authorised Workflow can use a Knowledge Proposal block to offer later review of a selected output. The Workflow completes independently of the review.

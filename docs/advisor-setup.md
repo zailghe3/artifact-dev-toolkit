@@ -1,10 +1,12 @@
 # Set up Advisor
 
-Advisor opens Conversations filtered to the `advisor` Workflow in the configured artifact repository. It uses the same execution, approval, and history experience as other conversations.
+Advisor opens Conversations filtered to the Workflow selected for the current artifact repository. It uses the same execution, approval, and history experience as other conversations.
 
 ## Configure the Workflow
 
-- Open **Settings → Advisor configuration** to check the current Workflow, its Agents, Connections, and execution policy. Use the direct links to edit the Workflow or start a new definition with the designated ID.
+- Open **Settings → Advisor configuration**, select an existing Workflow by name and ID, and save. ADT uses `advisor` as the default until a selection is saved.
+- Check the selected Workflow's graph, Agents, Connections and execution policy in Settings. If the selection goes missing, restore the definition or save a different Workflow. Settings links directly to the selected definition and editor.
+- Changing the selection affects new Advisor conversations. Earlier conversations and their Runs keep their original Workflow and remain available in **Conversations**.
 
 - Configure a compatible tool-capable provider Connection. The Agent selects the Connection, and the Connection supplies the model.
 - Generate starter definitions in a checkout of the configured artifact repository using the setup command.
@@ -19,7 +21,6 @@ Advisor opens Conversations filtered to the `advisor` Workflow in the configured
 - Choose **Standard (ordinary grants)** on the Workflow only when you intend to use the ordinary authority of its Agents. Read-only declarations on Agents or reused Workflows still restrict the whole Run. Historical Runs retain their frozen authority.
 - The starter recommends improvements and offers proposal review when the request calls for it. Generate starter definitions in a separate checkout to compare against an installed Advisor. Review and apply the Git changes explicitly for your repository.
 - Add a **Knowledge Proposal** block to a selected analysis output when you want to offer it for knowledge review. [Advisor evidence and proposals](advisor-improvements.md)
-- If an earlier setup selected a different Workflow, its definition remains available in Conversations. Put the intended Advisor definition at the `advisor` identity to use the Advisor shortcut.
 - Explicitly granted native ADT reads use the usual ADT security controls from both entry points.
 
 ## Review and publish knowledge

@@ -25,8 +25,8 @@ export const hasReadOnlyExecution = (run: Pick<WorkflowRun,"executionPolicy"|"ad
   run.executionPolicy === "read-only" || Boolean(run.advisorContext);
 
 /** The legacy shortcut used to imply protection. Require an explicit policy before it can lose that protection. */
-export function assertWorkflowPolicyCommissioned(run: PolicySources & Pick<WorkflowRun,"workflowId"|"executionPolicy"|"advisorContext">) {
-  if (run.workflowId === ADVISOR_WORKFLOW_ID && run.semanticWorkflowSnapshot?.executionPolicy !== "standard" &&
+export function assertWorkflowPolicyCommissioned(run: PolicySources & Pick<WorkflowRun,"workflowId"|"executionPolicy"|"advisorContext">, advisorShortcut = false) {
+  if ((advisorShortcut || run.workflowId === ADVISOR_WORKFLOW_ID) && run.semanticWorkflowSnapshot?.executionPolicy !== "standard" &&
     !requiredExecutionPolicy(run) && !hasReadOnlyExecution(run)) throw new Error("workflow_policy_commissioning_required");
 }
 

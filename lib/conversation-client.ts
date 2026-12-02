@@ -23,9 +23,9 @@ export function conversationRequest<T>(url: string, init?: RequestInit): Promise
 const launchSchema = z.object({ conversationId: conversationIdSchema, turnId: conversationIdSchema,
   runId: z.string().min(1).max(128), replay: z.boolean() }).strict();
 
-export async function submitConversationTurn(submission: { conversationId: string; turnId: string }, fetcher?: typeof fetch) {
+export async function submitConversationTurn(submission: { conversationId: string; turnId: string }, fetcher?: typeof fetch, view: ConversationView = "/conversations") {
   const schema = launchSchema.refine(result => result.conversationId === submission.conversationId && result.turnId === submission.turnId);
-  return apiRequest("/api/conversations", jsonTurnRequest(submission), fetcher, { maxBytes: 4096, schema });
+  return apiRequest(view === "/advisor" ? "/api/conversations?view=advisor" : "/api/conversations", jsonTurnRequest(submission), fetcher, { maxBytes: 4096, schema });
 }
 
 export const jsonTurnRequest = (body: unknown, method = "POST") =>

@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { AUTH_WINDOW_MS } from "./protocol.js";
 import { inTransaction } from "./postgres.js";
 import type { Pool } from "pg";
-import type { AdvisorSettings, OperationalSettingsCommand } from "./operational-settings-contract.js";
+import { advisorSettingsRecordSchema, type OperationalSettingsCommand } from "./operational-settings-contract.js";
+import { PostgresWorkflowDatabase } from "./workflow-database.js";
 
 export class OperationalSettingsConflict extends Error {
   constructor(readonly code: "advisor_settings_conflict" | "runtime_settings_conflict") {
@@ -19,33 +20,37 @@ export function recordManagementNonce(pool: Pool, nonce: string, timestamp: numb
   });
 }
 
+export async function readAdvisorSettings(database: PostgresWorkflowDatabase, repositoryId: number) {
+  const row = await database.prepare("SELECT settings_json AS settings, revision FROM advisor_settings WHERE repository_id = ?")
+    .bind(repositoryId).first<{ settings: string; revision: number }>();
+  return row
+    ? advisorSettingsRecordSchema.parse({ settings: JSON.parse(row.settings), revision: row.revision })
+    : { settings: { workflowId: null, override: null }, revision: 0 };
+}
+
 export function operationalSettings(pool: Pool) {
+  const database = new PostgresWorkflowDatabase(pool);
   return async (command: OperationalSettingsCommand) => {
     const { repositoryId } = command;
     switch (command.operation) {
-      case "advisor.get": {
-        const result = await pool.query<{ settings: AdvisorSettings; revision: number }>(
-          "SELECT settings_json AS settings, revision FROM advisor_settings WHERE repository_id = $1", [repositoryId],
-        );
-        return result.rows[0] ?? {
-          settings: { workflowId: null, override: null }, revision: 0,
-        };
-      }
+      case "advisor.get":
+        return readAdvisorSettings(database, repositoryId);
       case "advisor.save": {
         const { settings, revision } = command;
-        // Replays from a lost response may return the already committed result.
-        // An intervening update with a different value is a revision conflict.
-        const saved = revision === 0
-          ? await pool.query(`INSERT INTO advisor_settings (repository_id, settings_json)
-            VALUES ($1, $2) ON CONFLICT (repository_id) DO NOTHING RETURNING revision`, [repositoryId, settings])
-          : await pool.query(`UPDATE advisor_settings SET settings_json = $2, revision = revision + 1
-            WHERE repository_id = $1 AND revision = $3 RETURNING revision`, [repositoryId, settings, revision]);
-        if (saved.rowCount !== 1) {
-          const replay = await pool.query(`SELECT 1 FROM advisor_settings WHERE repository_id = $1
-            AND settings_json::jsonb = $2::jsonb AND revision = $3`, [repositoryId, settings, revision + 1]);
-          if (replay.rowCount !== 1) throw new OperationalSettingsConflict("advisor_settings_conflict");
-        }
-        return { settings, revision: revision + 1 };
+        // Share the operational transaction lock with new Advisor conversation admission.
+        return database.transaction(async db => {
+          const saved = revision === 0
+            ? await db.prepare(`INSERT INTO advisor_settings (repository_id, settings_json)
+              VALUES (?, ?) ON CONFLICT (repository_id) DO NOTHING RETURNING revision`).bind(repositoryId, settings).first()
+            : await db.prepare(`UPDATE advisor_settings SET settings_json = ?, revision = revision + 1
+              WHERE repository_id = ? AND revision = ? RETURNING revision`).bind(settings, repositoryId, revision).first();
+          // An exact replay may return its committed result unless another write intervened.
+          if (!saved && !await db.prepare(`SELECT 1 FROM advisor_settings WHERE repository_id = ?
+            AND settings_json::jsonb = ?::jsonb AND revision = ?`).bind(repositoryId, settings, revision + 1).first()) {
+            throw new OperationalSettingsConflict("advisor_settings_conflict");
+          }
+          return { settings, revision: revision + 1 };
+        });
       }
       case "codex.list": {
         const { rows } = await pool.query(`SELECT environment_key AS key, display_name AS name,

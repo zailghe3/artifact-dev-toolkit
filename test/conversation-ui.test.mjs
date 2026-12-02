@@ -393,11 +393,11 @@ test('complete response copies every authorised section in order without eager l
 
 test('the shared composer applies a Workflow template and retries an uncertain submission by its original identity', async t => {
   const requests = [];
-  const workflow = { kind: 'workflow', id: 'advisor', name: 'Advisor', starter: 'Review:\n- ' };
+  const workflow = { kind: 'workflow', id: 'repository-review', name: 'Repository Review', starter: 'Review:\n- ' };
   const target = { kind: workflow.kind, id: workflow.id };
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url.startsWith('/api/conversations/targets')) return Response.json({ targets: [workflow] });
-    if (url === '/api/conversations' && init.method === 'POST') {
+    if (url === '/api/conversations?view=advisor' && init.method === 'POST') {
       const body = JSON.parse(init.body);
       requests.push(body);
       if (requests.length === 1) throw Error('unconfirmed transport');

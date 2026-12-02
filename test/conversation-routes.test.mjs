@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installTsxHook } from './render-tsx.mjs';
+import { selectedAdvisorWorkflowId } from '../adt-runtime/src/operational-settings-contract.ts';
 import { browserMutationRejection } from '../lib/request-origin.ts';
 
 const requireTsx = installTsxHook();
+const { RuntimeOperationalSettingsError } = requireTsx('../lib/adt-runtime-client.ts');
 const Module = requireTsx('node:module');
 const originalLoad = Module._load;
 const commands = [], launches = [];
 const scope = { repositoryId: 42, installationId: 7, owner: 'acme', repository: 'private', branch: 'main', root: 'artifacts' };
 const auth = { access: { ...scope, repo: scope.repository, githubId: 9, login: 'reviewer' }, session: { githubId: 9, login: 'reviewer', id: 'browser-session' } };
+let advisor = { settings: { workflowId: null, override: { connectionKey: 'legacy', model: 'legacy-model' } }, revision: 0 };
+const advisorWorkflows = ['advisor', 'review', 'analysis'];
+const advisorLaunches = [];
 let denied = false;
 let fresh = false;
 Module._load = function (name, parent, isMain) {
@@ -18,22 +23,50 @@ Module._load = function (name, parent, isMain) {
   } };
   if (name === '@/lib/workflow-run-admission') return {
     workflowRepositoryContext: access => { assert.equal(access.repositoryId, scope.repositoryId); return scope; },
-    launchConversationTurn: async (access, input) => {
+    launchConversationTurn: async (access, input, _dependencies, advisorShortcut) => {
       assert.equal(access.repositoryId, scope.repositoryId);
       launches.push(input);
+      if (advisorShortcut) advisorLaunches.push(input);
       return { conversationId: input.conversationId, turnId: input.turnId, runId: crypto.randomUUID(), replay: false };
     },
   };
-  if (name === '@/lib/workflow-services') return { workflowRuntimeCommand: async command => {
-    commands.push(command);
-    if (command.operation === 'knowledge.from-action') return { id: 'proposal-id' };
-    return { items: [], next: null };
-  } };
+  if (name === '@/lib/workflow-services') return {
+    workflowRuntimeCommand: async command => {
+      commands.push(command);
+      if (command.operation === 'knowledge.from-action') return { id: 'proposal-id' };
+      return { items: [], next: null };
+    },
+    getAdvisorTarget: async repositoryId => {
+      assert.equal(repositoryId, scope.repositoryId);
+      return { kind: 'workflow', id: selectedAdvisorWorkflowId(advisor.settings) };
+    },
+    getAdvisorSettingsStore: async repositoryId => {
+      assert.equal(repositoryId, scope.repositoryId);
+      return {
+        read: async () => advisor,
+        save: async (settings, revision) => {
+          if (revision !== advisor.revision) throw new RuntimeOperationalSettingsError('advisor_settings_conflict', 'fixture');
+          advisor = { settings, revision: revision + 1 };
+          return advisor;
+        },
+      };
+    },
+    createWorkflowDefinitionRepository: access => {
+      assert.equal(access.repositoryId, scope.repositoryId);
+      return {
+        getWorkflow: async id => advisorWorkflows.includes(id) ? { definition: { id, name: 'Workflow ' + id } } : undefined,
+        listAgents: async () => [{ definition: { id: 'one', name: 'Agent one' } }],
+        listWorkflows: async () => advisorWorkflows.map(id => ({ definition: { id, name: 'Workflow ' + id } })),
+      };
+    },
+  };
   return originalLoad.call(this, name, parent, isMain);
 };
-let routes, detail, actions, interactions;
+let routes, detail, actions, interactions, targets, settings;
 try {
   routes = requireTsx('../app/api/conversations/route.ts');
+  targets = requireTsx('../app/api/conversations/targets/route.ts');
+  settings = requireTsx('../app/api/advisor/settings/route.ts');
   detail = requireTsx('../app/api/conversations/[id]/route.ts');
   actions = requireTsx('../app/api/workflow-runs/[runId]/actions/[actionId]/route.ts');
   interactions = requireTsx('../app/api/workflow-runs/[runId]/interactions/[requestId]/route.ts');
@@ -77,6 +110,34 @@ test('Advisor is a repository-scoped history filter and sends the ordinary conve
     assert.equal((await routes.POST(request)).status, 201);
   }
   assert.deepEqual(launches.at(-1), launches.at(-2));
+});
+
+test('Advisor settings change the scoped history and targets and preserve the stored override', async () => {
+  const selection = (workflowId, revision, origin = app) =>
+    settings.PUT(post('/api/advisor/settings', { workflowId, revision }, origin, 'PUT'));
+  const target = () => targets.GET(new Request(app + '/api/conversations/targets?view=advisor'));
+  assert.equal((await (await target()).json()).targets[0].id, 'advisor');
+  assert.equal((await selection('review', 0, 'https://other.example')).status, 403);
+  assert.equal((await selection('missing', 0)).status, 404);
+  const first = await selection('review', 0);
+  assert.equal(first.status, 200);
+  assert.deepEqual(await first.json(), { workflowId: 'review', revision: 1 });
+  assert.equal((await selection('analysis', 0)).status, 409);
+  assert.equal((await (await target()).json()).targets[0].id, 'review');
+  assert.equal((await selection('analysis', 1)).status, 200);
+  assert.deepEqual(advisor.settings.override, { connectionKey: 'legacy', model: 'legacy-model' });
+  const selected = { kind: 'workflow', id: 'analysis' };
+  assert.equal((await (await target()).json()).targets[0].id, selected.id);
+  assert.equal((await routes.GET(new Request(app + '/api/conversations?view=advisor&targetId=review'))).status, 200);
+  assert.deepEqual(commands.at(-1).target, selected);
+  assert.equal((await routes.POST(post('/api/conversations?view=advisor', { ...submission, target: selected }))).status, 201);
+  assert.deepEqual(advisorLaunches.at(-1).target, selected);
+  advisorWorkflows.pop();
+  const missing = await target();
+  assert.equal(missing.status, 404);
+  assert.equal((await missing.json()).code, 'advisor_workflow_missing');
+  const general = await targets.GET(new Request(app + '/api/conversations/targets'));
+  assert.deepEqual((await general.json()).targets.map(item => item.id), ['one', 'advisor', 'review']);
 });
 
 test('a response action invokes only the exact stored identity with fresh user authority', async () => {

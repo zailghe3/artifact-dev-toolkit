@@ -4,7 +4,7 @@ services:
     image: poulti/adt-codex-runner:REPLACE_WITH_MERGED_GIT_SHA
     environment:
       CODEX_RUNNER_ROLE: controller
-      CODEX_RUNNER_SHARED_SECRET_FILE: /run/secrets/runner_shared_secret
+      CODEX_RUNNER_SHARED_SECRET_FILE: /run/secrets/Codex_Runner_Shared_Secret
       CODEX_RUNNER_EXECUTOR_SIGNING_PRIVATE_KEY_FILE: /run/secrets/executor_signing_private_key
       CODEX_RUNNER_EXECUTOR_REDEPLOY_WEBHOOK_FILE: /run/secrets/executor_redeploy_webhook
       CODEX_RUNNER_EXECUTOR_URL: http://codex-runner-executor:8790
@@ -13,13 +13,13 @@ services:
       CODEX_RUNNER_STATE_DIR: /data/runner
     volumes:
       - codex-runner-state:/data/runner
-    secrets: [runner_shared_secret, executor_signing_private_key, executor_redeploy_webhook]
+    secrets: [Codex_Runner_Shared_Secret, executor_signing_private_key, executor_redeploy_webhook]
     configs:
       - source: codex_environments
         target: /run/config/codex-environments.json
     networks:
-      codex-ingress:
-        aliases: [codex-runner]
+      adt-runtime-runner-private:
+        aliases: [codex-runner-controller]
       codex-runner-control-overlay: {}
   codex-runner-executor:
     image: poulti/adt-codex-runner:REPLACE_WITH_MERGED_GIT_SHA
@@ -131,7 +131,7 @@ services:
     cap_add: [SETUID, SETGID]
     networks: [codex-runner-repository-egress-overlay, codex-runner-uplink-overlay]
 secrets:
-  runner_shared_secret: {external: true}
+  Codex_Runner_Shared_Secret: {external: true}
   executor_signing_private_key: {external: true}
   executor_redeploy_webhook: {external: true, name: Codex_Runner_Executor_Redeploy_Webhook}
 configs:
@@ -149,7 +149,8 @@ volumes:
   # Trusted mirrors, Git control files, and task records. Never mount this into executor.
   codex-runner-repository-state: {}
 networks:
-  codex-ingress: {external: true}
+  # Create and verify the encrypted overlay before deploying this stack.
+  adt-runtime-runner-private: {external: true}
   codex-runner-control-overlay: {driver: overlay, internal: true}
   codex-runner-executor-egress-overlay: {driver: overlay, internal: true}
   codex-runner-repository-egress-overlay: {driver: overlay, internal: true}

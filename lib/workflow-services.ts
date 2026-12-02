@@ -15,7 +15,7 @@ import type { RepositoryAccessContext } from "./repository-authorization.ts";
 import { githubContentsRequest, createWorkflowConnectionDefinitionRepository } from "./workflow-definition-access.ts";
 export { createWorkflowDefinitionRepository, createWorkflowConnectionDefinitionRepository } from "./workflow-definition-access.ts";
 import {listConnectionDescriptors,codexRunnerDescriptor,assertUniqueConnectionDescriptors} from "./workflow-connections.ts";
-import {codexEnvironmentInputSchema,type CodexEnvironmentDescriptor} from "../adt-runtime/src/operational-settings-contract.ts";
+import {codexEnvironmentInputSchema,selectedAdvisorWorkflowId,type AdvisorSettings,type CodexEnvironmentDescriptor} from "../adt-runtime/src/operational-settings-contract.ts";
 import type {RunnerEnvironmentDescriptor,RunnerModelDescriptor} from "./codex-runner-client.ts";
 import {runtimeProviderClient,runtimeProviderConnectionStore} from "./runtime-provider-client.ts";
 import {diagnosticObservationFailure,type ObservationFailure} from "./diagnostic-observations.ts";
@@ -59,8 +59,8 @@ export async function getWorkflowRunStorage(repositoryId:number){
  const env=await getWorkflowEnvironment(),config=adtRuntimeConfiguration(env as unknown as Record<string,unknown>);
  const launch=async<T>(run:WorkflowRun,conversation?:ConversationSubmission,initiatorId?:number,
   writing?:{id:string;proposal:import("../adt-runtime/src/writing-contract.ts").WritingProposal},gitReferences?:GitReferences,
-  historicalGitReferences?:GitReference[],implementation?:ImplementationRequest,verification?:VerificationAdmission,files?:import("../adt-runtime/src/file-contract.ts").AttachmentSelection[],fileContextAcknowledged?:true)=>runtimeControl<T>(config,{operation:"runs.launch",repositoryId,
-  snapshot:run as unknown as Record<string,unknown>,conversation,initiatorId,writing,implementation,verification,files,fileContextAcknowledged,gitReferences,historicalGitReferences,publicationAuthorities:await signManagedRepositoryAuthorities(run,env.SESSION_SECRET),
+  historicalGitReferences?:GitReference[],implementation?:ImplementationRequest,verification?:VerificationAdmission,files?:import("../adt-runtime/src/file-contract.ts").AttachmentSelection[],fileContextAcknowledged?:true,advisorShortcut?:true)=>runtimeControl<T>(config,{operation:"runs.launch",repositoryId,
+  snapshot:run as unknown as Record<string,unknown>,conversation,advisorShortcut,initiatorId,writing,implementation,verification,files,fileContextAcknowledged,gitReferences,historicalGitReferences,publicationAuthorities:await signManagedRepositoryAuthorities(run,env.SESSION_SECRET),
   ...(run.executionPlan && "planVersion" in run.executionPlan && (usesAdvisorBlocks(run.executionPlan) || run.semanticWorkflowSnapshot?.knowledgeQuery)
     ? { advisorVersion: ADVISOR_WORKFLOW_VERSION } : {}),
   ...(run.executionPlan && "planVersion" in run.executionPlan && usesInteractiveBlocks(run.executionPlan)
@@ -71,7 +71,7 @@ export async function getWorkflowRunStorage(repositoryId:number){
   findRunByIdempotencyKey:async(key:string)=>await runtimeControl<RunDetail|null>(config,{operation:"runs.find",repositoryId,key})??undefined,
   createRun:(run:WorkflowRun,initiatorId?:number,files?:import("../adt-runtime/src/file-contract.ts").AttachmentSelection[],fileContextAcknowledged?:true)=>launch<RunDetail>(run,undefined,initiatorId,undefined,undefined,undefined,undefined,undefined,files,fileContextAcknowledged),
   createConversationRun:(run:WorkflowRun,submission:ConversationSubmission,initiatorId?:number,gitReferences?:GitReferences,
-    historicalGitReferences?:GitReference[])=>launch<ConversationLaunch>(run,submission,initiatorId,undefined,gitReferences,historicalGitReferences),
+    historicalGitReferences?:GitReference[],advisorShortcut?:true)=>launch<ConversationLaunch>(run,submission,initiatorId,undefined,gitReferences,historicalGitReferences,undefined,undefined,undefined,undefined,advisorShortcut),
   createImplementationRun:(run:WorkflowRun,initiatorId:number,implementation:ImplementationRequest)=>
     launch<RunDetail>(run,undefined,initiatorId,undefined,undefined,undefined,implementation),
   createVerificationRun:(run:WorkflowRun,initiatorId:number,verification:VerificationAdmission)=>
@@ -98,6 +98,20 @@ export async function getProviderModelService(repositoryId:number){return runtim
 export async function getWorkflowProviderConnectionStore(access:RepositoryAccessContext){
  return runtimeProviderConnectionStore(createWorkflowConnectionDefinitionRepository(access),await getProviderModelService(access.repositoryId));
 }
+export async function getAdvisorSettingsStore(repositoryId: number) {
+ const config = adtRuntimeConfiguration(await getWorkflowEnvironment() as unknown as Record<string, unknown>);
+ return {
+  read: () => requestRuntimeOperationalSettings(config, { operation: "advisor.get", repositoryId }),
+  save: (settings: AdvisorSettings, revision: number) =>
+   requestRuntimeOperationalSettings(config, { operation: "advisor.save", repositoryId, settings, revision }),
+ };
+}
+
+export async function getAdvisorTarget(repositoryId: number) {
+ const { settings } = await (await getAdvisorSettingsStore(repositoryId)).read();
+ return { kind: "workflow" as const, id: selectedAdvisorWorkflowId(settings) };
+}
+
 export async function getWorkflowCodexEnvironmentStore(repositoryId:number){
  const config=adtRuntimeConfiguration(await getWorkflowEnvironment() as unknown as Record<string,unknown>);
  return {

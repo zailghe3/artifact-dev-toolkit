@@ -105,3 +105,41 @@ test('managed publish keeps unverified Runner service access failures uncertain'
   assert.equal(h.db.writes.length,0);
  }
 });
+
+test('managed publication validates its Runner receipt over the Swarm transport and preserves unknown outcomes', async () => {
+ for (const lost of [false, true]) {
+  const h = harness({ changed: true });
+  delete h.input.runnerGateway;
+  h.input.runner = { ...h.input.runner, baseUrl: 'http://codex-runner-controller:8789', transport: 'swarm-internal' };
+  let writes = 0;
+  h.input.runnerFetcher = async (url, init) => {
+   writes++;
+   assert.equal(String(url), 'http://codex-runner-controller:8789/v1/repositories/publish');
+   assert.equal(init.method, 'POST');
+   assert.equal(init.redirect, 'manual');
+   const headers = new Headers(init.headers);
+   assert.equal(headers.get('x-codex-runner-secret'), 'shared');
+   assert.equal(headers.has('cf-access-client-id') || headers.has('cf-access-client-secret'), false);
+   const request = JSON.parse(init.body);
+   assert.deepEqual(request.expectedRepository, { owner: 'example', repo: 'project', baseBranch: 'main' });
+   assert.equal(request.credential, 'write-token');
+   if (lost) throw new TypeError('private response lost after push');
+   return Response.json({ changed: true, repository: { owner: 'example', repo: 'project' }, baseBranch: 'main',
+    branch: `adt/codex/${request.taskId}`, commitSha: h.commit });
+  };
+  if (lost) {
+   await assert.rejects(publishManagedPullRequest(h.input), error => {
+    assert.equal(error.code, 'provider_publish_ambiguous');
+    assert.doesNotMatch(JSON.stringify(error), /private response|write-token/);
+    return true;
+   });
+   assert.equal(h.prCalls.length + h.db.writes.length, 0);
+  } else {
+   const publication = await publishManagedPullRequest(h.input);
+   assert.equal(publication.commitSha, h.commit);
+   assert.equal(h.prCalls.length, 1);
+   assert.equal(h.db.writes.length, 1);
+  }
+  assert.equal(writes, 1);
+ }
+});

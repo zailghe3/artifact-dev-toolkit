@@ -1,3 +1,4 @@
+import { validateRunnerTransport, type CodexRunnerTransportConfiguration } from "./codex-runner-transport.ts";
 import {jobFailureReasons,parseRunnerJobDiagnostic,readRunnerFailureEvidence,type JobFailureReason,type RunnerFailureCause,type RunnerFailureEvidence,type RunnerJobDiagnostic} from "../codex-runner/src/runner-failure-contract.ts";
 import {readResponseJson,ResponseJsonError} from "./bounded-json.ts";
 import type {ResolvedConnection} from "./workflow-connections.ts";
@@ -31,21 +32,31 @@ export class RunnerGatewayError extends Error {
  }
 }
 export class CodexRunnerWorkflowGateway{
- private readonly configuration:{baseUrl:string;accessClientId:string;accessClientSecret:string;sharedSecret:string};private readonly injectedFetcher?:typeof fetch;private readonly timeoutMs:number;
- constructor(configuration:{baseUrl:string;accessClientId:string;accessClientSecret:string;sharedSecret:string},injectedFetcher?:typeof fetch,timeoutMs=15_000){this.configuration=configuration;this.injectedFetcher=injectedFetcher;this.timeoutMs=timeoutMs}
- private performFetch(input:string|URL,init?:RequestInit){return(this.injectedFetcher??globalThis.fetch)(input,init)}
- private headers(clientRequestId:string){return{accept:"application/json","content-type":"application/json","CF-Access-Client-Id":this.configuration.accessClientId,"CF-Access-Client-Secret":this.configuration.accessClientSecret,"X-Codex-Runner-Secret":this.configuration.sharedSecret,"X-ADT-Request-ID":clientRequestId,"X-ADT-Runner-Diagnostics":"1"}}
+ private readonly transport: ReturnType<typeof validateRunnerTransport> | undefined;
+ private readonly injectedFetcher?: typeof fetch;
+ private readonly timeoutMs: number;
+ constructor(configuration: CodexRunnerTransportConfiguration, injectedFetcher?: typeof fetch, timeoutMs = 15_000) {
+  this.injectedFetcher = injectedFetcher;
+  this.timeoutMs = timeoutMs;
+  try { this.transport = validateRunnerTransport(configuration); }
+  catch { this.transport = undefined; }
+ }
  private async request(path:string,init:RequestInit={},mutation=false) {
+  if (!this.transport) throw new RunnerGatewayError("connection_unavailable");
   const started=Date.now(),clientRequestId=`adt-${crypto.randomUUID()}`,signal=AbortSignal.timeout(this.timeoutMs);
   let response:Response;
-  try{response=await this.performFetch(new URL(path,this.configuration.baseUrl),{...init,
-   headers:{...this.headers(clientRequestId),...init.headers},signal,redirect:"manual"})}
+  try{response=await (this.injectedFetcher??globalThis.fetch)(new URL(path,this.transport.endpoint),{...init,
+   headers:{...this.transport.headers,"X-ADT-Request-ID":clientRequestId},signal,redirect:"manual"})}
   catch(error){
    const exception=classifyTransportException(error),local=isLocalRuntimeTransportRejection(exception.reason);
    throw new RunnerGatewayError("runner_unavailable",mutation&&!local,{clientRequestId,elapsedMs:Date.now()-started,
     outcome:signal.aborted?"timeout":"network_error",...exception});
   }
   const diagnostics:ProviderTransportDiagnostics={clientRequestId,httpStatus:response.status,elapsedMs:Date.now()-started,outcome:"response_received"};
+  if (response.status >= 300 && response.status < 400) {
+   void response.body?.cancel().catch(() => undefined);
+   throw new RunnerGatewayError("invalid_response", mutation, diagnostics);
+  }
   let value:unknown;
   try{value=await readResponseJson(response,300_000)}
   catch(error){
@@ -136,4 +147,8 @@ export class CodexRunnerWorkflowGateway{
  }
 
 }
-export function gatewayFromConnection(connection:ResolvedConnection){const value=connection.serverConfiguration as Record<string,unknown>|undefined;if(!value||typeof value.baseUrl!=="string"||typeof value.accessClientId!=="string"||typeof value.accessClientSecret!=="string"||typeof value.sharedSecret!=="string")throw new RunnerGatewayError("connection_unavailable");return new CodexRunnerWorkflowGateway(value as {baseUrl:string;accessClientId:string;accessClientSecret:string;sharedSecret:string})}
+export function gatewayFromConnection(connection: ResolvedConnection) {
+ const configuration = connection.serverConfiguration as (CodexRunnerTransportConfiguration & {fetcher?: typeof fetch}) | undefined;
+ if (!configuration) throw new RunnerGatewayError("connection_unavailable");
+ return new CodexRunnerWorkflowGateway(configuration, configuration.fetcher);
+}
