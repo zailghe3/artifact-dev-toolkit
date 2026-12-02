@@ -25,7 +25,7 @@ services:
         uid: "1000"
         gid: "1000"
         mode: 0400
-    networks: [ingress, database, adt-runtime-runner-private]
+    networks: [ingress, database]
     volumes:
       - runtime-keys:/runtime-keys
     healthcheck:
@@ -46,9 +46,7 @@ secrets:
   Codex_Runner_Shared_Secret: {external: true}
   ADT_Runtime_Postgres_Password: {external: true}
 networks:
-  # Create and verify the encrypted overlay before deploying this stack.
-  adt-runtime-runner-private: {external: true}
-  ingress: {external: true, name: replace-with-ingress-network}
+  ingress: {external: true, name: traefik-overlay}
   database: {external: true, name: replace-with-existing-private-postgres-overlay}
 volumes:
   runtime-keys:

@@ -42,7 +42,7 @@ Codex authentication and installation identity are intentionally inside the Exec
 
 ## Network and egress boundaries
 
-The split stack isolates the Controller API on an operator-provisioned encrypted Swarm overlay shared with ADT Runtime. The Controller keeps its shared-secret authentication. The split stack also separates Executor egress from Repository Manager egress. [Direct connection and HTTPS recovery](../docs/runtime-runner-swarm.md)
+In the split stack, ADT Runtime reaches the Controller on the existing shared Swarm overlay. The Controller uses shared-secret authentication and keeps port 8789 unpublished. The split stack also separates Executor egress from Repository Manager egress. [Direct connection and HTTPS recovery](../docs/runtime-runner-swarm.md)
 
 - Executor has no direct uplink and uses a dedicated fail-closed Squid policy restricted to the required Codex/OpenAI model and authentication destinations.
 - Repository Manager uses a separate proxy and network. The current proxy blocks private/reserved destinations but permits public HTTP(S); trusted Repository Manager code independently constrains managed Git remotes to the configured GitHub repository. The proxy is therefore not itself a GitHub-domain allowlist.
