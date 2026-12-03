@@ -215,3 +215,61 @@ test("Runner buttons send same-origin JSON mutations to their matching handlers"
     });
   }
 });
+
+test("Workspace route reads repository configuration only for authorised managed environments", async () => {
+  const Module = require("node:module");
+  const originalLoad = Module._load;
+  const ordinary = { key: "ordinary", name: "Ordinary", enabled: true, ready: true, sandbox: "workspace-write" };
+  const environments = [ordinary, { ...ordinary, key: "managed", managedRepository: true },
+    { ...ordinary, key: "unavailable", managedRepository: true, ready: false }];
+  const repositoryCalls = [];
+  const clientCalls = [];
+  let authorised = false;
+  let route;
+  try {
+    Module._load = function (request, ...args) {
+      if (request === "@/lib/auth") return {
+        requireApiRepositoryAccess: async () => authorised ? { access: { repositoryId: 5 } } : Response.json({}, { status: 403 }),
+      };
+      if (request === "@/lib/workflow-services") return {
+        async getRuntimeCodexRunnerClient(repositoryId) {
+          clientCalls.push(repositoryId);
+          return {
+            environments: async () => environments,
+            workspaceDiagnostics: async environmentKey => ({
+              environmentKey, filesystemReady: true, gitAvailable: true, gitRepository: false, headCommit: null, dirty: null,
+            }),
+            sandboxDiagnostics: async () => null,
+            async managedRepository(key) {
+              repositoryCalls.push(key);
+              if (key === "unavailable") throw new Error("private upstream detail");
+              return { environmentKey: key, managed: true, owner: "team", repository: "project", baseBranch: "release/stable", cwd: "/private" };
+            },
+          };
+        },
+      };
+      return originalLoad.call(this, request, ...args);
+    };
+    route = require("../app/api/workflow-connections/codex-runner/workspaces/route.ts");
+  } finally {
+    Module._load = originalLoad;
+  }
+
+  const request = new Request("https://adt.example/api/workflow-connections/codex-runner/workspaces");
+  assert.equal((await route.GET(request)).status, 403);
+  assert.deepEqual(clientCalls, []);
+  authorised = true;
+
+  const response = await route.GET(request);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("cache-control"), /no-store/);
+  const { workspaces } = await response.json();
+  assert.deepEqual(clientCalls, [5]);
+  assert.deepEqual(repositoryCalls, ["managed", "unavailable"]);
+  assert.equal(Object.hasOwn(workspaces[0], "managedRepository"), false);
+  assert.deepEqual(workspaces[1].managedRepository, { owner: "team", repository: "project", baseBranch: "release/stable" });
+  assert.equal(workspaces[2].managedRepository, null);
+  assert.equal(workspaces[2].diagnostics.filesystemReady, true);
+  assert.deepEqual(workspaces[2].sandboxDiagnostic, { state: "unsupported" });
+  assert.doesNotMatch(JSON.stringify(workspaces), /private/);
+});

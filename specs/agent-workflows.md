@@ -167,7 +167,8 @@
 - Ordinary workspaces may retain changes between jobs, but ordinary Workflow jobs do not automatically gain Git publication authority.
 - Managed repository environments separately bind a trusted repository and base branch.
 - Executor sees the task workspace; Repository Manager retains trusted Git control state, publication state, and credentialed remote authority.
-- Workspace diagnostics show checkout status for ordinary environments and explain that managed environments keep Git control state separate and prepare task worktrees on demand.
+- Workspace diagnostics show local checkout state. For managed environments, they also show the configured repository, base branch, and environment readiness.
+- Managed task worktrees are prepared on demand. Workspace root Git observations describe only the root, which may be a normal directory.
 - Managed repository identity comes from trusted configuration and frozen run context rather than model-selected remotes or credentials.
 - Artifact and managed code repositories may be different; authority for one is never silently reused for the other.
 - Short-lived GitHub credentials may transit the trusted Runtime/Controller/Repository Manager path for the exact admitted operation, but never enter Executor or durable Runner task state.

@@ -1,5 +1,5 @@
 "use client";
-import type {RunnerFailureDetails} from "@/lib/codex-runner-client";
+import type {RunnerFailureDetails,RunnerManagedRepositoryDescriptor} from "@/lib/codex-runner-client";
 import { WorkflowOperationDetails } from "./WorkflowProviderDiagnosticsView";
 import { failureCauseLabel } from "@/lib/failure-cause-label";
 
@@ -70,31 +70,41 @@ export function CodexRunnerOperationalView({state,expectedDigest}:{state:Operati
 
 
 type SandboxDiagnosticState={state:"available";value:RunnerSandboxDiagnostics}|{state:"unsupported"}|{state:"unavailable";failure?:RunnerFailureDetails};
-type WorkspaceItem={environment:RunnerEnvironmentDescriptor;diagnostics:RunnerWorkspaceDiagnostics|null;workspaceFailure?:RunnerFailureDetails;sandboxDiagnostic:SandboxDiagnosticState};
+type WorkspaceItem={environment:RunnerEnvironmentDescriptor;managedRepository?:Pick<RunnerManagedRepositoryDescriptor,"owner"|"repository"|"baseBranch">|null;diagnostics:RunnerWorkspaceDiagnostics|null;workspaceFailure?:RunnerFailureDetails;sandboxDiagnostic:SandboxDiagnosticState};
 const sandboxReasonLabels:Record<RunnerSandboxDiagnostics["reason"],string>={ok:"OK",read_only_not_supported:"Read-only fails closed in container-boundary mode",execution_probe_failed:"Container execution probe failed",sandbox_helper_unavailable:"Sandbox helper unavailable",user_namespace_unavailable:"User namespace unavailable",uid_mapping_denied:"UID mapping denied",pid_namespace_unavailable:"PID namespace unavailable",network_namespace_unavailable:"Network namespace unavailable",loopback_configuration_denied:"Loopback configuration denied",proc_unavailable:"/proc prerequisite unavailable",permission_denied:"Permission denied",sandbox_initialization_failed:"Sandbox initialization failed",timeout:"Diagnostic timeout",unknown:"Unknown failure"};
 export function WorkspaceSection({ items }: { items: WorkspaceItem[] | null }) {
   return <section className="mt-6 adt-panel">
     <h2 className="text-xl font-bold">Workspace</h2>
     {items === null ? <p className="mt-3">Workspace diagnostics require a newer Runner.</p> :
       <div className="mt-3 grid gap-4">
-        {items.map(({ environment, diagnostics, sandboxDiagnostic, workspaceFailure }) => <article key={environment.key}>
+        {items.map(({ environment, diagnostics, sandboxDiagnostic, workspaceFailure, managedRepository }) => <article key={environment.key}>
           <h3 className="font-bold">{environment.name}</h3>
+          {environment.managedRepository && <>
+            <h4 className="mt-2 font-semibold">Repository configuration</h4>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 text-sm">
+              <dt>Management</dt><dd>Repository Manager</dd>
+              <dt>Environment readiness</dt><dd>{!environment.enabled ? "Disabled" : environment.ready ? "Ready" : "Not ready"}</dd>
+              <dt>Configured repository</dt><dd>{managedRepository ? <code>{managedRepository.owner}/{managedRepository.repository}</code> : "Unavailable"}</dd>
+              <dt>Base branch</dt><dd>{managedRepository ? <code>{managedRepository.baseBranch}</code> : "Unavailable"}</dd>
+            </dl>
+          </>}
           {environment.readinessFailure?.failureCause &&
             <p>Readiness could not be verified. {failureCauseLabel(environment.readinessFailure.failureCause)}.</p>}
+          {environment.managedRepository && <h4 className="mt-3 font-semibold">Local workspace diagnostics</h4>}
           {diagnostics ? <dl className="grid grid-cols-[auto_1fr] gap-x-4 text-sm">
             <dt>Filesystem</dt><dd>{diagnostics.filesystemReady ? "Ready" : "Unavailable"}</dd>
-            <dt>Git</dt><dd>{diagnostics.gitAvailable ? "Available" : "Unavailable"}</dd>
-            {environment.managedRepository ? <>
-              <dt>Repository</dt><dd>Managed by Repository Manager</dd>
-            </> : <>
-              <dt>Repository</dt><dd>{!diagnostics.gitAvailable ? "Checkout status unavailable" : diagnostics.gitRepository ? "Git checkout" : "Not a Git checkout"}</dd>
-              <dt>HEAD</dt><dd>{diagnostics.headCommit ? <code>{diagnostics.headCommit.slice(0, 8)}…</code> : "Unavailable"}</dd>
-              <dt>Working tree</dt><dd>{diagnostics.dirty === true ? "Modified" : diagnostics.dirty === false ? "Clean" : "State unavailable"}</dd>
-            </>}
+            <dt>{environment.managedRepository ? "Git executable" : "Git"}</dt><dd>{diagnostics.gitAvailable ? "Available" : "Unavailable"}</dd>
+            <dt>{environment.managedRepository ? "Root checkout" : "Repository"}</dt>
+            <dd>{!diagnostics.gitAvailable ? "Checkout status unavailable" : diagnostics.gitRepository ? "Git checkout" :
+              environment.managedRepository ? "No checkout (expected for managed roots)" : "Not a Git checkout"}</dd>
+            <dt>{environment.managedRepository ? "Root HEAD" : "HEAD"}</dt>
+            <dd>{diagnostics.headCommit ? <code>{diagnostics.headCommit.slice(0, 8)}…</code> : "Unavailable"}</dd>
+            <dt>{environment.managedRepository ? "Root working tree" : "Working tree"}</dt>
+            <dd>{diagnostics.dirty === true ? "Modified" : diagnostics.dirty === false ? "Clean" : "State unavailable"}</dd>
           </dl> : <p className="mt-2 text-sm">{workspaceFailure?.failureCause ? failureCauseLabel(workspaceFailure.failureCause) :
             workspaceFailure ? "Workspace diagnostics are unavailable." : "Workspace diagnostics require a newer Runner."}</p>}
           {environment.managedRepository ?
-            <p className="mt-2 text-sm">Repository Manager keeps Git control state separate from this workspace. Task worktrees are prepared on demand.</p> :
+            <p className="mt-2 text-sm">Repository Manager keeps Git control state separately and prepares task worktrees on demand. Root HEAD and working-tree status describe only the workspace root.</p> :
             diagnostics && (!diagnostics.gitAvailable ?
               <p className="mt-2 text-sm">Git is unavailable in this Runner.</p> :
               !diagnostics.gitRepository &&

@@ -11,6 +11,11 @@ export async function GET(request:Request){
  try{
   const client=await getRuntimeCodexRunnerClient(auth.access.repositoryId),environments=await client.environments(),workspaces=[];
   for(const environment of environments){
+   const managedRepository = environment.managedRepository
+    ? client.managedRepository(environment.key)
+      .then(({owner,repository,baseBranch})=>({owner,repository,baseBranch}))
+      .catch(()=>null)
+    : undefined;
    let diagnostics=null,workspaceFailure:RunnerFailureDetails|undefined;
    let sandboxDiagnostic:{state:"available";value:RunnerSandboxDiagnostics}|{state:"unsupported"}|{state:"unavailable";failure?:RunnerFailureDetails};
    try{diagnostics=await client.workspaceDiagnostics(environment.key)}
@@ -19,7 +24,7 @@ export async function GET(request:Request){
     const value=await client.sandboxDiagnostics(environment.key);
     sandboxDiagnostic=value===null?{state:"unsupported"}:{state:"available",value};
    }catch(error){sandboxDiagnostic={state:"unavailable",failure:error instanceof CodexRunnerError?error.details:undefined}}
-   workspaces.push({environment,diagnostics,sandboxDiagnostic,workspaceFailure});
+   workspaces.push({environment,diagnostics,sandboxDiagnostic,workspaceFailure,managedRepository:await managedRepository});
   }
   return NextResponse.json({workspaces},{headers:noStoreHeaders});
  }catch(error){return runnerOperationalFailure(error,"The Runner workspace catalogue is unavailable.")}
