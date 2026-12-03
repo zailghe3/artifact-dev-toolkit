@@ -233,7 +233,7 @@ export function ObservationFreshness({ state, observedAt, historical }: { state:
 export function ObservationRefresh({ pending, onRefresh, disabled, label }: {
   pending?: boolean; onRefresh: () => void; disabled?: boolean; label: string;
 }) {
-  return <button type="button" className={buttonStyles.secondary} disabled={pending || disabled} aria-busy={pending} onClick={onRefresh}>
+  return <button type="button" className={buttonStyles.secondary} disabled={pending || disabled} aria-busy={pending} aria-label={label} onClick={onRefresh}>
     <RefreshCw className={`size-3.5 ${pending ? "motion-safe:animate-spin" : ""}`} aria-hidden="true" />
     {pending ? "Refreshing…" : label}
   </button>;

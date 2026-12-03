@@ -211,7 +211,7 @@ export function ArtifactLibraryDomain({ initial }: { initial: DiagnosticObservat
       <DiagnosticCopyAction section="artifact-library" summary />
     </DiagnosticDetails>}
     {repository?.cache.refresh === "completed" && <p role="status">Catalogue refreshed automatically.</p>}
-    {refreshResultPending && <p role="status">Another request was refreshing the catalogue. Check refresh status for its outcome.</p>}
+    {refreshResultPending && <p role="status">Another Diagnostics request was refreshing the catalogue. Check refresh status for its outcome.</p>}
     {repository?.cache.refresh === "deferred" && <p role="status">The catalogue exceeds the automatic refresh budget. Use Refresh catalogue to update it.</p>}
     {repository?.cache.refresh === "failed" && <p role="alert" className="text-destructive">Automatic catalogue refresh failed.
       {repository.cache.refreshedAt && <> Last successful refresh <LocalizedTime value={repository.cache.refreshedAt} />.</>}

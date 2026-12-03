@@ -19,6 +19,7 @@ Module._load = function (name, ...args) {
 };
 const { ArtifactLibraryDomain, AuthenticationDomain, DiagnosticsOverall, RunnerDomain, RuntimeDomain } = require('../components/DiagnosticsDomains.tsx');
 const { DiagnosticsObservations } = require('../components/DiagnosticsObservations.tsx');
+const { DiagnosticReportsProvider } = require('../components/DiagnosticCopyActions.tsx');
 Module._load = load;
 
 const time = '2026-11-26T12:00:00.000Z';
@@ -61,7 +62,7 @@ const content = children => React.Children.toArray(children).map(child =>
   React.isValidElement(child) ? content(child.props.children) : String(child)).join('');
 
 function button(node, name) {
-  const match = node.findAllByType('button').find(item => content(item.props.children) === name);
+  const match = node.findAllByType('button').find(item => (item.props['aria-label'] ?? content(item.props.children)) === name);
   assert.ok(match, `Missing button ${name}`);
   return match;
 }
@@ -69,6 +70,8 @@ const section = (tree, heading) => tree.root.findByProps({ 'aria-labelledby': he
 const runnerSection = tree => section(tree, 'codex-runner-heading');
 const runtimeSection = tree => section(tree, 'adt-runtime-heading');
 const overall = tree => section(tree, 'overall-heading');
+const copiedSection = copies => copies.at(-1).sections[0];
+const copiedEvidence = (copies, name) => copiedSection(copies).evidence.find(item => item.name === name);
 
 async function click(node, name) {
   await act(async () => { button(node, name).props.onClick(); });
@@ -104,7 +107,7 @@ async function mount(t, initialControl, { repositoryResult = repository, runtime
   let tree;
   await act(async () => {
     tree = create(React.createElement(DiagnosticsObservations, null,
-      React.createElement(React.Fragment, null,
+      React.createElement(DiagnosticReportsProvider, null,
         React.createElement(DiagnosticsOverall, props),
         React.createElement(AuthenticationDomain, { initial: authentication }),
         React.createElement(ArtifactLibraryDomain, { initial: observations.repository }),
@@ -150,7 +153,7 @@ test('passive Runner refreshes reconcile external stop, resume, and a structured
   const pending = Promise.withResolvers();
   let passiveReads = 0;
   refreshRunner = () => { passiveReads++; return pending.promise; };
-  await click(runnerSection(tree), 'Refresh observation');
+  await click(runnerSection(tree), 'Check Runner readiness');
   has(overall(tree), 'Waiting for required observations.');
   has(runtimeSection(tree), 'Management API readiness');
   has(section(tree, 'artifact-library-heading'), 'Catalogue health');
@@ -160,23 +163,25 @@ test('passive Runner refreshes reconcile external stop, resume, and a structured
   has(runnerSection(tree), 'Needs attention');
   has(overall(tree), 'Codex Runner: Emergency-stop latch is active.');
   await click(runnerSection(tree), 'Copy technical details');
-  assert.deepEqual([copies.at(-1).status, copies.at(-1).technical.emergencyStop, copies.at(-1).technical.controlObservedAt], ['failed', true, later]);
+  assert.equal(copiedSection(copies).status, 'failed');
+  assert.equal(copiedEvidence(copies, 'control').details.emergencyStopped, true);
+  assert.equal(copiedEvidence(copies, 'control').observedAt, later);
 
   refreshRunner = async () => observe(runner(control(false, later)), later);
-  await click(runnerSection(tree), 'Refresh observation');
+  await click(runnerSection(tree), 'Check Runner readiness');
   expectControls(tree, true, false);
   has(runnerSection(tree), 'Runner operational readinessReady');
   lacks(overall(tree), 'Codex Runner: Emergency-stop latch is active.');
 
   refreshRunner = async () => observe(runner(null), later);
-  await click(runnerSection(tree), 'Refresh observation');
+  await click(runnerSection(tree), 'Check Runner readiness');
   expectControls(tree, false, false);
   has(runnerSection(tree), /^Last confirmed emergency stop was clear at .+This observation is historical\.$/);
   await click(runnerSection(tree), 'Copy technical details');
-  assert.equal(copies.at(-1).status, 'degraded');
-  assert.equal(copies.at(-1).technical.emergencyStop, 'unknown');
-  assert.equal(copies.at(-1).technical.executorHealthy, 'unknown');
-  assert.equal(copies.at(-1).technical.controlObservedAt, undefined);
+  assert.equal(copiedSection(copies).status, 'degraded');
+  assert.equal(copiedEvidence(copies, 'control').state, 'stale');
+  assert.equal(copiedEvidence(copies, 'control').details.emergencyStopped, false);
+  assert.equal(copiedEvidence(copies, 'control').observedAt, later);
   assert.deepEqual(calls, []);
 });
 
@@ -184,14 +189,14 @@ test('an initially unavailable observation becomes actionable after a later conf
   const tree = await mount(t, null);
   expectControls(tree, false, false);
   refreshRunner = async () => observe(runner(control(true, later)), later);
-  await click(runnerSection(tree), 'Refresh observation');
+  await click(runnerSection(tree), 'Check Runner readiness');
   expectControls(tree, false, true);
 
   refreshRunner = async () => { throw new Error('Runner observation failed'); };
-  await click(runnerSection(tree), 'Refresh observation');
+  await click(runnerSection(tree), 'Check Runner readiness');
   expectControls(tree, false, false);
   has(runnerSection(tree), /^Last confirmed emergency stop was active at .+This observation is historical\.$/);
-  has(runnerSection(tree), 'Retry observation');
+  has(runnerSection(tree), 'Check Runner readiness');
 });
 
 test('older passive and optional reads cannot replace a confirmed stop or resume', async t => {
@@ -217,7 +222,7 @@ test('older passive and optional reads cannot replace a confirmed stop or resume
   assert.equal(calls.length, 0, 'cancelling confirmation sends no mutation');
   await click(runnerSection(tree), 'Query operational details');
   refreshRunner = () => pendingPassive.promise;
-  await click(runnerSection(tree), 'Refresh observation');
+  await click(runnerSection(tree), 'Check Runner readiness');
 
   confirmed = true;
   await click(runnerSection(tree), 'Emergency Stop Runner');
@@ -232,19 +237,19 @@ test('older passive and optional reads cannot replace a confirmed stop or resume
   expectControls(tree, false, true);
   has(overall(tree), 'Codex Runner: Emergency-stop latch is active.');
   await click(runnerSection(tree), 'Copy technical details');
-  assert.equal(copies.at(-1).technical.emergencyStop, true);
-  assert.equal(copies.at(-1).technical.executorHealthy, 'unknown', 'pre-restart executor cannot be confirmed by a stop response');
+  assert.equal(copiedEvidence(copies, 'control').details.emergencyStopped, true);
+  assert.equal(copiedEvidence(copies, 'control').details.executorHealthy, undefined, 'pre-restart executor cannot be confirmed by a stop response');
 
   const duringResume = Promise.withResolvers();
   refreshRunner = () => duringResume.promise;
   await click(runnerSection(tree), 'Resume Runner');
-  await click(runnerSection(tree), 'Refresh observation');
+  await click(runnerSection(tree), 'Check Runner readiness');
   await act(async () => { pendingResume.resolve(Response.json(control(false, later))); });
   await act(async () => { duringResume.resolve(observe(runner(control(true)), later)); });
   expectControls(tree, true, false);
 
   refreshRunner = async () => observe(runner(control(true, later)), later);
-  await click(runnerSection(tree), 'Refresh observation');
+  await click(runnerSection(tree), 'Check Runner readiness');
   expectControls(tree, false, true);
   assert.deepEqual(calls.filter(call => call.method === 'POST').map(call => JSON.parse(call.body).action), ['emergency-stop', 'resume']);
 });
@@ -319,25 +324,26 @@ test('an older passive completion cannot replace a newer optional control observ
   refreshRunner = () => earlier.promise;
   mockFetch(t, async url => url.endsWith('/control') ? Response.json(control(true, later)) : Response.json({ workspaces: [] }));
   const tree = await mount(t, control(false));
-  await click(runnerSection(tree), 'Refresh observation');
+  await click(runnerSection(tree), 'Check Runner readiness');
   await click(runnerSection(tree), 'Query operational details');
   await act(async () => { earlier.resolve(observe(runner(control(false)), later)); });
   expectControls(tree, false, true);
 });
 
-test('failed Runtime readiness refreshes keep old ready evidence out of the panel and copy report', async t => {
+test('failed Runtime readiness refreshes keep historical evidence with its original timestamp', async t => {
   mockFetch(t, () => assert.fail('no automatic active diagnostics'));
   const copies = clipboard(t);
   const tree = await mount(t, control(false));
   refreshRuntime = async () => observe(null, later);
-  await click(runtimeSection(tree), 'Refresh observation');
-  has(runtimeSection(tree), 'Needs attention');
-  lacks(runtimeSection(tree), 'Readiness details');
+  await click(runtimeSection(tree), 'Check Runtime readiness');
+  has(runtimeSection(tree), 'Historical evidence');
+  has(runtimeSection(tree), 'Infrastructure readiness details');
   await click(runtimeSection(tree), 'Copy technical details');
-  assert.equal(copies.at(-1).status, 'failed');
-  assert.equal(copies.at(-1).observedAt, later);
-  assert.equal(copies.at(-1).technical.infrastructureReadiness, 'unavailable');
-  assert.equal(copies.at(-1).technical.runtimeRevision, undefined);
+  assert.equal(copiedSection(copies).status, 'stale');
+  assert.equal(copiedEvidence(copies, 'runtime').state, 'stale');
+  assert.equal(copiedEvidence(copies, 'runtime').observedAt, time);
+  assert.equal(copiedEvidence(copies, 'runtime').attemptedAt, later);
+  assert.equal(copiedEvidence(copies, 'runtime').details.runtimeRevision, runtime.runtimeRevision);
 });
 
 test('the independently confirmed authorization remains available when the initial catalogue fails', async t => {
@@ -362,35 +368,40 @@ test('a Runtime retry replaces infrastructure and execution-path evidence togeth
   const issued = Promise.withResolvers();
   let count = 0;
   refreshRuntime = () => { count++; return issued.promise; };
-  await click(runtimeSection(tree), 'Refresh observation');
-  await click(runtimeSection(tree), 'Refresh observation');
+  await click(runtimeSection(tree), 'Check Runtime readiness');
+  await click(runtimeSection(tree), 'Check Runtime readiness');
   assert.equal(count, 1);
   has(overall(tree), 'Waiting for required observations.');
-  lacks(runtimeSection(tree), 'Copy technical details');
+  await click(runtimeSection(tree), 'Copy technical details');
+  assert.equal(copiedEvidence(copies, 'runtime').state, 'pending');
+  assert.equal(copiedEvidence(copies, 'runtime').observedAt, time);
   await act(async () => issued.resolve(observe({
     ...runtime, runtimeRevision: 'd'.repeat(40), executionPath: { state: 'authorization_required', observedAt: later },
   }, later)));
   lacks(runtimeSection(tree), 'Verified');
   has(runtimeSection(tree), 'Repository authorization required');
   await click(runtimeSection(tree), 'Copy technical details');
-  assert.equal(copies.at(-1).technical.runtimeRevision, 'd'.repeat(40));
-  assert.equal(copies.at(-1).technical.workflowStorageReadiness, 'not_verified');
-  assert.equal(copies.at(-1).technical.managementDiagnostic, undefined);
-  assert.equal(copies.at(-1).technical.executionPath, 'authorization_required');
+  assert.equal(copiedEvidence(copies, 'runtime').details.runtimeRevision, 'd'.repeat(40));
+  assert.equal(copiedEvidence(copies, 'executionPath').details.workflowStorageReadiness, 'not_verified');
+  assert.equal(copiedEvidence(copies, 'executionPath').details.diagnostic, undefined);
+  assert.equal(copiedEvidence(copies, 'executionPath').details.state, 'authorization_required');
   assert.equal(calls.length, 0);
 });
 
-test('a failed catalogue refresh retires old validation controls and copy evidence', async t => {
+test('a failed catalogue refresh disables validation and retains historical evidence for copying', async t => {
+  const copies = clipboard(t);
   const tree = await mount(t, control(false));
   const library = section(tree, 'artifact-library-heading');
   has(library, 'Validate artifacts');
   refreshRepository = async () => observe(null, later);
-  await click(library, 'Refresh observation');
+  await click(library, 'Refresh repository observation');
   const current = section(tree, 'artifact-library-heading');
-  has(current, 'Needs attention');
-  lacks(current, 'Validate artifacts');
-  lacks(current, 'Copy technical details');
-  has(current, 'Retry observation');
+  has(current, 'Historical evidence');
+  assert.equal(button(current, 'Validate artifacts').props.disabled, true);
+  await click(current, 'Copy technical details');
+  assert.equal(copiedEvidence(copies, 'catalogue').state, 'stale');
+  assert.equal(copiedEvidence(copies, 'catalogue').observedAt, time);
+  assert.equal(copiedEvidence(copies, 'catalogue').attemptedAt, later);
 });
 
 for (const outcome of ['completed', 'failed', 'deferred']) {
@@ -404,8 +415,9 @@ for (const outcome of ['completed', 'failed', 'deferred']) {
     has(library(), /Last observed catalogue/);
     has(overall(tree), 'Refresh result pending');
     await click(library(), 'Copy technical details');
-    assert.equal(copies.at(-1).status, 'pending');
-    assert.equal(copies.at(-1).technical.cacheRevision, prior.revision);
+    assert.equal(copiedSection(copies).status, 'pending');
+    assert.equal(copiedEvidence(copies, 'catalogue').state, 'pending');
+    assert.equal(copiedEvidence(copies, 'catalogue').details.cacheRevision, prior.revision);
 
     const request = Promise.withResolvers();
     const modes = [];
@@ -419,8 +431,8 @@ for (const outcome of ['completed', 'failed', 'deferred']) {
     lacks(overall(tree), 'Refresh result pending');
     lacks(library(), 'Check refresh status');
     await click(library(), 'Copy technical details');
-    assert.equal(copies.at(-1).status, outcome === 'completed' ? 'healthy' : 'degraded');
-    assert.equal(copies.at(-1).technical.cacheRefresh, outcome);
-    assert.equal(copies.at(-1).observedAt, later);
+    assert.equal(copiedSection(copies).status, outcome === 'completed' ? 'healthy' : 'degraded');
+    assert.equal(copiedEvidence(copies, 'catalogue').details.cacheRefresh, outcome);
+    assert.equal(copiedEvidence(copies, 'catalogue').observedAt, later);
   });
 }
