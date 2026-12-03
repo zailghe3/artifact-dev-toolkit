@@ -58,7 +58,7 @@ export function ApplicationControlPlaneDiagnostics({ initial, queryFreshness = (
       </button>
     </DiagnosticActions>
     <DiagnosticResult pending={pending} error={failure?.message} observedAt={snapshot?.checkedAt} empty="Infrastructure freshness has not been queried.">
-      {snapshot && <p role="status">{failure || pending ? "Last observed: " : ""}{infrastructureFreshnessLabel(snapshot)}</p>}
+      {snapshot && <p id="infrastructure-freshness" tabIndex={-1} role="status">{failure || pending ? "Last observed: " : ""}{infrastructureFreshnessLabel(snapshot)}</p>}
     </DiagnosticResult>
     {snapshot && <DiagnosticDetails title="Component revisions">
       {(Object.keys(componentNames) as (keyof typeof componentNames)[]).map(key => {

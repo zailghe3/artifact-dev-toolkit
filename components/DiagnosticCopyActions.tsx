@@ -1,20 +1,54 @@
 "use client";
 
-import { createContext, useContext, useLayoutEffect, useState } from "react";
+import { createContext, useContext, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import {
   buildDiagnosticsPageReport, buildDiagnosticsSectionSummary,
   type DiagnosticEvidence, type DiagnosticEvidenceKey, type DiagnosticSectionId,
 } from "@/lib/diagnostic-reports";
+import type { DiagnosticAttention, DiagnosticSectionState, DiagnosticStatusPresentation } from "@/lib/diagnostics-presentation";
 import { copyToClipboard } from "./CopyButton";
 import { buttonStyles } from "./Ui";
 
+type SectionStatus = {
+  state: DiagnosticSectionState;
+  badge: DiagnosticStatusPresentation;
+  note?: string;
+  attention?: DiagnosticAttention;
+};
+
+const initialStatuses: ReadonlyMap<DiagnosticSectionId, SectionStatus> = new Map();
+const getServerStatuses = () => initialStatuses;
+
 function createRegistry() {
-  const statuses = new Map<DiagnosticSectionId, string>();
+  let statuses = initialStatuses;
+  const owners = new Map<DiagnosticSectionId, symbol>();
+  const listeners = new Set<() => void>();
   const observations = new Map<DiagnosticEvidenceKey, DiagnosticEvidence>();
+  // The report keeps its existing vocabulary. Only the overview subscribes to presentation changes.
+  const reportStatuses = () => new Map(Array.from(statuses, ([id, { state }]) =>
+    [id, state === "refreshing" || state === "refresh-result-pending" ? "pending" : state]));
   return {
-    statuses, observations,
-    report: (section?: DiagnosticSectionId) => buildDiagnosticsPageReport(statuses, observations, section),
-    summary: (section: DiagnosticSectionId) => buildDiagnosticsSectionSummary(statuses, observations, section),
+    observations,
+    getStatuses: () => statuses,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    setStatus(section: DiagnosticSectionId, owner: symbol, status: SectionStatus) {
+      owners.set(section, owner);
+      statuses = new Map(statuses).set(section, status);
+      listeners.forEach(listener => listener());
+    },
+    removeStatus(section: DiagnosticSectionId, owner: symbol) {
+      if (owners.get(section) !== owner) return;
+      owners.delete(section);
+      const next = new Map(statuses);
+      next.delete(section);
+      statuses = next;
+      listeners.forEach(listener => listener());
+    },
+    report: (section?: DiagnosticSectionId) => buildDiagnosticsPageReport(reportStatuses(), observations, section),
+    summary: (section: DiagnosticSectionId) => buildDiagnosticsSectionSummary(reportStatuses(), observations, section),
   };
 }
 
@@ -30,9 +64,21 @@ function publish<K, V>(entries: Map<K, V> | undefined, key: K, value: V) {
   return () => { if (entries?.get(key) === value) entries?.delete(key); };
 }
 
-export function useDiagnosticSectionStatus(section: DiagnosticSectionId, status: string) {
+export function useDiagnosticSectionStatus(section: DiagnosticSectionId, state: DiagnosticSectionState,
+  { label, tone }: DiagnosticStatusPresentation, note?: string, attention?: DiagnosticAttention) {
   const registry = useContext(Context);
-  useLayoutEffect(() => publish(registry?.statuses, section, status), [registry, section, status]);
+  const [owner] = useState(() => Symbol(section));
+  const { message, target } = attention ?? {};
+  useLayoutEffect(() => () => registry?.removeStatus(section, owner), [registry, section, owner]);
+  useLayoutEffect(() => {
+    registry?.setStatus(section, owner, { state, badge: { label, tone }, note, attention: message ? { message, target } : undefined });
+  }, [registry, section, owner, state, label, tone, note, message, target]);
+}
+
+export function useDiagnosticSectionStatuses() {
+  const registry = useContext(Context);
+  if (!registry) throw new Error("Missing diagnostic reports provider");
+  return useSyncExternalStore(registry.subscribe, registry.getStatuses, getServerStatuses);
 }
 
 export function useDiagnosticEvidence(key: DiagnosticEvidenceKey, evidence: DiagnosticEvidence) {

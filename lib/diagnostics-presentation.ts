@@ -4,6 +4,21 @@ import type { RepositoryDiagnostics } from "./repository-diagnostics.ts";
 export type DiagnosticTone = "positive" | "warning" | "negative" | "neutral";
 export type DiagnosticStatusPresentation = { label: string; tone: DiagnosticTone; description?: string };
 
+export const diagnosticBadges = {
+  healthy: { label: "Healthy", tone: "positive" },
+  failed: { label: "Unavailable", tone: "negative" },
+  degraded: { label: "Degraded", tone: "warning" },
+  stale: { label: "Historical evidence", tone: "warning" },
+  unknown: { label: "Not verified", tone: "neutral" },
+  "not-configured": { label: "Not configured", tone: "neutral" },
+  pending: { label: "Checking", tone: "neutral" },
+  "refresh-result-pending": { label: "Refresh result pending", tone: "neutral" },
+  refreshing: { label: "Refreshing", tone: "neutral" },
+} satisfies Record<string, DiagnosticStatusPresentation>;
+
+export type DiagnosticSectionState = keyof typeof diagnosticBadges;
+export type DiagnosticAttention = { message: string; target?: string };
+
 const presentation = (label: string, tone: DiagnosticTone, description?: string): DiagnosticStatusPresentation => ({ label, tone, ...(description ? { description } : {}) });
 
 export const overallStatusPresentation = (state: RepositoryDiagnostics["overall"]): DiagnosticStatusPresentation => ({

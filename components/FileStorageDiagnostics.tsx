@@ -7,6 +7,7 @@ import { apiRequest } from "@/lib/api-request";
 import { storageDiagnosticReceipts } from "@/lib/diagnostic-reports";
 import { useDiagnosticEvidence } from "./DiagnosticCopyActions";
 import { DiagnosticActions, DiagnosticDetails, DiagnosticFields, DiagnosticResult, DiagnosticSection } from "./DiagnosticSection";
+import { LocalizedTime } from "./LocalizedTime";
 import { buttonStyles } from "./Ui";
 import { useDiagnosticRequest } from "./useDiagnosticRequest";
 
@@ -22,6 +23,11 @@ function storageMutation(action: "validate" | "reconcile"): RequestInit {
 const stateLabel = (state: string) => state === "bucket_accessible" ? "Bucket access verified"
   : state === "operational" ? "Authenticated storage operations verified"
     : fileFailureCodes[state as keyof typeof fileFailureCodes]?.[1] ?? "Storage check unavailable.";
+
+const confirmedReadinessFailures = new Set<string>([
+  "storage_configuration_invalid", "storage_unreachable", "storage_bucket_missing", "storage_permission_denied",
+  "storage_object_missing", "storage_object_corrupt",
+]);
 
 export function FileStorageDiagnostics({ operator }: { operator: boolean }) {
   const readiness = useDiagnosticRequest<Readiness>();
@@ -62,12 +68,35 @@ export function FileStorageDiagnostics({ operator }: { operator: boolean }) {
   const storage = readiness.current?.value;
   const test = validation.current?.value;
   const recovery = reconciliation.current?.value;
+  const cause = readiness.failure?.classification?.cause;
+  const confirmedCause = cause && (cause === "storage_not_configured" || confirmedReadinessFailures.has(cause)) ? cause : undefined;
+  const observed = readiness.failure ? confirmedCause : storage?.state;
+  const optionalSetup = observed === "storage_not_configured";
+  const state = busy ? readiness.current ? "refreshing" : "pending"
+    : optionalSetup ? "not-configured"
+    : observed === "bucket_accessible" || observed === "operational" ? "healthy"
+    : observed && confirmedReadinessFailures.has(observed) ? "failed"
+    : observed === "storage_busy" ? "degraded"
+    : readiness.failure && storage ? "stale" : "unknown";
+  const issue = (state === "failed" || state === "degraded") && observed ? stateLabel(observed) : undefined;
   return <DiagnosticSection id="object-storage"
-    state={busy ? "pending" : readiness.failure ? storage ? "stale" : "unknown" : storage ? storage.state === "bucket_accessible" ? "healthy" : "failed" : "unknown"}
+    state={state}
+    note={state === "not-configured" ? "Optional private file storage."
+      : state === "unknown" && observed ? stateLabel(observed)
+      : state === "unknown" && !readiness.failure ? "Readiness has not been checked." : undefined}
+    attention={issue ? { message: issue, target: "object-storage-readiness" } : undefined}
     description="Private file storage readiness, bounded storage metrics, and recovery."
-    freshness={<DiagnosticResult pending={readiness.pending} observedAt={readiness.current?.observedAt} error={readiness.failure?.message}
+    freshness={<DiagnosticResult pending={readiness.pending}
+      observedAt={optionalSetup && readiness.failure ? readiness.failure.attemptedAt : readiness.current?.observedAt}
+      error={optionalSetup ? undefined : readiness.failure?.message}
       empty="Storage readiness has not been queried." />}>
-    {storage && <p className="font-semibold">{readiness.failure || readiness.pending ? "Last observed: " : ""}{stateLabel(storage.state)}</p>}
+    {(readiness.current || observed) && <div id="object-storage-readiness" tabIndex={-1} className="grid gap-1">
+      {observed && readiness.failure && <p className="font-semibold">{stateLabel(observed)}</p>}
+      {readiness.current && <p className="font-semibold">
+        {readiness.failure || readiness.pending ? "Last observed: " : ""}{stateLabel(readiness.current.value.state)}
+        {optionalSetup && readiness.failure && <> <LocalizedTime value={readiness.current.observedAt} /></>}
+      </p>}
+    </div>}
     <DiagnosticActions>
       <button className={buttonStyles.secondary} type="button" disabled={Boolean(busy)} aria-busy={busy === "readiness"}
         onClick={() => void check("readiness")}>Check readiness</button>

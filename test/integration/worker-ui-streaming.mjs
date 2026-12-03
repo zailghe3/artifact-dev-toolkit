@@ -62,10 +62,11 @@ try {
   };
 
   const shellMs = await readThrough('Diagnostics &amp; maintenance');
-  await readThrough('Overall health');
-  assert.match(html, /Waiting for required observations/);
+  await readThrough('System overview');
+  await readThrough('Core operational health');
+  await readThrough('Waiting for required observations');
   const runnerMs = await readThrough('Runner operational readiness');
-  assert.match(html, /Needs attention/);
+  assert.match(html, /Unavailable/);
   assert.doesNotMatch(html, />Infrastructure readiness</);
   const authMs = await readThrough('>Repository access<');
   // The authorization observation can reach the browser while branch revision is waiting.

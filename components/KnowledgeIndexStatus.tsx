@@ -98,7 +98,7 @@ export function KnowledgeIndexStatusPanel({ diagnostics = false }: { diagnostics
 
   const message = status && guidance[status.semantic];
   const remaining = status ? Math.max(0, status.chunks - status.embedded - status.failed - status.indexing) : 0;
-  const main = status && message && <div className="grid gap-1">
+  const main = status && message && <div id="knowledge-index-readiness" tabIndex={-1} className="grid gap-1">
     <p className="font-semibold">{message.title}</p>
     <p>{message.detail}</p>
     <p>PostgreSQL is operational. Ordinary ADT functionality and lexical knowledge search are available.</p>
@@ -140,8 +140,12 @@ export function KnowledgeIndexStatusPanel({ diagnostics = false }: { diagnostics
     {confirmation}
   </section>;
 
-  return <DiagnosticSection id="knowledge-index"
-    state={pending ? "pending" : failure ? status ? "stale" : "unknown" : status?.semantic === "ready" ? "healthy" : "degraded"}
+  const state = pending ? status ? "refreshing" : "pending"
+    : failure || !status ? status ? "stale" : "unknown" : status.semantic === "ready" ? "healthy" : "degraded";
+  const setup = status?.semantic === "pgvector_binaries_missing" || status?.semantic === "embedding_not_configured";
+  return <DiagnosticSection id="knowledge-index" state={state}
+    note={state === "degraded" && message ? `Lexical search available. ${setup ? "Semantic search needs setup." : `${message.title}.`}` : undefined}
+    attention={state === "degraded" && !setup && message ? { message: `${message.title}.`, target: "knowledge-index-readiness" } : undefined}
     description="PostgreSQL, lexical search, and semantic index readiness."
     freshness={feedback}>
     {main}

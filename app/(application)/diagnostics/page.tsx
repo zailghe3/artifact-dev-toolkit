@@ -10,6 +10,7 @@ import {
 } from "@/components/DiagnosticsDomains";
 import { DiagnosticsMaintenanceProvider, MaintenanceDuePanel } from "@/components/DiagnosticsMaintenance";
 import { DiagnosticsObservations } from "@/components/DiagnosticsObservations";
+import { DiagnosticsOverview } from "@/components/DiagnosticsOverview";
 import { KnowledgeIndexStatusPanel } from "@/components/KnowledgeIndexStatus";
 import { PageHeader } from "@/components/Ui";
 import { requireDiagnosticsAccess } from "@/lib/auth";
@@ -59,14 +60,7 @@ export default async function DiagnosticsPage({ searchParams }: { searchParams: 
         <DiagnosticReportsProvider>
         <ArtifactValidationProvider>
         <PageHeader title="Diagnostics & maintenance" description="Check the application, artifact repository, and services that run your workflows." action={<DiagnosticCopyAction />} />
-        <nav aria-label="Diagnostic domains" className="mb-5 flex flex-wrap gap-2">
-          {Object.entries(diagnosticDomainTitles).map(([id, title]) => (
-            <a className="adt-button adt-button-secondary" href={`#${id}`} key={id}>{title}</a>
-          ))}
-          <a className="adt-button adt-button-secondary" href="#knowledge-index">Knowledge retrieval</a>
-          <a className="adt-button adt-button-secondary" href="#object-storage">Object storage</a>
-          <a className="adt-button adt-button-secondary" href="#maintenance">Maintenance</a>
-        </nav>
+        <DiagnosticsOverview />
         <div className="grid gap-4">
           <Suspense fallback={<DiagnosticsOverallPanel pending={3} />}>
             <DiagnosticsOverall observations={observations} authentication={authentication} deploymentConfigured={!!deploymentMetadata} />

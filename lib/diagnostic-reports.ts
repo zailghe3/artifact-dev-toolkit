@@ -69,7 +69,7 @@ export function buildDiagnosticReport(value: unknown): SafeDiagnosticReport {
 // v1 remains available to existing consumers. The page uses v2 to retain each
 // observation's own timestamp and to represent partial or historical evidence.
 export const diagnosticSections = {
-  "overall": "Overall health",
+  "overall": "Core operational health",
   ...titles,
   "knowledge-index": "Knowledge retrieval",
   "object-storage": "Object storage",

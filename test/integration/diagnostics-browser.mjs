@@ -15,22 +15,41 @@ try {
     url: fixture.origin.replace("http:", "https:") + "/", secure: true, httpOnly: true }]);
   const page = await context.newPage();
   page.setDefaultTimeout(15_000);
-  let storageQueries = 0;
+  let storageQueries = 0, knowledgeQueries = 0, validations = 0;
+  const revision = "c".repeat(40);
+  await page.route("**/api/advisor/knowledge/index", route => {
+    knowledgeQueries++;
+    return route.fulfill({ json: { revision, indexedRevision: revision, lexical: "available", semantic: "index_incomplete",
+      documents: 4, chunks: 4, embedded: 2, failed: 0, indexing: 0, retryAt: null, configuration: null } });
+  });
+  await page.route("**/api/diagnostics/repository/validation", route => {
+    validations++;
+    return route.fulfill({ json: { validation: { state: "invalid", revision, validCount: 0, invalidCount: 1,
+      errors: [{ path: "fixture.md", code: "invalid_metadata", message: "Missing title" }] } } });
+  });
   await page.route("**/api/files?action=readiness", route => {
     storageQueries++;
-    return route.fulfill({ json: { state: "bucket_accessible",
+    return route.fulfill({ json: { state: storageQueries === 1 ? "storage_not_configured" : "bucket_accessible",
       settings: { bucket: "private-storage-fingerprint-".repeat(12), region: "eu-west-2", pathStyle: false, maxFileBytes: 5000 },
       metrics: { files: 2, bytes: "40", pending: 0, unconfirmed: 0, failed: 0, extractionFailures: 0, integrityFailures: 0 } } });
   });
   await page.goto(fixture.origin + "/diagnostics");
   await page.getByRole("heading", { level: 1, name: "Diagnostics & maintenance" }).waitFor();
-  const names = ["Overall health", "Authentication & access", "Artifact Library", "Application / control plane", "ADT Runtime",
+  const overview = page.getByRole("navigation", { name: "System overview" });
+  assert.equal(await overview.count(), 1);
+  assert.equal(await page.getByRole("navigation", { name: "Diagnostic domains" }).count(), 0);
+  const names = ["Core operational health", "Authentication & access", "Artifact Library", "Application / control plane", "ADT Runtime",
     "Codex Runner", "Knowledge retrieval", "Object storage", "Maintenance"];
   for (const name of names) {
     const section = page.getByRole("region", { name, exact: true });
     await section.getByRole("heading", { level: 2, name, exact: true }).waitFor();
     assert.equal(await section.locator("header").getByRole("button", { name: "Copy technical details", exact: true }).count(), 1);
+    const tileName = name === "Maintenance" ? "Infrastructure updates" : name;
+    assert.equal(await overview.getByRole("link", { name: new RegExp(`^${tileName}, `) }).count(), 1);
   }
+  const core = overview.getByRole("link", { name: "Core operational health, Healthy", exact: true });
+  await core.waitFor();
+  await overview.getByRole("link", { name: "Knowledge retrieval, Degraded", exact: true }).waitFor();
   const copyAll = page.getByRole("button", { name: "Copy all technical details", exact: true });
   assert.equal(await copyAll.count(), 1);
   await copyAll.focus();
@@ -40,12 +59,41 @@ try {
   const initial = await readClipboard();
   assert.equal(initial.sections.length, 9);
   assert.equal(storageQueries, 0);
+  assert.equal(knowledgeQueries, 1);
   assert.equal(initial.sections.find(item => item.domain === "object-storage").evidence[0].state, "not_queried");
   await page.keyboard.press("Tab");
-  assert.equal(await page.evaluate(() => document.activeElement.closest("nav")?.getAttribute("aria-label")), "Diagnostic domains");
+  assert.equal(await core.evaluate(node => node === document.activeElement && getComputedStyle(node).outlineStyle !== "none"), true);
+  await page.keyboard.press("Enter");
+  await page.waitForURL("**/diagnostics#overall");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "overall");
 
   const storage = page.getByRole("region", { name: "Object storage", exact: true });
   assert.equal(await storage.getByRole("button", { name: "Reconcile file operations" }).count(), 0);
+  await overview.getByRole("link", { name: "Object storage, Not verified", exact: true }).press("Enter");
+  await page.waitForURL("**/diagnostics#object-storage");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "object-storage");
+  await storage.getByRole("button", { name: "Check readiness", exact: true }).press("Enter");
+  await overview.getByRole("link", { name: "Object storage, Not configured", exact: true }).waitFor();
+  await core.waitFor();
+  assert.equal(await overview.getByRole("link").filter({ hasText: "Object storage is not configured" }).count(), 0);
+
+  await overview.getByRole("link", { name: /Knowledge retrieval.*Semantic indexing is incomplete/ }).press("Enter");
+  await page.waitForURL("**/diagnostics#knowledge-index-readiness");
+  await page.locator("#knowledge-index-readiness").getByText("Semantic indexing is incomplete", { exact: true }).waitFor();
+
+  const library = page.getByRole("region", { name: "Artifact Library", exact: true });
+  await library.getByRole("button", { name: "Validate artifacts", exact: true }).press("Enter");
+  const issue = overview.getByRole("link", { name: /Artifact Library.*Content validation invalid/ });
+  await issue.waitFor();
+  const validationResult = library.locator("#artifact-validation-result");
+  assert.equal(await validationResult.isVisible(), false);
+  await issue.press("Enter");
+  await page.waitForURL("**/diagnostics#artifact-validation-result");
+  await validationResult.getByText("Invalid artifacts", { exact: true }).waitFor();
+  assert.equal(await validationResult.evaluate(node => node === document.activeElement &&
+    node.getBoundingClientRect().top >= document.querySelector(".adt-topbar").getBoundingClientRect().bottom), true);
+  assert.equal(validations, 1);
+
   await storage.getByRole("button", { name: "Check readiness", exact: true }).press("Enter");
   await storage.getByText("Bucket access verified", { exact: true }).waitFor();
   const details = storage.getByText("Storage configuration and metrics", { exact: true });
@@ -57,7 +105,8 @@ try {
   assert.deepEqual(copied.sections.map(item => item.domain), ["object-storage"]);
   assert.equal(copied.sections[0].evidence[0].details.metrics.files, 2);
   assert.doesNotMatch(JSON.stringify(copied), /private-storage-fingerprint/);
-  assert.equal(storageQueries, 1);
+  assert.equal(storageQueries, 2);
+  assert.equal(knowledgeQueries, 1);
   for (const width of [360, 390, 1280]) {
     await page.setViewportSize({ width, height: 760 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true,

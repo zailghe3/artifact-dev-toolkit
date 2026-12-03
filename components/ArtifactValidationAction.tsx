@@ -127,13 +127,15 @@ export function useArtifactValidationAction({ completed = false, initial, revisi
     <PendingButtonContent pending={pending}>{pending ? "Validating…" : completed || validation.state !== "not_run" ? "Validate artifacts again" : "Validate artifacts"}</PendingButtonContent>
   </button>;
   const displayTime = retained?.at ?? (matchesRevision ? attempt?.at ?? observedAt : observedAt);
-  const result = <div id="artifact-validation" className="grid gap-2">
+  const result = <div id="artifact-validation" tabIndex={-1} className="grid gap-2">
     <h3 className="font-semibold">Artifact validation</h3>
     <DiagnosticResult pending={pending} observedAt={evidence.state === "not_run" || unavailable && !retained ? undefined : displayTime}
       error={matchesRevision ? message : undefined}
       empty={matchesRevision ? "Validation has not been run." : "The repository revision changed. Validate the current snapshot again."}>
       {evidence.state !== "not_run" && !(unavailable && !retained) && <DiagnosticDetails title="Validation results">
-        <DiagnosticFields fields={[["Validation", evidence.state], ["Valid artifacts", evidence.validCount ?? "Unknown"], ["Invalid artifacts", evidence.invalidCount ?? "Unknown"]]} />
+        <div id="artifact-validation-result" tabIndex={-1}>
+          <DiagnosticFields fields={[["Validation", evidence.state], ["Valid artifacts", evidence.validCount ?? "Unknown"], ["Invalid artifacts", evidence.invalidCount ?? "Unknown"]]} />
+        </div>
         {evidence.errors?.map((error, index) => <p key={index}><code>{error.path}</code> {error.message}</p>)}
         {evidence.omittedErrorCount ? <p>{evidence.omittedErrorCount} additional validation errors omitted.</p> : null}
       </DiagnosticDetails>}
