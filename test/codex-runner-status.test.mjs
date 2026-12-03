@@ -281,7 +281,7 @@ test("explicit diagnostics strictly validate startup and storage nested objects"
 test("allowlisted storage operation failures remain bounded",async()=>{for(const [code,status] of [["runner_busy",409],["backup_not_found",404],["invalid_backup",409],["sqlite_backup_failed",503],["sqlite_backup_insufficient_space",503],["app_server_shutdown_unconfirmed",503],["restore_failed_rolled_back",503],["restore_rollback_failed",503],["storage_operation_result_unknown",503],["sqlite_home_not_configured",409]])await assert.rejects(new CodexRunnerClient(configuration,async()=>Response.json({error:code},{status})).restoreSqliteBackup("b-20260909T010203Z-abcdef123456"),error=>error.runnerCode===code);await assert.rejects(new CodexRunnerClient(configuration,async()=>Response.json({error:"raw_private_error",private:"secret"},{status:503})).restoreSqliteBackup("b-20260909T010203Z-abcdef123456"),error=>error.runnerCode===undefined&&error.category==="runner_unavailable")});
 test("operational job list accepts conversation_unavailable without relaxing unknown failures",async()=>{const id='c'.repeat(48),digest='d'.repeat(64),now='2026-09-19T00:00:00.000Z',body={capacity:{maxActive:1,activeJobId:null},jobs:[{jobId:id,idempotencyDigest:digest,environmentKey:'dev',state:'failed',reason:'conversation_unavailable',createdAt:now,updatedAt:now}]};assert.deepEqual((await new CodexRunnerClient(configuration,async()=>Response.json(body)).jobs()).jobs[0].reason,'conversation_unavailable');await assert.rejects(new CodexRunnerClient(configuration,async()=>Response.json({...body,jobs:[{...body.jobs[0],reason:'unknown_private_reason'}]})).jobs(),error=>error.category==='invalid_response')});
 
-test("Workspace diagnostics report checkout details only for ordinary environments", () => {
+test("Workspace diagnostics distinguish configured repositories from managed root Git state", () => {
   const React = require("react");
   const { renderToStaticMarkup } = require("react-dom/server");
   const { WorkspaceSection } = require("../components/CodexRunnerOperationalStatus.tsx");
@@ -299,12 +299,31 @@ test("Workspace diagnostics report checkout details only for ordinary environmen
   assert.doesNotMatch(unknown, /Not a Git checkout/);
 
   const managed = { ...environment, managedRepository: true };
-  const managedRoot = render({ environment: managed });
-  assert.match(managedRoot, /Repository Manager.*Git control state separate.*worktrees are prepared on demand/i);
-  assert.match(managedRoot, />Filesystem<.*>Ready</);
+  const managedRepository = { owner: "team", repository: "project", baseBranch: "release/stable" };
+  const managedRoot = render({ environment: managed, managedRepository });
+  assert.match(managedRoot, /Repository configuration.*Repository Manager.*Environment readiness<\/dt><dd>Ready/);
+  assert.match(managedRoot, /team\/project.*Base branch.*release\/stable/);
+  assert.match(managedRoot, /Local workspace diagnostics.*>Filesystem<.*>Ready<.*>Git executable<.*>Available</);
+  assert.match(managedRoot, /Root checkout.*No checkout.*expected for managed roots/);
+  assert.match(managedRoot, /prepares task worktrees on demand.*describe only the workspace root/i);
   assert.match(managedRoot, /Local execution sandbox.*Bubblewrap/);
-  assert.doesNotMatch(managedRoot, /Not a Git checkout|repository-aware operations are unavailable|>HEAD<|>Working tree</);
-  const unsupported = render({ environment: managed, diagnostics: null });
-  assert.match(unsupported, /require a newer Runner/);
-  assert.match(unsupported, /worktrees are prepared on demand/i);
+  assert.doesNotMatch(managedRoot, /repository-aware operations are unavailable|Task HEAD|Task working tree/i);
+
+  const managedCheckout = render({
+    environment: managed,
+    managedRepository,
+    diagnostics: { ...diagnostics, gitRepository: true, headCommit: "b".repeat(40), dirty: true },
+  });
+  assert.match(managedCheckout, /Root checkout<\/dt><dd>Git checkout.*Root HEAD.*bbbbbbbb….*Root working tree<\/dt><dd>Modified/);
+  assert.doesNotMatch(managedCheckout, /No checkout/);
+
+  const partial = render({ environment: { ...managed, ready: false }, managedRepository: null });
+  assert.match(partial, /Environment readiness<\/dt><dd>Not ready/);
+  assert.match(partial, /Configured repository<\/dt><dd>Unavailable.*Base branch<\/dt><dd>Unavailable/);
+  assert.match(partial, /Root checkout.*No checkout/);
+
+  const unsupported = render({ environment: { ...managed, enabled: false, ready: false }, managedRepository, diagnostics: null });
+  assert.match(unsupported, /Environment readiness<\/dt><dd>Disabled/);
+  assert.match(unsupported, /team\/project.*require a newer Runner/);
+  assert.doesNotMatch(unsupported, /<dt>Root checkout/);
 });
