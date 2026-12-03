@@ -1,39 +1,29 @@
 "use client";
 
 import { diagnosticSections, type DiagnosticSectionId } from "@/lib/diagnostic-reports";
-import type { DiagnosticStatusPresentation } from "@/lib/diagnostics-presentation";
+import { diagnosticBadges, type DiagnosticAttention, type DiagnosticSectionState, type DiagnosticStatusPresentation } from "@/lib/diagnostics-presentation";
 import { DiagnosticCopyAction, useDiagnosticSectionStatus } from "./DiagnosticCopyActions";
 import { DiagnosticStatusBadge } from "./DiagnosticStatusBadge";
 import { LocalizedTime } from "./LocalizedTime";
 import { Panel } from "./Ui";
 
-export const diagnosticBadges = {
-  healthy: { label: "Healthy", tone: "positive" },
-  failed: { label: "Needs attention", tone: "negative" },
-  degraded: { label: "Degraded", tone: "warning" },
-  stale: { label: "Historical evidence", tone: "warning" },
-  unknown: { label: "Not verified", tone: "neutral" },
-  "not-configured": { label: "Not configured", tone: "neutral" },
-  pending: { label: "Checking", tone: "neutral" },
-  "refresh-result-pending": { label: "Refresh result pending", tone: "neutral" },
-  refreshing: { label: "Refreshing", tone: "neutral" },
-} as const;
-
-export function DiagnosticSection({ id, state, badge, description, freshness, children }: {
+export function DiagnosticSection({ id, state, badge = diagnosticBadges[state], note, attention, description, freshness, children }: {
   id: DiagnosticSectionId;
-  state: keyof typeof diagnosticBadges;
+  state: DiagnosticSectionState;
   badge?: DiagnosticStatusPresentation;
+  note?: string;
+  attention?: DiagnosticAttention;
   description: string;
   freshness?: React.ReactNode;
   children?: React.ReactNode;
 }) {
-  useDiagnosticSectionStatus(id, state === "refreshing" || state === "refresh-result-pending" ? "pending" : state);
-  return <Panel id={id} aria-labelledby={`${id}-heading`} className="min-w-0 scroll-mt-4 sm:p-5">
+  useDiagnosticSectionStatus(id, state, badge, note, attention);
+  return <Panel id={id} tabIndex={-1} aria-labelledby={`${id}-heading`} className="min-w-0 sm:p-5">
     <header>
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <h2 id={`${id}-heading`} className="min-w-0 break-words text-lg font-semibold tracking-tight">{diagnosticSections[id]}</h2>
         <div className="flex min-w-0 flex-wrap items-start gap-2">
-          <span role="status" className="py-1"><DiagnosticStatusBadge presentation={badge ?? diagnosticBadges[state]} /></span>
+          <span role="status" className="py-1"><DiagnosticStatusBadge presentation={badge} /></span>
           <DiagnosticCopyAction section={id} />
         </div>
       </div>

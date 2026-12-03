@@ -12,6 +12,7 @@ const {
   DiagnosticsOverall, DiagnosticsOverallPanel, RunnerDomain, RuntimeDomain,
 } = require("../components/DiagnosticsDomains.tsx");
 const { DiagnosticsObservations } = require("../components/DiagnosticsObservations.tsx");
+const { DiagnosticsOverview } = require("../components/DiagnosticsOverview.tsx");
 const { DiagnosticsMaintenanceProvider, MaintenanceDuePanel } = require("../components/DiagnosticsMaintenance.tsx");
 const { ArtifactValidationProvider } = require("../components/ArtifactValidationAction.tsx");
 const { KnowledgeIndexStatusPanel } = require("../components/KnowledgeIndexStatus.tsx");
@@ -53,6 +54,27 @@ const text = node => typeof node === "string" ? node : node.children.map(text).j
 const button = (node, name) => node.findAllByType("button").find(item => text(item) === name);
 const reportSection = (report, domain) => report.sections.find(item => item.domain === domain);
 const source = (report, domain, name) => reportSection(report, domain).evidence.find(item => item.name === name);
+const overview = view => view.root.findByType("nav");
+const tile = (view, id) => overview(view).findAllByType("a").find(link => link.props.href === `#${id}` && link.props["aria-label"]);
+
+function renderDiagnostics({ observations, authentication = observations.repository, freshness = Promise.resolve(snapshot) }) {
+  return create(element(DiagnosticsObservations, null,
+    element(DiagnosticReportsProvider, null, element(DiagnosticsMaintenanceProvider, null, element(ArtifactValidationProvider, null,
+      element("header", null, element(DiagnosticCopyAction)),
+      element(DiagnosticsOverview),
+      element(Suspense, { fallback: element(DiagnosticsOverallPanel, { pending: 3 }) },
+        element(DiagnosticsOverall, { observations, authentication, deploymentConfigured: false })),
+      element(AuthenticationDomain, { initial: authentication }),
+      element(ArtifactLibraryDomain, { initial: observations.repository }),
+      element(ControlPlaneDomain, { deployment: null, observedAt, freshness }),
+      element(Suspense, { fallback: element(DiagnosticDomainFrame, { id: "adt-runtime", state: "pending" }) },
+        element(RuntimeDomain, { initial: observations.runtime })),
+      element(RunnerDomain, { initial: observations.runner }),
+      element(KnowledgeIndexStatusPanel, { diagnostics: true }),
+      element(FileStorageDiagnostics, { operator: false }),
+      element(MaintenanceDuePanel, { initial: freshness }),
+    )))));
+}
 
 test("the nine section headers and global copy work during progressive loading and after independent actions", async t => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -82,23 +104,7 @@ test("the nine section headers and global copy work during progressive loading a
     delete navigator.clipboard;
   });
 
-  await act(async () => {
-    view = create(element(DiagnosticsObservations, null,
-      element(DiagnosticReportsProvider, null, element(DiagnosticsMaintenanceProvider, null, element(ArtifactValidationProvider, null,
-        element("header", null, element(DiagnosticCopyAction)),
-        element(Suspense, { fallback: element(DiagnosticsOverallPanel, { pending: 3 }) },
-          element(DiagnosticsOverall, { observations, authentication: repository, deploymentConfigured: false })),
-        element(AuthenticationDomain, { initial: repository }),
-        element(ArtifactLibraryDomain, { initial: repository }),
-        element(ControlPlaneDomain, { deployment: null, observedAt, freshness }),
-        element(Suspense, { fallback: element(DiagnosticDomainFrame, { id: "adt-runtime", state: "pending" }) },
-          element(RuntimeDomain, { initial: runtime.promise })),
-        element(RunnerDomain, { initial: observations.runner }),
-        element(KnowledgeIndexStatusPanel, { diagnostics: true }),
-        element(FileStorageDiagnostics, { operator: false }),
-        element(MaintenanceDuePanel, { initial: freshness }),
-      )))));
-  });
+  await act(async () => { view = renderDiagnostics({ observations, freshness }); });
 
   assert.equal(view.root.findAllByType("button").filter(item => text(item) === "Copy all technical details").length, 1);
   for (const id of sections) {
@@ -108,7 +114,11 @@ test("the nine section headers and global copy work during progressive loading a
     assert.equal(header.findByType("h2").props.id, panel.props["aria-labelledby"]);
     assert.ok(header.findAll(node => node.props.role === "status").length);
     assert.ok(button(header, "Copy technical details"));
+    assert.ok(tile(view, id), `Overview links to ${id}`);
   }
+  assert.match(tile(view, "adt-runtime").props["aria-label"], /Checking/);
+  assert.match(tile(view, "object-storage").props["aria-label"], /Not verified/);
+  assert.match(text(tile(view, "object-storage")), /Readiness has not been checked/);
   assert.equal(requests.length, 1);
   const copy = async domain => {
     const before = requests.length;
@@ -130,6 +140,8 @@ test("the nine section headers and global copy work during progressive loading a
   assert.doesNotMatch(copied, /private-user|55644|234667/);
 
   await act(async () => runtime.resolve(unavailableRuntime));
+  assert.match(tile(view, "adt-runtime").props["aria-label"], /Unavailable/);
+  assert.equal(requests.length, 1);
   result = await copy();
   assert.equal(reportSection(result, "overall").status, "failed");
   assert.equal(source(result, "overall", "overall").details.domains.length, 5);
@@ -137,11 +149,14 @@ test("the nine section headers and global copy work during progressive loading a
   assert.equal(source(result, "adt-runtime", "runtime").failure.requestId, unavailableRuntime.diagnostic.requestId);
 
   await act(async () => { void button(view.root, "Validate artifacts").props.onClick(); });
+  assert.match(tile(view, "artifact-library").props["aria-label"], /Refreshing/);
   assert.equal(source(await copy(), "artifact-library", "validation").state, "pending");
   await act(async () => validation.resolve(Response.json({ validation: { state: "invalid", revision, validCount: 7, invalidCount: 1,
     errors: [{ path: "private/path.md", code: "invalid_metadata", message: "private exception" },
       { path: "secret.md", code: "arbitrary_bad_value", message: "secret" }],
   } })));
+  assert.match(tile(view, "artifact-library").props["aria-label"], /Unavailable/);
+  assert.ok(overview(view).findAllByType("a").some(link => link.props.href === "#artifact-validation-result"));
   const latest = source(await copy(), "artifact-library", "validation");
   assert.equal(latest.state, "observed");
   assert.deepEqual(latest.details.codes, ["invalid_metadata"]);
@@ -161,6 +176,99 @@ test("the nine section headers and global copy work during progressive loading a
   assert.equal(storage.details.metrics.files, 3);
   assert.equal(storage.details.pathStyle, true);
   assert.doesNotMatch(copied, /private|storage.local/);
+  assert.match(tile(view, "object-storage").props["aria-label"], /Healthy/);
+});
+
+test("healthy core services coexist with incomplete semantic indexing and optional unconfigured storage", async t => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const repository = Promise.resolve({ value: contract, observedAt });
+  const available = { status: "available" };
+  const runtime = { configured: true, reachable: true, readinessAccepted: true, authenticationAccepted: true,
+    protocolCompatible: true, capabilityAvailable: true, graphCapabilityAvailable: true, wrappingKeyMatches: true, elapsedMs: 1,
+    executionPath: { state: "observed", observedAt, diagnostic: {
+      management: { result: "ok", requestId: "c".repeat(32), elapsedMs: 1 }, workflowHistory: { result: "ok" },
+      dependencies: { postgres: available, checkpoints: available, workflow: available, broker: available },
+    } },
+  };
+  const capabilities = { protocolVersion: 1, runnerVersion: revision, releaseMetadata: "current", codexAvailable: true,
+    deviceAuth: true, jobExecution: true, runnerRevision: 1, codexVersion: "1.2.3" };
+  const healthyRunner = { ...runner.value,
+    connection: { state: "connected", label: "Connected", capabilities,
+      compatibility: { protocol: "compatible", runnerRevision: "current", codexVersion: "current" } },
+    capabilities: { state: "available", value: capabilities },
+    authentication: { state: "available", value: { connected: true } },
+    control: { state: "available", value: { emergencyStopped: false, updatedAt: observedAt,
+      hardRestart: { attempted: false, succeeded: false }, role: "integrated", executor: null } },
+    environments: { state: "available", value: [{ environment: { key: "fixture", name: "Fixture", enabled: true, ready: true },
+      workspace: { state: "not-observed" }, sandbox: { state: "not-observed" } }] },
+    jobs: { state: "not-observed" }, authEnvironment: { state: "not-observed" },
+  };
+  // One healthy core with independent optional observations, including two wire forms for missing storage.
+  const metrics = { files: 0, bytes: "0", pending: 0, unconfirmed: 0, failed: 0, extractionFailures: 0, integrityFailures: 0 };
+  const readiness = [
+    Response.json({ state: "storage_not_configured", metrics }),
+    Response.json({ code: "storage_not_configured" }, { status: 503 }),
+    Response.json({ state: "storage_permission_denied", metrics }),
+    Response.json({}, { status: 503 }),
+    Response.json({ state: "bucket_accessible", metrics }),
+  ];
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    calls.push(url);
+    if (url === "/api/advisor/knowledge/index") return Response.json({ ...knowledge, semantic: "index_incomplete", embedded: 2 });
+    assert.equal(url, "/api/files?action=readiness");
+    return readiness.shift();
+  });
+  let view, copied;
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { async writeText(value) { copied = JSON.parse(value); } } });
+  t.after(async () => {
+    await act(async () => view?.unmount());
+    delete navigator.clipboard;
+  });
+  await act(async () => {
+    view = renderDiagnostics({ observations: { repository, runtime: Promise.resolve({ value: runtime, observedAt }),
+      runner: Promise.resolve({ value: healthyRunner, observedAt }) } });
+  });
+  assert.deepEqual(calls, ["/api/advisor/knowledge/index"]);
+  for (const id of sections.slice(0, 6)) assert.match(tile(view, id).props["aria-label"], /Healthy$/);
+  assert.match(tile(view, "maintenance").props["aria-label"], /Up to date$/);
+  assert.match(tile(view, "knowledge-index").props["aria-label"], /Degraded$/);
+  assert.match(text(tile(view, "knowledge-index")), /Lexical search available.*Semantic indexing is incomplete/);
+  const knowledgeIssue = overview(view).findAllByType("a").find(link => link.props.href === "#knowledge-index-readiness");
+  assert.match(text(knowledgeIssue), /Semantic indexing is incomplete/);
+  assert.ok(view.root.findAllByType("div").some(node => node.props.id === "knowledge-index-readiness"));
+
+  const storagePanel = view.root.findAllByType("section").find(node => node.props.id === "object-storage");
+  const check = async () => act(async () => { void button(storagePanel, "Check readiness").props.onClick(); });
+  const copy = async () => {
+    await act(async () => button(view.root, "Copy all technical details").props.onClick());
+    return source(copied, "object-storage", "storageReadiness");
+  };
+  const assertStorage = (pattern, issue = false) => {
+    assert.match(tile(view, "object-storage").props["aria-label"], pattern);
+    assert.match(text(storagePanel.findByType("header")), pattern);
+    assert.equal(overview(view).findAllByType("a").some(link => link.props.href === "#object-storage-readiness"), issue);
+    assert.equal(tile(view, "overall").props["aria-label"], "Core operational health, Healthy");
+  };
+  await check();
+  assertStorage(/Not configured/);
+  assert.equal((await copy()).details.state, "storage_not_configured");
+  await check();
+  assertStorage(/Not configured/);
+  assert.equal(storagePanel.findAll(node => node.props.role === "alert").length, 0);
+  assert.equal((await copy()).failure.cause, "storage_not_configured");
+  await check();
+  assertStorage(/Unavailable/, true);
+  const failed = await copy();
+  assert.equal(failed.details.state, "storage_permission_denied");
+  await check();
+  assertStorage(/Historical evidence/);
+  const historical = await copy();
+  assert.equal(historical.state, "stale");
+  assert.equal(historical.observedAt, failed.observedAt);
+  await check();
+  assertStorage(/Healthy/);
+  assert.deepEqual(calls, ["/api/advisor/knowledge/index", ...Array(5).fill("/api/files?action=readiness")]);
 });
 
 test("Runner reports bound workspace evidence and preserve confirmed control across an older query and an uncertain resume", async t => {

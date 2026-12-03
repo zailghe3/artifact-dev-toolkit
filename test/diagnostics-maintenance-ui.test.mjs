@@ -31,6 +31,7 @@ test("freshness re-query keeps historical revisions and clears actionable mainte
   const { DiagnosticCopyAction, DiagnosticReportsProvider } = require("../components/DiagnosticCopyActions.tsx");
   const { ApplicationControlPlaneDiagnostics } = require("../components/ApplicationControlPlaneDiagnostics.tsx");
   const { DiagnosticsMaintenanceProvider, MaintenanceDuePanel } = require("../components/DiagnosticsMaintenance.tsx");
+  const { DiagnosticsOverview } = require("../components/DiagnosticsOverview.tsx");
   const current = { state: "current", checkedAt: "2026-09-22T00:00:00.000Z", components: { worker: { state: "current", deployedRevision: "a".repeat(40) }, runtime: { state: "current" }, runner: { state: "current" } } };
   const superseded = { state: "superseded", checkedAt: "2026-09-22T00:01:00.000Z", components: { ...current.components, worker: { state: "superseded", deployedRevision: "b".repeat(40) } } };
   const results = [{ status: "loaded", snapshot: superseded }, { status: "unavailable" }, { status: "loaded", snapshot: superseded }, { status: "loaded", snapshot: current },
@@ -46,18 +47,28 @@ test("freshness re-query keeps historical revisions and clears actionable mainte
   await renderer.act(async () => {
     tree = renderer.create(React.createElement(DiagnosticReportsProvider, null,
       React.createElement(DiagnosticCopyAction),
+      React.createElement(DiagnosticsOverview),
       React.createElement(DiagnosticsMaintenanceProvider, null,
         React.createElement(MaintenanceDuePanel, { initial }),
         React.createElement(ApplicationControlPlaneDiagnostics, { initial, queryFreshness }))));
   });
   const render = () => JSON.stringify(tree.toJSON()), query = async () => renderer.act(async () => { const button = tree.root.findAllByType("button").find(item => item.props["aria-busy"] !== undefined); await button.props.onClick(); });
+  const overview = tree.root.findByType("nav");
+  const tile = () => overview.findAllByType("a").find(link => link.props.href === "#maintenance");
+  const attention = () => overview.findAllByType("a").find(link => link.props.href === "#infrastructure-freshness");
   assert.equal(queries, 0);
-  assert.match(render(), /Infra current/); assert.doesNotMatch(render(), /Maintenance due/);
-  await query(); assert.match(render(), /App update available/); assert.match(render(), /Maintenance due/); assert.match(render(), /bbbbbbbbbbbb/);
+  assert.match(tile().props["aria-label"], /Up to date/);
+  assert.equal(attention(), undefined);
+  await query();
+  assert.match(tile().props["aria-label"], /Update required/);
+  assert.ok(attention());
+  assert.match(render(), /App update available/);
+  assert.match(render(), /bbbbbbbbbbbb/);
   await query();
   assert.match(render(), /Freshness unavailable/);
   assert.match(render(), /Last observed[\s\S]*bbbbbbbbbbbb/);
-  assert.doesNotMatch(render(), /Maintenance due/);
+  assert.match(tile().props["aria-label"], /Historical evidence/);
+  assert.equal(attention(), undefined);
   await renderer.act(async () => tree.root.findAllByType("button").find(button => button.children.includes("Copy all technical details")).props.onClick());
   assert.equal(queries, 2);
   for (const [section, name] of [["application-control-plane", "freshness"], ["maintenance", "maintenance"]]) {
@@ -66,9 +77,9 @@ test("freshness re-query keeps historical revisions and clears actionable mainte
     assert.equal(evidence.observedAt, superseded.checkedAt);
     assert.ok(evidence.attemptedAt > evidence.observedAt);
   }
-  await query(); assert.match(render(), /Maintenance due/);
-  await query(); assert.match(render(), /Maintenance due/);
-  await query(); assert.match(render(), /Infra current/); assert.doesNotMatch(render(), /Maintenance due/);
+  await query(); assert.match(tile().props["aria-label"], /Update required/);
+  await query(); assert.match(tile().props["aria-label"], /Update required/);
+  await query(); assert.match(tile().props["aria-label"], /Up to date/);
   } finally {
     if (tree) renderer.act(() => tree.unmount());
     if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);

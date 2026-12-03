@@ -51,7 +51,7 @@ export function ADTRuntimeExecutionPathDiagnostic({ observation, refreshing, fai
       error={failedAt ? "The current execution path could not be verified." : undefined}
       empty="The execution path has not been observed." />
     <div className="grid gap-2 text-sm">
-      {checks.map(check => <div id={check.id} key={check.id} className="flex flex-wrap items-center gap-2">
+      {checks.map(check => <div id={check.id} key={check.id} tabIndex={-1} className="flex flex-wrap items-center gap-2">
         <b>{check.label}</b><DiagnosticStatusBadge presentation={check.status} />
       </div>)}
     </div>

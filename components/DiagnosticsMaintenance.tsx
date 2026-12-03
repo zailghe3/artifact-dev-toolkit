@@ -31,7 +31,8 @@ export function MaintenanceDuePanel({ initial }: { initial?: Promise<Infrastruct
   useDiagnosticEvidence("maintenance", diagnosticEvidence(snapshot && { freshness: snapshot.state, targets }, snapshot?.checkedAt, { pending, attemptedAt }));
   return <DiagnosticSection id="maintenance"
     state={pending ? "pending" : attemptedAt ? snapshot ? "stale" : "unknown" : item ? "degraded" : snapshot?.state === "current" ? "healthy" : "unknown"}
-    badge={item ? { label: "Maintenance due", tone: "warning" } : snapshot?.state === "current" && !pending && !attemptedAt ? { label: "Up to date", tone: "positive" } : undefined}
+    badge={item ? { label: "Update required", tone: "warning" } : snapshot?.state === "current" && !pending && !attemptedAt ? { label: "Up to date", tone: "positive" } : undefined}
+    attention={item && { message: item.message, target: item.id }}
     description="Component updates identified by verified infrastructure freshness."
     freshness={snapshot ? <>{pending || attemptedAt ? "Last observed" : "Observed"} <LocalizedTime value={snapshot.checkedAt} />.</> : "Waiting for infrastructure freshness."}>
     {item ? <p><a className="font-semibold underline underline-offset-2" href={item.href}>{item.message}</a></p>

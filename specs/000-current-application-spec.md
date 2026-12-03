@@ -56,9 +56,10 @@
 ## 6. Diagnostics and operational experience
 
 - Authorised users have one protected Diagnostics & maintenance surface for bounded operational observations.
-- Diagnostics displays its domain headings while essential automatic readiness observations are in progress.
+- The System overview links to all nine diagnostic sections. Its grouped status tiles reflect the same observations as the detailed sections and remain navigable during progressive loading.
+- Needs attention links to the evidence for issues that warrant investigation. Following a link reveals its evidence when the relevant details are collapsed.
 - Authentication, Artifact Library, control-plane, Runtime, and Runner results appear as their dependencies complete. Other domains remain usable when an observation fails.
-- Overall health reflects the five core operational domains: Authentication & access, Artifact Library, Application / control plane, ADT Runtime, and Codex Runner. It remains unconfirmed while required observations are pending.
+- Core operational health reflects Authentication & access, Artifact Library, Application / control plane, ADT Runtime, and Codex Runner. It remains unconfirmed while required observations are pending. Knowledge Retrieval, Object Storage, and Maintenance have independent statuses.
 - Each section presents status and observation freshness before on-demand controls and details. Read-only queries, active tests, and maintenance operations are identified by their purpose.
 - Opening Diagnostics automatically observes repository access and catalogue health, Runtime infrastructure and the authorised execution path, essential Runner readiness, and infrastructure freshness.
 - Runtime execution-path readiness includes management authentication, PostgreSQL queries, checkpoint reads, repository-scoped Workflow history, and credential broker evidence where supported.
@@ -70,7 +71,8 @@
 - Automatic readiness never launches a Workflow, starts model work, or changes canonical repository data.
 - Full validation, full catalogue rebuild, advanced or model-executing probes, and maintenance operations require explicit user action.
 - Component reachability, authentication, compatibility, storage readiness, provider readiness, and execution readiness remain distinguishable where that distinction affects recovery.
-- A failed re-query preserves available historical observations with their original timestamps. Actionable maintenance needs require verified current evidence.
+- A failed re-query preserves available historical observations with their original timestamps. The overview identifies historical evidence and unverified checks. Actionable maintenance needs require verified current evidence.
+- Knowledge retrieval shows degraded readiness when lexical search is available and semantic indexing is incomplete. Optional unconfigured object storage has its own neutral status. Confirmed failures in configured storage remain actionable.
 - Runner readiness, execution controls, and copied reports use the same current control evidence. State-dependent controls require a confirmed latch state. After an uncertain control operation, a fresh observation is required to verify the current latch state.
 - Degraded optional detail does not invalidate separately established healthy core functionality.
 - Operational failures provide concise safe recovery guidance where possible.

@@ -7,7 +7,7 @@ import { ApplicationControlPlaneDiagnostics } from "./ApplicationControlPlaneDia
 import { CatalogueRefreshControls } from "./CatalogueRefresh";
 import { CodexRunnerOperationalStatus } from "./CodexRunnerOperationalStatus";
 import { DiagnosticCopyAction, useDiagnosticEvidence } from "./DiagnosticCopyActions";
-import { DiagnosticActions, DiagnosticDetails, DiagnosticFields, DiagnosticSection, diagnosticBadges } from "./DiagnosticSection";
+import { DiagnosticActions, DiagnosticDetails, DiagnosticFields, DiagnosticSection } from "./DiagnosticSection";
 import { DiagnosticStatusBadge } from "./DiagnosticStatusBadge";
 import { ObservationFreshness, ObservationRefresh, reportObservation, useAuthenticationObservation, useDiagnosticObservation, useRunnerControl } from "./DiagnosticsObservations";
 import { LocalizedTime } from "./LocalizedTime";
@@ -16,7 +16,8 @@ import { EXPECTED_RUNNER_RELEASE } from "@/lib/codex-runner-release";
 import { getDeploymentDisplayModel, type DeploymentMetadata } from "@/lib/deployment-metadata";
 import { diagnosticEvidence, diagnosticFailure } from "@/lib/diagnostic-reports";
 import { catalogueRefreshAvailability } from "@/lib/diagnostics-model";
-import { cacheStatusPresentation, configurationStatusPresentation, revisionStatusPresentation } from "@/lib/diagnostics-presentation";
+import { cacheStatusPresentation, configurationStatusPresentation, diagnosticBadges, revisionStatusPresentation,
+  type DiagnosticAttention, type DiagnosticSectionState } from "@/lib/diagnostics-presentation";
 import type { DiagnosticObservations, Observation } from "@/lib/diagnostic-observations";
 import { failureCauseLabel } from "@/lib/failure-cause-label";
 import type { InfrastructureFreshnessSnapshot } from "@/lib/infrastructure-freshness";
@@ -37,7 +38,7 @@ const descriptions: Record<DomainKey, string> = {
 
 function Checks({ checks }: { checks: DiagnosticCheck[] }) {
   return <div className="grid gap-2 sm:grid-cols-2">
-    {checks.map(check => <div id={check.id} key={check.id} className="min-w-0 wrap-anywhere">
+    {checks.map(check => <div id={check.id} key={check.id} tabIndex={-1} className="min-w-0 wrap-anywhere">
       <p className="flex flex-wrap items-center gap-2"><strong>{check.label}</strong><DiagnosticStatusBadge presentation={check.status} /></p>
       {check.value && <p>{check.value}</p>}
       {check.status.description && <p className="text-xs text-muted-foreground">{check.status.description}</p>}
@@ -46,13 +47,27 @@ function Checks({ checks }: { checks: DiagnosticCheck[] }) {
   </div>;
 }
 
-export function DiagnosticDomainFrame({ id, state, freshness, children }: {
+function domainAttention(domain: DiagnosticDomain, state: DiagnosticSectionState, fallback?: string): DiagnosticAttention | undefined {
+  if (state !== "failed" && state !== "degraded") return;
+  const checks = domain.checks.filter(check => check.contributes !== false && check.status.label !== "Historical failure");
+  const check = checks.find(check => check.status.tone === "negative") ?? checks.find(check => check.status.tone === "warning");
+  if (check) {
+    const target = check.id === "artifact-validation" && check.status.tone === "negative" ? "artifact-validation-result" : check.id;
+    return { message: `${check.label} ${check.status.label.toLowerCase()}.`, target: fallback ?? target };
+  }
+}
+
+export function DiagnosticDomainFrame({ id, state, freshness, attention, note, children }: {
   id: DomainKey;
-  state: keyof typeof diagnosticBadges;
+  state: DiagnosticSectionState;
   freshness?: React.ReactNode;
+  attention?: DiagnosticAttention;
+  note?: string;
   children: React.ReactNode;
 }) {
-  return <DiagnosticSection id={id} state={state} description={descriptions[id]} freshness={freshness}>{children}</DiagnosticSection>;
+  return <DiagnosticSection id={id} state={state} description={descriptions[id]} freshness={freshness} attention={attention} note={note}>
+    {children}
+  </DiagnosticSection>;
 }
 
 export function DiagnosticsOverallPanel({ domains = [], pending = 0, observedAt }: {
@@ -71,7 +86,7 @@ export function DiagnosticsOverallPanel({ domains = [], pending = 0, observedAt 
   useDiagnosticEvidence("overall", diagnosticEvidence(details || undefined, observedAt, { pending: overall.state === "pending" }));
   const scope = Object.values(diagnosticDomainTitles).join(", ");
   return <DiagnosticSection id="overall" state={overall.state} badge={overall.status}
-    description={`Covers the five core domains: ${scope}.`}
+    description={`Covers five core services: ${scope}.`}
     freshness={observedAt ? <>Latest contributing observation <LocalizedTime value={observedAt} />.</> : "Waiting for the core domains."}>
     <p className="font-medium">{overall.status.description}</p>
     {contributors.length > 0 && <div>
@@ -134,7 +149,8 @@ export function AuthenticationDomain({ initial }: { initial: Promise<Observation
     installationIdVerified: value.authorization.installationIdPresent,
   }), repository?.generatedAt));
   const checks = repository ? authenticationDiagnosticDomain(repository).checks : domain.checks;
-  return <DiagnosticDomainFrame id={domain.key} state={observationState(observation, domain.state)}
+  const state = observationState(observation, domain.state);
+  return <DiagnosticDomainFrame id={domain.key} state={state} attention={domainAttention(domain, state)}
     freshness={<ObservationFreshness state={observation} observedAt={repository?.generatedAt} />}>
     <h3 className="font-semibold">Repository access</h3>
     <Checks checks={checks.slice(0, 6)} />
@@ -178,14 +194,14 @@ export function ArtifactLibraryDomain({ initial }: { initial: DiagnosticObservat
     cacheRefreshedAt: value.cache.refreshedAt, artifactCount: value.cache.artifactCount,
     cacheDiagnostic: value.cache.cacheDiagnostic, refreshDiagnostic: value.cache.refreshDiagnostic,
   }), repository?.generatedAt));
-  return <DiagnosticDomainFrame id={domain.key}
-    state={validating ? "refreshing" : refreshResultPending ? "refresh-result-pending" : observationState(observation, observed.state)}
+  const state = validating ? "refreshing" : refreshResultPending ? "refresh-result-pending" : observationState(observation, observed.state);
+  return <DiagnosticDomainFrame id={domain.key} state={state} attention={domainAttention(observed, state)}
     freshness={<ObservationFreshness state={observation} observedAt={repository?.generatedAt} />}>
     {repository ? <DiagnosticFields fields={[
-      ["Repository", <code key="repository" id="artifact-repository">{repository.configuration.owner ?? "—"}/{repository.configuration.repository ?? "—"}</code>],
+      ["Repository", <code key="repository" id="artifact-repository" tabIndex={-1}>{repository.configuration.owner ?? "—"}/{repository.configuration.repository ?? "—"}</code>],
       ["Branch", repository.configuration.branch],
-      ["Repository revision", <span key="repository-revision" id="repository-revision">{repository.repositoryRevision.value?.slice(0, 12) ?? <DiagnosticStatusBadge presentation={revisionStatusPresentation(repository.repositoryRevision.state)} />}</span>],
-      [refreshResultPending || !current ? "Last observed catalogue" : "Catalogue health", <span key="cache" id="catalogue-cache"><DiagnosticStatusBadge presentation={cacheStatusPresentation(repository.cache.state)} /></span>],
+      ["Repository revision", <span key="repository-revision" id="repository-revision" tabIndex={-1}>{repository.repositoryRevision.value?.slice(0, 12) ?? <DiagnosticStatusBadge presentation={revisionStatusPresentation(repository.repositoryRevision.state)} />}</span>],
+      [refreshResultPending || !current ? "Last observed catalogue" : "Catalogue health", <span key="cache" id="catalogue-cache" tabIndex={-1}><DiagnosticStatusBadge presentation={cacheStatusPresentation(repository.cache.state)} /></span>],
     ]} /> : <Checks checks={domain.checks} />}
     <DiagnosticActions>
       <ObservationRefresh pending={observation.pending} disabled={validating} label={refreshResultPending ? "Check refresh status" : "Refresh repository observation"}
@@ -199,7 +215,7 @@ export function ArtifactLibraryDomain({ initial }: { initial: DiagnosticObservat
     {repository && <DiagnosticDetails title="Repository and catalogue details">
       <DiagnosticFields fields={[
         ["Artifact root", <code key="root">{repository.configuration.artifactRoot}</code>], ["Backend", repository.configuration.backend],
-        ["Cache binding", <span key="cache-binding" id="cache-binding"><DiagnosticStatusBadge presentation={configurationStatusPresentation(repository.configuration.cacheBinding)} /></span>],
+        ["Cache binding", <span key="cache-binding" id="cache-binding" tabIndex={-1}><DiagnosticStatusBadge presentation={configurationStatusPresentation(repository.configuration.cacheBinding)} /></span>],
         ["Cached artifacts", repository.cache.artifactCount ?? "Unknown"],
         ["Cache age", repository.cache.ageSeconds === undefined ? "Unknown" : `${repository.cache.ageSeconds}s`],
         ["Cache revision", <code key="cache-revision">{repository.cache.revision ?? "Unknown"}</code>],
@@ -290,7 +306,8 @@ export function RuntimeDomain({ initial }: { initial: DiagnosticObservations["ru
     cause: current?.readinessFailure?.cause, requestId: current?.readinessRequestId,
     httpStatus: current?.readinessFailure?.upstreamStatus ?? current?.httpStatus,
   }) : undefined));
-  return <DiagnosticDomainFrame id={domain.key} state={observationState(observation, domain.state)}
+  const state = observationState(observation, domain.state);
+  return <DiagnosticDomainFrame id={domain.key} state={state} attention={domainAttention(domain, state, runtime ? undefined : domain.key)}
     freshness={<ObservationFreshness state={observation} observedAt={runtime?.infrastructureObservedAt} historical={historical} />}>
     <RuntimeInfrastructureStatus runtime={runtime} />
     <DiagnosticActions>
@@ -324,7 +341,7 @@ export function RunnerDomain({ initial, expectedDigest }: { initial: DiagnosticO
   const runner = withCurrentRunnerControl(observation.result.value, control.current);
   const lastAvailable = observation.lastGood.value;
   const domain = runnerDiagnosticDomain(runner);
-  const pending = observation.pending || Boolean(control.action);
+  const pending = observation.pending || control.readPending || Boolean(control.action);
   const state = pending ? "refreshing" : observationState(observation, domain.state);
   const readiness = state === "healthy" ? { label: "Ready", tone: "positive" as const }
     : state === "degraded" ? { label: "Not verified", tone: "warning" as const } : diagnosticBadges[state];
@@ -359,7 +376,8 @@ export function RunnerDomain({ initial, expectedDigest }: { initial: DiagnosticO
     attemptedAt: control.current ? undefined : control.observedAt,
     failure: control.uncertain ? { ...control.failureEvidence, outcome: "unconfirmed" } : control.failureEvidence,
   }));
-  return <DiagnosticDomainFrame id={domain.key} state={state}
+  return <DiagnosticDomainFrame id={domain.key} state={state} attention={domainAttention(domain, state)}
+    note={state === "not-configured" ? "Optional execution provider." : undefined}
     freshness={<ObservationFreshness state={observation} historical={observation.result !== observation.lastGood && Boolean(lastAvailable)} />}>
     <DiagnosticFields fields={[
       ["Runner operational readiness", <DiagnosticStatusBadge key="runner-ready" presentation={readiness} />],
