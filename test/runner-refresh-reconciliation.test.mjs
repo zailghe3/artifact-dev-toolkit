@@ -160,7 +160,7 @@ test('passive Runner refreshes reconcile external stop, resume, and a structured
   assert.equal(passiveReads, 1);
   await act(async () => { pending.resolve(observe(runner(control(true, later)), later)); });
   expectControls(tree, false, true);
-  has(runnerSection(tree), 'Needs attention');
+  has(runnerSection(tree), 'Unavailable');
   has(overall(tree), 'Codex Runner: Emergency-stop latch is active.');
   await click(runnerSection(tree), 'Copy technical details');
   assert.equal(copiedSection(copies).status, 'failed');
@@ -349,7 +349,7 @@ test('failed Runtime readiness refreshes keep historical evidence with its origi
 test('the independently confirmed authorization remains available when the initial catalogue fails', async t => {
   const tree = await mount(t, control(false), { repositoryResult: null });
   has(section(tree, 'authentication-access-heading'), 'Healthy');
-  has(section(tree, 'artifact-library-heading'), 'Needs attention');
+  has(section(tree, 'artifact-library-heading'), 'Unavailable');
   has(overall(tree), 'Artifact Library: Artifact Library diagnostics is unavailable.');
   lacks(overall(tree), 'Authentication & access: Authentication diagnostics is unavailable.');
 });
