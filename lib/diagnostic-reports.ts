@@ -77,7 +77,8 @@ export const diagnosticSections = {
 } as const;
 export type DiagnosticSectionId = keyof typeof diagnosticSections;
 
-const time = z.iso.datetime().max(32);
+const observationTimestampLengthLimit = 32;
+const time = z.iso.datetime().max(observationTimestampLengthLimit);
 const count = z.int().min(0).max(Number.MAX_SAFE_INTEGER);
 const configuration = z.enum(["configured", "missing", "invalid"]);
 const reference = z.union([z.uuid(), z.string().regex(/^[A-Za-z0-9_-]{32}$/)]);
@@ -320,6 +321,8 @@ export function diagnosticEvidence(
 }
 
 type ValidatedEvidence = Omit<DiagnosticEvidence, "details"> & { details?: unknown; omitted?: "invalid_evidence" | "size_limit" };
+type NamedEvidence = ValidatedEvidence & { name: DiagnosticEvidenceKey };
+
 export function validateDiagnosticEvidence(key: DiagnosticEvidenceKey, value: DiagnosticEvidence): ValidatedEvidence {
   const { details, ...metadata } = value;
   const observation = observationMetadata.safeParse(metadata);
@@ -342,8 +345,8 @@ function diagnosticsPageSections(
   }
   const ids = only ? [only] : Object.keys(diagnosticSections) as DiagnosticSectionId[];
   return ids.map(domain => {
-    const evidence = Object.entries(sectionEvidence[domain]).map(([name, initialState]) => ({
-      name,
+    const evidence: NamedEvidence[] = Object.entries(sectionEvidence[domain]).map(([name, initialState]) => ({
+      name: name as DiagnosticEvidenceKey,
       ...readEvidence(name as DiagnosticEvidenceKey, initialState),
     }));
     return {
@@ -354,21 +357,87 @@ function diagnosticsPageSections(
   });
 }
 
+const reportByteLimit = 48 * 1024;
+
+function collectionTrims<Row>(
+  evidence: NamedEvidence,
+  details: { omittedCount: number },
+  field: "jobs" | "workspaces",
+  rows: readonly Row[],
+  priority: (row: Row) => number,
+) {
+  const retained = [...rows];
+  return [...rows].reverse().map(row => ({
+    priority: priority(row),
+    remove() {
+      retained.splice(retained.lastIndexOf(row), 1);
+      evidence.details = {
+        ...details,
+        [field]: retained,
+        omittedCount: Math.min(Number.MAX_SAFE_INTEGER, details.omittedCount + (rows.length - retained.length)),
+      };
+      evidence.omitted = "size_limit";
+    },
+  }));
+}
+
 export function buildDiagnosticsPageReport(
   statuses: ReadonlyMap<DiagnosticSectionId, unknown>,
   observations: ReadonlyMap<DiagnosticEvidenceKey, DiagnosticEvidence>,
   only?: DiagnosticSectionId,
 ) {
   const sections = diagnosticsPageSections(statuses, observations, only);
-  const serialize = () => JSON.stringify({ schema: "adt.safe-diagnostics.v2", sections }, null, 2);
-  const report = serialize();
-  if (new TextEncoder().encode(report).byteLength <= 48 * 1024) return report;
-  for (const section of sections) {
-    section.evidence = section.evidence.map(item => "details" in item && item.details
-      ? { name: item.name, state: item.state, observedAt: item.observedAt, omitted: "size_limit" as const }
-      : item);
+  const encoder = new TextEncoder();
+  function withinLimit() {
+    const report = JSON.stringify({ schema: "adt.safe-diagnostics.v2", sections }, null, 2);
+    return encoder.encode(report).byteLength <= reportByteLimit ? report : undefined;
   }
-  return serialize();
+  const full = withinLimit();
+  if (full !== undefined) return full;
+
+  const evidence = sections.flatMap(section => section.evidence);
+  const storage = evidence.find(item => item.name === "runnerStorage");
+  const storageDetails = evidenceSchemas.runnerStorage.safeParse(storage?.details).data;
+  // The storage receipt accepts legacy date strings. A long date can consume the budget on its own.
+  if (storage && storageDetails?.lastSuccessfulBackupAt && storageDetails.lastSuccessfulBackupAt.length > observationTimestampLengthLimit) {
+    storage.details = { ...storageDetails, lastSuccessfulBackupAt: undefined };
+    storage.omitted = "size_limit";
+    const report = withinLimit();
+    if (report !== undefined) return report;
+  }
+
+  const workspace = evidence.find(item => item.name === "workspaces");
+  const workspaceDetails = evidenceSchemas.workspaces.safeParse(workspace?.details).data;
+  const jobs = evidence.find(item => item.name === "jobs");
+  const jobDetails = evidenceSchemas.jobs.safeParse(jobs?.details).data;
+  // Remove routine rows before failures or active work, retaining the original display order.
+  const trims = [
+    ...(workspace && workspaceDetails ? collectionTrims(workspace, workspaceDetails, "workspaces", workspaceDetails.workspaces,
+      row => row.readinessFailure || row.workspaceFailure || (row.enabled && !row.ready) ? 1 : 0) : []),
+    ...(jobs && jobDetails ? collectionTrims(jobs, jobDetails, "jobs", jobDetails.jobs, row => {
+      if (row.jobId && row.jobId === jobDetails.activeJobId) return 2;
+      return row.failure || row.state === "failed" ? 1 : 0;
+    }) : []),
+  ].sort((a, b) => a.priority - b.priority);
+  for (const trim of trims) {
+    trim.remove();
+    const report = withinLimit();
+    if (report !== undefined) return report;
+  }
+
+  // Each envelope is bounded by the fixed roster of evidence and the metadata schema.
+  // Keep envelopes and discard the least essential detail objects first if more space is needed.
+  const essential = new Set<DiagnosticEvidenceKey>(["overall", "authentication", "catalogue", "freshness", "runtime",
+    "executionPath", "runner", "control", "knowledge", "storageReadiness", "maintenance"]);
+  const candidates = evidence.filter(item => item.details !== undefined);
+  candidates.sort((a, b) => Number(essential.has(a.name)) - Number(essential.has(b.name)));
+  for (const item of candidates) {
+    delete item.details;
+    item.omitted = "size_limit";
+    const report = withinLimit();
+    if (report !== undefined) return report;
+  }
+  throw new RangeError("Diagnostic report metadata exceeds the size limit.");
 }
 
 export function buildDiagnosticsSectionSummary(

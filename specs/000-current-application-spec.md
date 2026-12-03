@@ -82,7 +82,8 @@
 - Status does not rely on colour alone.
 - Every section can copy its technical details, and the page header can copy all nine sections in one report. Copying uses observations already available in the page and never starts a query, test, or operation.
 - Technical reports use a versioned contract and preserve each observation’s timestamp and completeness. Pending, unqueried, unavailable, stale, and observed evidence remain distinct.
-- Reports allowlist and bound diagnostic fields and indicate omitted evidence. Clipboard contents exclude credentials, prompts, private repository content and paths, raw upstream payloads, and internal exception text.
+- Reports allowlist and bound diagnostic fields. When space is limited, they prioritise health, readiness and failure evidence, preserve observation states, timestamps and safe failure classifications, and identify why details were omitted.
+- Clipboard contents exclude credentials, prompts, private repository content and paths, raw upstream payloads, and internal exception text.
 
 ## 7. Application interface
 
