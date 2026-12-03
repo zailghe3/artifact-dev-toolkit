@@ -58,7 +58,8 @@
 - Authorised users have one protected Diagnostics & maintenance surface for bounded operational observations.
 - Diagnostics displays its domain headings while essential automatic readiness observations are in progress.
 - Authentication, Artifact Library, control-plane, Runtime, and Runner results appear as their dependencies complete. Other domains remain usable when an observation fails.
-- Overall health remains unconfirmed while required observations are pending. A previous result retains its observed time and is identified as stale when a refresh fails.
+- Overall health reflects the five core operational domains: Authentication & access, Artifact Library, Application / control plane, ADT Runtime, and Codex Runner. It remains unconfirmed while required observations are pending.
+- Each section presents status and observation freshness before on-demand controls and details. Read-only queries, active tests, and maintenance operations are identified by their purpose.
 - Opening Diagnostics automatically observes repository access and catalogue health, Runtime infrastructure and the authorised execution path, essential Runner readiness, and infrastructure freshness.
 - Runtime execution-path readiness includes management authentication, PostgreSQL queries, checkpoint reads, repository-scoped Workflow history, and credential broker evidence where supported.
 - Execution-path readiness uses current repository authority. Unverified authority limits the available observations.
@@ -69,7 +70,7 @@
 - Automatic readiness never launches a Workflow, starts model work, or changes canonical repository data.
 - Full validation, full catalogue rebuild, advanced or model-executing probes, and maintenance operations require explicit user action.
 - Component reachability, authentication, compatibility, storage readiness, provider readiness, and execution readiness remain distinguishable where that distinction affects recovery.
-- A failed re-query does not present stale observations as current.
+- A failed re-query preserves available historical observations with their original timestamps. Actionable maintenance needs require verified current evidence.
 - Runner readiness, execution controls, and copied reports use the same current control evidence. State-dependent controls require a confirmed latch state. After an uncertain control operation, a fresh observation is required to verify the current latch state.
 - Degraded optional detail does not invalidate separately established healthy core functionality.
 - Operational failures provide concise safe recovery guidance where possible.
@@ -79,7 +80,10 @@
 - A Conversation submission with an unconfirmed outcome retains its original identity for reconciliation.
 - Successful responses and error evidence are validated before they change browser operation state.
 - Status does not rely on colour alone.
-- Copyable diagnostic summaries use explicit safe fields and exclude secrets, prompts, private artifact bodies, raw upstream payloads, and internal exception text.
+- Every section can copy its technical details, and the page header can copy all nine sections in one report. Copying uses observations already available in the page and never starts a query, test, or operation.
+- Technical reports use a versioned contract and preserve each observation’s timestamp and completeness. Pending, unqueried, unavailable, stale, and observed evidence remain distinct.
+- Reports allowlist and bound diagnostic fields. When space is limited, they prioritise health, readiness and failure evidence, preserve observation states, timestamps and safe failure classifications, and identify why details were omitted.
+- Clipboard contents exclude credentials, prompts, private repository content and paths, raw upstream payloads, and internal exception text.
 
 ## 7. Application interface
 

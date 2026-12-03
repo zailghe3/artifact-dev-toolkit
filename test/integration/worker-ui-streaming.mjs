@@ -160,7 +160,7 @@ try {
   }
   const incremental = await refreshing;
   assert.match(incremental.html, /Catalogue refreshed automatically/);
-  assert.match(incremental.html, /Artifacts:.*12/);
+  assert.match(incremental.html, /Cached artifacts<\/dt><dd>12<\/dd>/);
   assert.deepEqual(incremental.calls.filter(call => call.pathname.includes('/git/blobs/')).map(call => call.pathname.split('/').at(-1)), [changed.sha]);
   const completed = await observeCatalogue();
   assert.equal(completed.cache.refresh, 'completed');

@@ -2,9 +2,10 @@
 
 import type { RuntimeManagementDiagnostic } from "@/adt-runtime/src/runtime-control-contract";
 import type { RuntimeExecutionPathObservation } from "@/lib/diagnostic-observations";
-import type { SafeDiagnosticReportInput } from "@/lib/diagnostic-reports";
+import { diagnosticEvidence } from "@/lib/diagnostic-reports";
 import { runtimeManagementChecks } from "@/lib/operational-diagnostics";
-import { DiagnosticCopyActions } from "./DiagnosticCopyActions";
+import { useDiagnosticEvidence } from "./DiagnosticCopyActions";
+import { DiagnosticDetails, DiagnosticResult } from "./DiagnosticSection";
 import { DiagnosticStatusBadge } from "./DiagnosticStatusBadge";
 
 const results: Record<RuntimeManagementDiagnostic["management"]["result"], string> = {
@@ -30,16 +31,25 @@ const labels = {
 const dependencyLabels = { available: "Available", unavailable: "Unavailable", not_verified: "Not verified" };
 const outcome = (value: boolean | null) => value === null ? "Not verified" : value ? "Yes" : "No";
 
-export function ADTRuntimeExecutionPathDiagnostic({ observation, report, refreshing }: {
+export function ADTRuntimeExecutionPathDiagnostic({ observation, refreshing, failedAt }: {
   observation?: RuntimeExecutionPathObservation;
-  report: Extract<SafeDiagnosticReportInput, { domain: "adt-runtime" }>;
+  failedAt?: string;
   refreshing?: boolean;
 }) {
   const diagnostic = observation?.diagnostic;
   const management = diagnostic?.management;
   const history = diagnostic?.workflowHistory;
   const checks = runtimeManagementChecks(diagnostic, observation?.state);
-  return <section className="mt-4 rounded-xl border border-slate-200 p-4 dark:border-slate-700">
+  const readiness = (index: number) => checks[index].status.tone === "positive" ? "available"
+    : checks[index].status.tone === "negative" ? "unavailable" : "not_verified";
+  useDiagnosticEvidence("executionPath", diagnosticEvidence(observation && {
+    state: observation.state, managementReadiness: readiness(0), workflowStorageReadiness: readiness(1), diagnostic,
+  }, observation?.observedAt, { pending: refreshing, attemptedAt: failedAt }));
+  return <div className="grid gap-2">
+    <h3 className="font-semibold">Execution path</h3>
+    <DiagnosticResult pending={refreshing} observedAt={observation?.observedAt}
+      error={failedAt ? "The current execution path could not be verified." : undefined}
+      empty="The execution path has not been observed." />
     <div className="grid gap-2 text-sm">
       {checks.map(check => <div id={check.id} key={check.id} className="flex flex-wrap items-center gap-2">
         <b>{check.label}</b><DiagnosticStatusBadge presentation={check.status} />
@@ -50,8 +60,7 @@ export function ADTRuntimeExecutionPathDiagnostic({ observation, report, refresh
     {diagnostic && management && <div className="mt-4 text-sm" aria-live="polite">
       <p className="font-bold">{results[management.result]} · {management.elapsedMs} ms</p>
       {diagnostic.dependencies.broker.status === "unavailable" && <p>GitHub credential broker unavailable.</p>}
-      <details className="mt-3 adt-panel">
-        <summary className="cursor-pointer font-bold">Management request details</summary>
+      <DiagnosticDetails title="Management request details">
         <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
           <dt>Correlation ID</dt><dd className="break-all font-mono">{management.requestId}</dd>
           <dt>Stage</dt><dd>{management.stage}</dd>
@@ -75,13 +84,7 @@ export function ADTRuntimeExecutionPathDiagnostic({ observation, report, refresh
             <dt>History HTTP response</dt><dd>{history.httpStatus ?? "Not verified"}</dd>
             {history.cause && <><dt>History cause</dt><dd>{history.cause.replaceAll("_", " ")}</dd></>}</>}
         </dl>
-      </details>
+      </DiagnosticDetails>
     </div>}
-    {!refreshing && <DiagnosticCopyActions report={{
-      ...report, executionPath: observation?.state,
-      managementReadiness: checks[0].status.tone === "positive" ? "available" : checks[0].status.tone === "negative" ? "unavailable" : "not_verified",
-      workflowStorageReadiness: checks[1].status.tone === "positive" ? "available" : checks[1].status.tone === "negative" ? "unavailable" : "not_verified",
-      ...(diagnostic ? { managementDiagnostic: diagnostic, managementObservedAt: observation?.observedAt } : {}),
-    }} />}
-  </section>;
+  </div>;
 }

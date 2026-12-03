@@ -3,7 +3,7 @@ import { hasToolRole } from "@/lib/agent-tool-roles";
 import { Suspense } from "react";
 import { headers } from "next/headers";
 import { ArtifactValidationProvider } from "@/components/ArtifactValidationAction";
-import { ContentLoading } from "@/components/ContentLoading";
+import { DiagnosticCopyAction, DiagnosticReportsProvider } from "@/components/DiagnosticCopyActions";
 import {
   ArtifactCataloguePending, ArtifactLibraryDomain, AuthenticationDomain, ControlPlaneDomain, DiagnosticDomainFrame,
   DiagnosticsOverall, DiagnosticsOverallPanel, RunnerDomain, RuntimeDomain, RuntimeInfrastructurePending,
@@ -27,7 +27,7 @@ export const dynamic = "force-dynamic";
 function PendingDomain({ id }: { id: DomainKey }) {
   return (
     <DiagnosticDomainFrame id={id} state="pending">
-      <div className="mt-4"><ContentLoading label={`Checking ${diagnosticDomainTitles[id]}`} rows={2} cards /></div>
+      <p role="status" className="text-muted-foreground">Checking {diagnosticDomainTitles[id]}…</p>
     </DiagnosticDomainFrame>
   );
 }
@@ -56,8 +56,9 @@ export default async function DiagnosticsPage({ searchParams }: { searchParams: 
   return (
     <DiagnosticsMaintenanceProvider>
       <DiagnosticsObservations key={observedAt}>
+        <DiagnosticReportsProvider>
         <ArtifactValidationProvider>
-        <PageHeader title="Diagnostics & maintenance" description="Check the application, artifact repository, and services that run your workflows." />
+        <PageHeader title="Diagnostics & maintenance" description="Check the application, artifact repository, and services that run your workflows." action={<DiagnosticCopyAction />} />
         <nav aria-label="Diagnostic domains" className="mb-5 flex flex-wrap gap-2">
           {Object.entries(diagnosticDomainTitles).map(([id, title]) => (
             <a className="adt-button adt-button-secondary" href={`#${id}`} key={id}>{title}</a>
@@ -91,13 +92,14 @@ export default async function DiagnosticsPage({ searchParams }: { searchParams: 
           <Suspense fallback={<PendingDomain id="codex-runner" />}>
             <RunnerDomain initial={observations.runner} expectedDigest={expectedDigest} />
           </Suspense>
-          <KnowledgeIndexStatusPanel />
+          <KnowledgeIndexStatusPanel diagnostics />
           <FileStorageDiagnostics operator={hasToolRole(session.login, "operator")} />
           <Suspense fallback={<MaintenanceDuePanel />}>
             <MaintenanceDuePanel initial={freshness} />
           </Suspense>
         </div>
         </ArtifactValidationProvider>
+        </DiagnosticReportsProvider>
       </DiagnosticsObservations>
     </DiagnosticsMaintenanceProvider>
   );
