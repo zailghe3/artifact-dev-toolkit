@@ -1,7 +1,5 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { z } from "zod";
 import {buttonStyles} from "@/components/Ui";
 import {PendingButtonContent} from "@/components/PendingButtonContent";
@@ -10,6 +8,9 @@ import { failureCauseLabel } from "@/lib/failure-cause-label";
 import type { CatalogueRefreshAvailability } from "@/lib/diagnostics-model";
 import { executionFailureEvidenceSchema } from "../adt-runtime/src/provider-execution.ts";
 import { catalogueDiagnosticMessage } from "@/lib/catalogue-presentation";
+import { useDiagnosticEvidence } from "./DiagnosticCopyActions";
+import { DiagnosticResult } from "./DiagnosticSection";
+import { useDiagnosticRequest } from "./useDiagnosticRequest";
 
 const guidance: Record<Exclude<CatalogueRefreshAvailability, { available: true }>["reason"], string> = {
   local_backend: "Manual catalogue refresh is not used by the local file backend.",
@@ -32,35 +33,44 @@ const receipt = z.strictObject({
   cacheDiagnostic: executionFailureEvidenceSchema.optional(),
 });
 
-function AvailableCatalogueRefreshControls({ onRefreshed }: { onRefreshed?: () => void }) {
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState("");
-  const router = useRouter();
+export function CatalogueRefreshControls({ availability, onRefreshed, disabled }: {
+  availability: CatalogueRefreshAvailability; onRefreshed?: () => void; disabled?: boolean;
+}) {
+  const query = useDiagnosticRequest<{ action: "refresh" | "rebuild"; receipt: z.infer<typeof receipt> }>();
   async function refresh(full = false) {
-    if (pending) return;
-    setPending(true); setError("");
-    try {
-      const result = await apiRequest("/api/artifacts/refresh", {
+    if (disabled || !availability.available) return;
+    const result = await query.run(async () => ({
+      action: full ? "rebuild" : "refresh",
+      receipt: await apiRequest("/api/artifacts/refresh", {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ full }),
-      }, undefined, { schema: receipt, maxBytes: 32_768 });
-      if (result.cacheState === "stale") {
-        const reason = result.staleDiagnostic?.cause ?? result.staleReason;
-        setError("The last successful catalogue is still in use." + (reason ? " " + failureCauseLabel(reason) + "." : ""));
-      } else if (result.cacheState === "degraded") {
-        setError("Repository data is available. " + (result.cacheDiagnostic
-          ? catalogueDiagnosticMessage(result.cacheDiagnostic) : "The catalogue cache reported a problem."));
-      }
-      if (onRefreshed) onRefreshed();
-      else router.refresh();
-    } catch (failure) {
-      setError(apiErrorMessage(failure, "Catalogue refresh could not be verified.", "Check the catalogue observation before refreshing again."));
-    }
-    finally { setPending(false); }
+      }, undefined, { schema: receipt, maxBytes: 32_768 }),
+    }), "Catalogue refresh could not be verified.", {
+      errorMessage: error => apiErrorMessage(error, "Catalogue refresh could not be verified.", "Check the catalogue observation before refreshing again."),
+    });
+    if (result) onRefreshed?.();
   }
-  return <div className="space-y-2"><div className="flex flex-wrap gap-2"><button disabled={pending} aria-busy={pending} onClick={() => refresh()} className={buttonStyles.primary}><PendingButtonContent pending={pending}>{pending ? "Refreshing…" : "Refresh"}</PendingButtonContent></button><button disabled={pending} aria-busy={pending} onClick={() => refresh(true)} className={buttonStyles.secondary}><PendingButtonContent pending={pending}>{pending?"Rebuilding…":"Full rebuild"}</PendingButtonContent></button></div>{error ? <p role="alert" className="text-sm font-semibold text-red-700 dark:text-red-300">{error}</p> : null}</div>;
-}
-
-export function CatalogueRefreshControls({ availability, onRefreshed }: { availability: CatalogueRefreshAvailability; onRefreshed?: () => void }) {
-  if (!availability.available) return <p className="rounded-xl bg-slate-100 p-3 text-sm font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200">{guidance[availability.reason]}</p>;
-  return <AvailableCatalogueRefreshControls onRefreshed={onRefreshed} />;
+  const last = query.current?.value.receipt;
+  const message = last?.cacheState === "stale"
+    ? "The last successful catalogue is still in use." + (last.staleDiagnostic?.cause || last.staleReason
+      ? " " + failureCauseLabel(last.staleDiagnostic?.cause ?? last.staleReason!) + "." : "")
+    : last?.cacheState === "degraded" ? "Repository data is available. " + (last.cacheDiagnostic
+      ? catalogueDiagnosticMessage(last.cacheDiagnostic) : "The catalogue cache reported a problem.")
+      : last ? "Catalogue refresh completed." : undefined;
+  useDiagnosticEvidence("catalogueAction", query.evidence(({ action, receipt }) => ({
+    action, revision: receipt.revision, refreshedAt: receipt.refreshedAt, outcome: receipt.cacheState,
+    failure: receipt.staleDiagnostic ?? receipt.cacheDiagnostic,
+  })));
+  return <div className="grid gap-2">
+    {availability.available ? <div className="flex flex-wrap gap-2">
+      <button type="button" disabled={query.pending || disabled} aria-busy={query.pending} onClick={() => void refresh()} className={buttonStyles.secondary}>
+        <PendingButtonContent pending={query.pending}>Refresh catalogue</PendingButtonContent>
+      </button>
+      <button type="button" disabled={query.pending || disabled} aria-busy={query.pending} onClick={() => void refresh(true)} className={buttonStyles.secondary}>
+        <PendingButtonContent pending={query.pending}>Full rebuild</PendingButtonContent>
+      </button>
+    </div> : <p className="text-sm text-muted-foreground">{guidance[availability.reason]}</p>}
+    {(query.pending || query.current || query.failure) && <DiagnosticResult pending={query.pending} observedAt={query.current?.observedAt} error={query.failure?.message}>
+      {!query.pending && message && <p role="status">{message}</p>}
+    </DiagnosticResult>}
+  </div>;
 }

@@ -33,7 +33,7 @@ export function startRuntimeReadiness(authority: Promise<RepositoryAuthority>) {
     infrastructure,
     combined: Promise.all([infrastructure, executionPath]).then(([observation, path]) =>
       observation.value ? {
-        value: { ...observation.value, executionPath: path },
+        value: { ...observation.value, infrastructureObservedAt: observation.observedAt, executionPath: path },
         observedAt: observation.observedAt > path.observedAt ? observation.observedAt : path.observedAt,
       } : observation),
   };

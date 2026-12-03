@@ -1,21 +1,82 @@
 "use client";
-import { use, useState } from "react";
-import { buttonStyles } from "./Ui";
-import { PendingButtonContent } from "./PendingButtonContent";
-import { DiagnosticCopyActions } from "./DiagnosticCopyActions";
-import { infrastructureFreshnessLabel, type InfrastructureFreshnessSnapshot } from "@/lib/infrastructure-freshness";
-import { queryInfrastructureFreshness, type InfrastructureFreshnessQueryState } from "./InfrastructureFreshnessIndicator";
-import { infrastructureMaintenanceItem, useDiagnosticsMaintenance } from "./DiagnosticsMaintenance";
 
-type Deployment = { revision?: string; pullRequest?: number; deployedAt?: string };
-type Props = { deployment: Deployment; observedAt: string; initial?: Promise<InfrastructureFreshnessSnapshot>; queryFreshness?: () => Promise<InfrastructureFreshnessQueryState> };
-export function ApplicationControlPlaneDiagnostics({ deployment, observedAt, initial, queryFreshness = () => queryInfrastructureFreshness(true) }: Props) {
+import { use, useRef, useState } from "react";
+import { diagnosticEvidence } from "@/lib/diagnostic-reports";
+import { infrastructureFreshnessLabel, type InfrastructureFreshnessSnapshot } from "@/lib/infrastructure-freshness";
+import { DiagnosticCopyAction, useDiagnosticEvidence } from "./DiagnosticCopyActions";
+import { DiagnosticActions, DiagnosticDetails, DiagnosticFields, DiagnosticResult } from "./DiagnosticSection";
+import { queryInfrastructureFreshness, type InfrastructureFreshnessQueryState } from "./InfrastructureFreshnessIndicator";
+import { useDiagnosticsMaintenance } from "./DiagnosticsMaintenance";
+import { PendingButtonContent } from "./PendingButtonContent";
+import { buttonStyles } from "./Ui";
+
+const componentNames = { worker: "Worker", runtime: "Runtime", runner: "Runner" } as const;
+
+export function ApplicationControlPlaneDiagnostics({ initial, queryFreshness = () => queryInfrastructureFreshness(true) }: {
+  initial?: Promise<InfrastructureFreshnessSnapshot>;
+  queryFreshness?: () => Promise<InfrastructureFreshnessQueryState>;
+}) {
   const automatic = initial ? use(initial) : undefined;
-  const [pending, setPending] = useState(false), [override, setOverride] = useState<InfrastructureFreshnessSnapshot | null>();
-  const snapshot = override === undefined ? automatic : override;
-  const unavailable = override === null;
-  const { setInfrastructureMaintenance } = useDiagnosticsMaintenance();
-  async function query() { setPending(true); const result = await queryFreshness(); if (result.status === "loaded") { setOverride(result.snapshot); setInfrastructureMaintenance(infrastructureMaintenanceItem(result.snapshot) ?? null); } else { setOverride(null); setInfrastructureMaintenance(null); } setPending(false); }
-  const freshness = snapshot?.state ?? "unknown";
-  return <div className="mt-4"><section className={`rounded-xl border p-4 ${snapshot?.state === "superseded" ? "border-amber-500 bg-amber-50 dark:bg-slate-950" : "border-slate-200 dark:border-slate-700"}`}><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-black">Infrastructure freshness</h3><strong>{snapshot ? infrastructureFreshnessLabel(snapshot) : unavailable ? "Freshness unavailable" : "Not queried"}</strong></div><p className="mt-2 text-sm">Deployment and release evidence from the Worker, Runtime and Runner.</p><button className={`${buttonStyles.secondary} mt-3`} onClick={() => void query()} disabled={pending} aria-busy={pending}><PendingButtonContent pending={pending}>{pending ? "Querying…" : "Query infrastructure freshness"}</PendingButtonContent></button>{unavailable ? <p role="alert" className="mt-3">Infrastructure freshness could not be verified.</p> : null}{snapshot ? <details className="mt-3"><summary className="cursor-pointer font-bold">Component revisions</summary><div className="mt-2 grid gap-3 sm:grid-cols-3">{(["worker", "runtime", "runner"] as const).map(key => { const component = snapshot.components[key]; return <section key={key} className="rounded border border-slate-200 p-2 dark:border-slate-700"><h4 className="font-bold capitalize">{key}</h4><dl className="grid grid-cols-[auto_1fr] gap-x-2 text-sm"><dt>Deployed</dt><dd className="font-mono">{component.deployedRevision?.slice(0, 12) ?? "unknown"}</dd>{key === "runtime" ? <><dt>Release</dt><dd>{component.deployedReleaseRevision ?? "unknown"}</dd><dt>Expected release</dt><dd>{component.expectedReleaseRevision ?? "unknown"}</dd></> : null}<dt>Freshness</dt><dd>{component.state === "superseded" ? "Update required" : component.state === "current" ? "Current" : "Unavailable"}</dd><dt>Evidence</dt><dd>{component.unknownReason ?? "Established"}</dd></dl></section>; })}</div></details> : null}</section><DiagnosticCopyActions report={{ domain: "application-control-plane", observedAt: snapshot?.checkedAt ?? observedAt, state: snapshot?.state === "superseded" ? "degraded" : snapshot?.state === "current" ? "healthy" : "unknown", deployedRevision: deployment.revision, pullRequest: deployment.pullRequest, deployedAt: deployment.deployedAt, freshness, workerRevision: snapshot?.components.worker.deployedRevision, runtimeRevision: snapshot?.components.runtime.deployedRevision, runnerRevision: snapshot?.components.runner.deployedRevision }} /></div>;
+  const [pending, setPending] = useState(false);
+  const [manual, setManual] = useState<InfrastructureFreshnessSnapshot>();
+  const [failure, setFailure] = useState<{ message: string; attemptedAt: string }>();
+  const active = useRef(false);
+  const { setInfrastructure } = useDiagnosticsMaintenance();
+  const snapshot = manual ?? automatic;
+
+  async function query() {
+    if (active.current) return;
+    active.current = true;
+    setPending(true);
+    setFailure(undefined);
+    setInfrastructure({ snapshot, pending: true });
+    try {
+      const result = await queryFreshness().catch((): InfrastructureFreshnessQueryState => ({ status: "unavailable" }));
+      if (result.status === "loaded") {
+        const next = snapshot && Date.parse(snapshot.checkedAt) > Date.parse(result.snapshot.checkedAt) ? snapshot : result.snapshot;
+        setManual(next);
+        setInfrastructure({ snapshot: next });
+        return;
+      }
+      const unavailable = { message: result.status === "unavailable" && result.failure
+        ? result.failure : "Freshness unavailable. Infrastructure could not be verified.", attemptedAt: new Date().toISOString() };
+      setFailure(unavailable);
+      setInfrastructure({ snapshot, attemptedAt: unavailable.attemptedAt });
+    } finally {
+      active.current = false;
+      setPending(false);
+    }
+  }
+
+  useDiagnosticEvidence("freshness", diagnosticEvidence(snapshot && {
+    state: snapshot.state, components: snapshot.components,
+  }, snapshot?.checkedAt, { pending, attemptedAt: failure?.attemptedAt }));
+  return <>
+    <DiagnosticActions>
+      <button type="button" className={buttonStyles.secondary} onClick={() => void query()} disabled={pending} aria-busy={pending}>
+        <PendingButtonContent pending={pending}>{pending ? "Querying…" : "Query infrastructure freshness"}</PendingButtonContent>
+      </button>
+    </DiagnosticActions>
+    <DiagnosticResult pending={pending} error={failure?.message} observedAt={snapshot?.checkedAt} empty="Infrastructure freshness has not been queried.">
+      {snapshot && <p role="status">{failure || pending ? "Last observed: " : ""}{infrastructureFreshnessLabel(snapshot)}</p>}
+    </DiagnosticResult>
+    {snapshot && <DiagnosticDetails title="Component revisions">
+      {(Object.keys(componentNames) as (keyof typeof componentNames)[]).map(key => {
+        const component = snapshot.components[key];
+        return <div key={key}>
+          <h3 className="mb-1 font-semibold">{componentNames[key]}</h3>
+          <DiagnosticFields fields={[
+            ["Deployed revision", <code key="revision">{component.deployedRevision ?? "Unknown"}</code>],
+            ["Freshness", component.state === "superseded" ? "Update required" : component.state === "current" ? "Current" : "Unavailable"],
+            ...(key === "runtime" ? [
+              ["Deployed release", component.deployedReleaseRevision ?? "Unknown"],
+              ["Expected release", component.expectedReleaseRevision ?? "Unknown"],
+            ] as const : []),
+            ...(component.unknownReason ? [["Evidence", component.unknownReason.replaceAll("_", " ")]] as const : []),
+          ]} />
+        </div>;
+      })}
+      <DiagnosticCopyAction section="application-control-plane" summary />
+    </DiagnosticDetails>}
+  </>;
 }

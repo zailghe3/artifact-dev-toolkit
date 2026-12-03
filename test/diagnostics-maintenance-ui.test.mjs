@@ -26,27 +26,54 @@ test("Maintenance due includes only confirmed component-aware supersession", () 
   assert.equal(item.message, "App update available");
 });
 
-test("freshness re-query clears stale snapshot, revisions, copy data, and maintenance", async () => {
+test("freshness re-query keeps historical revisions and clears actionable maintenance until verified", async () => {
   const React = require("react"), renderer = require("react-test-renderer");
+  const { DiagnosticCopyAction, DiagnosticReportsProvider } = require("../components/DiagnosticCopyActions.tsx");
   const { ApplicationControlPlaneDiagnostics } = require("../components/ApplicationControlPlaneDiagnostics.tsx");
   const { DiagnosticsMaintenanceProvider, MaintenanceDuePanel } = require("../components/DiagnosticsMaintenance.tsx");
   const current = { state: "current", checkedAt: "2026-09-22T00:00:00.000Z", components: { worker: { state: "current", deployedRevision: "a".repeat(40) }, runtime: { state: "current" }, runner: { state: "current" } } };
   const superseded = { state: "superseded", checkedAt: "2026-09-22T00:01:00.000Z", components: { ...current.components, worker: { state: "superseded", deployedRevision: "b".repeat(40) } } };
-  const results = [{ status: "loaded", snapshot: superseded }, { status: "unavailable" }, { status: "loaded", snapshot: superseded }, { status: "loaded", snapshot: current }];
+  const results = [{ status: "loaded", snapshot: superseded }, { status: "unavailable" }, { status: "loaded", snapshot: superseded }, { status: "loaded", snapshot: current },
+    { status: "loaded", snapshot: { ...current, checkedAt: "2026-09-22T00:02:00.000Z" } }];
   let queries = 0;
   const queryFreshness = async () => { queries++; return results.shift(); };
   const initial = Promise.resolve(current);
   global.IS_REACT_ACT_ENVIRONMENT = true;
-  let tree;
-  await renderer.act(async () => { tree = renderer.create(React.createElement(DiagnosticsMaintenanceProvider, null, React.createElement(MaintenanceDuePanel, { initial }), React.createElement(ApplicationControlPlaneDiagnostics, { initial, deployment: {}, observedAt: "2026-09-22T00:00:00.000Z", queryFreshness }))); });
+  let tree, copied;
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { async writeText(text) { copied = JSON.parse(text); } } });
+  try {
+  await renderer.act(async () => {
+    tree = renderer.create(React.createElement(DiagnosticReportsProvider, null,
+      React.createElement(DiagnosticCopyAction),
+      React.createElement(DiagnosticsMaintenanceProvider, null,
+        React.createElement(MaintenanceDuePanel, { initial }),
+        React.createElement(ApplicationControlPlaneDiagnostics, { initial, queryFreshness }))));
+  });
   const render = () => JSON.stringify(tree.toJSON()), query = async () => renderer.act(async () => { const button = tree.root.findAllByType("button").find(item => item.props["aria-busy"] !== undefined); await button.props.onClick(); });
   assert.equal(queries, 0);
   assert.match(render(), /Infra current/); assert.doesNotMatch(render(), /Maintenance due/);
   await query(); assert.match(render(), /App update available/); assert.match(render(), /Maintenance due/); assert.match(render(), /bbbbbbbbbbbb/);
-  await query(); assert.match(render(), /Freshness unavailable/); assert.doesNotMatch(render(), /Maintenance due|bbbbbbbbbbbb|Component revisions|update available/);
+  await query();
+  assert.match(render(), /Freshness unavailable/);
+  assert.match(render(), /Last observed[\s\S]*bbbbbbbbbbbb/);
+  assert.doesNotMatch(render(), /Maintenance due/);
+  await renderer.act(async () => tree.root.findAllByType("button").find(button => button.children.includes("Copy all technical details")).props.onClick());
+  assert.equal(queries, 2);
+  for (const [section, name] of [["application-control-plane", "freshness"], ["maintenance", "maintenance"]]) {
+    const evidence = copied.sections.find(item => item.domain === section).evidence.find(item => item.name === name);
+    assert.equal(evidence.state, "stale");
+    assert.equal(evidence.observedAt, superseded.checkedAt);
+    assert.ok(evidence.attemptedAt > evidence.observedAt);
+  }
+  await query(); assert.match(render(), /Maintenance due/);
   await query(); assert.match(render(), /Maintenance due/);
   await query(); assert.match(render(), /Infra current/); assert.doesNotMatch(render(), /Maintenance due/);
-  renderer.act(() => tree.unmount());
+  } finally {
+    if (tree) renderer.act(() => tree.unmount());
+    if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+    else delete navigator.clipboard;
+  }
 });
 
 test("legacy Runner status route preserves query coordinates and targets canonical section", async () => {

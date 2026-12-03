@@ -48,3 +48,26 @@ test("artifact report represents queried validation outcomes", () => {
 });
 
 test('ADT Runtime report includes bounded release freshness evidence',()=>{const value={domain:'adt-runtime',observedAt:'2026-09-22T00:00:00.000Z',state:'healthy',configured:true,reachable:true,authenticationAccepted:true,protocolCompatible:true,openaiAgents:true,langgraphGraph:true,adrianSecurity:true,adrianSecurityTest:true,wrappingKeyCompatible:true,elapsedMs:12,runtimeRevision:'a'.repeat(40),runtimeFreshness:'superseded',runtimeReleaseRevision:17,expectedRuntimeReleaseRevision:18,httpStatus:200},technical=JSON.parse(buildDiagnosticReport(value).technical).technical;assert.equal(technical.runtimeFreshness,'superseded');assert.equal(technical.runtimeRevision,'a'.repeat(40));assert.equal(technical.runtimeReleaseRevision,17);assert.equal(technical.expectedRuntimeReleaseRevision,18);assert.doesNotMatch(JSON.stringify(technical),/secret|credential/i)});
+
+test("v2 fails closed on nested raw data and oversized evidence while retaining unaffected sources", async () => {
+  const { buildDiagnosticsPageReport, diagnosticEvidence, DIAGNOSTIC_COLLECTION_LIMIT } = await import("../lib/diagnostic-reports.ts");
+  const at = "2026-09-22T00:00:00.000Z";
+  const job = { state: "completed", createdAt: at, updatedAt: at };
+  const observations = new Map([
+    ["jobs", diagnosticEvidence({ active: false, omittedCount: 0, jobs: Array(DIAGNOSTIC_COLLECTION_LIMIT + 1).fill(job) }, at)],
+    ["deployment", diagnosticEvidence({ deployedRevision: "a".repeat(40), raw: { prompt: "private content" } }, at)],
+    ["storageValidation", diagnosticEvidence({ state: "operational" }, at)],
+    ["control", diagnosticEvidence({ emergencyStopped: true, role: "controller", updatedAt: at, hardRestartAttempted: false,
+      hardRestartSucceeded: false, executorFailure: { requestId: "https://internal/private" } }, at)],
+  ]);
+  const report = buildDiagnosticsPageReport(new Map([["codex-runner", "unexpected freeform text"]]), observations);
+  const payload = JSON.parse(report);
+  const evidence = name => payload.sections.flatMap(section => section.evidence).find(item => item.name === name);
+  assert.equal(payload.schema, "adt.safe-diagnostics.v2");
+  for (const name of ["jobs", "deployment", "control"]) {
+    assert.equal(evidence(name).state, "unavailable");
+    assert.equal(evidence(name).omitted, "invalid_evidence");
+  }
+  assert.equal(evidence("storageValidation").details.state, "operational");
+  assert.doesNotMatch(report, /private|unexpected freeform/);
+});

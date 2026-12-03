@@ -11,7 +11,7 @@ export type RuntimeExecutionPathObservation =
   | { state: "observed"; diagnostic: RuntimeManagementDiagnostic; observedAt: string }
   | { state: "authorization_required" | "unavailable"; diagnostic?: undefined; observedAt: string };
 
-export type RuntimeReadinessObservation = ADTRuntimeDiagnostic & { executionPath?: RuntimeExecutionPathObservation };
+export type RuntimeReadinessObservation = ADTRuntimeDiagnostic & { infrastructureObservedAt?: string; executionPath?: RuntimeExecutionPathObservation };
 
 export type DiagnosticValues = {
   repository: RepositoryDiagnostics;

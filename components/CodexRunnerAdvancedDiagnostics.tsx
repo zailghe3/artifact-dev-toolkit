@@ -1,24 +1,76 @@
 "use client";
-import {useState} from "react";import {PendingButtonContent} from "./PendingButtonContent";import {buttonStyles} from "./Ui";import type {RunnerAuthEnvironmentDiagnostics} from "@/lib/codex-runner-client";
-import {apiErrorMessage,apiRequest} from "@/lib/api-request";
-import {runnerAuthEnvironmentReceipt} from "@/lib/codex-runner-operational-contract";
-const fields:[keyof RunnerAuthEnvironmentDiagnostics,string][]=[["runnerReachable","Runner reachable"],["codexAppServerReady","Codex App Server ready"],["codexVersionMatchesExpected","Expected Codex version"],["codexNativeLibc","Native libc"],["systemCaBundlePresent","System CA bundle"],["httpProxyConfigured","HTTP proxy configured"],["httpsProxyConfigured","HTTPS proxy configured"],["allProxyConfigured","ALL proxy configured"],["noProxyConfigured","NO_PROXY configured"],["dnsResolution","DNS resolution"],["ipv4Available","IPv4 available"],["ipv6Available","IPv6 available"],["ipv4TcpConnectivity","IPv4 TCP connectivity"],["ipv6TcpConnectivity","IPv6 TCP connectivity"],["ipv4TlsConnectivity","IPv4 TLS connectivity"],["ipv6TlsConnectivity","IPv6 TLS connectivity"],["codexHomeReadable","Codex home readable"],["codexHomeWritable","Codex home writable"]];
-function safeValue(value:unknown){if(typeof value==="boolean")return value?"Yes":"No";if(typeof value==="string"&&value.length<=80)return value.replaceAll("_"," ");return"Observed"}
-export function CodexRunnerAdvancedDiagnostics(){
- const [data,setData]=useState<RunnerAuthEnvironmentDiagnostics>();
- const [pending,setPending]=useState(false);
- const [error,setError]=useState<string>();
- const gather=async()=>{
-  if(pending)return;
-  setPending(true);
-  setError(undefined);
-  try{
-   setData(await apiRequest("/api/workflow-connections/codex-runner/diagnostics",undefined,undefined,
-    {schema:runnerAuthEnvironmentReceipt,maxBytes:32_768}));
-  }catch(failure){
-   setError(apiErrorMessage(failure,"Runner auth and environment diagnostics are unavailable."));
-  }finally{
-   setPending(false);
-  }
- };
- return <section className="mt-4 rounded-xl border border-slate-200 p-4 dark:border-slate-700"><h3 className="font-black">Auth/environment diagnostics</h3><p className="mt-1 text-sm text-slate-600 dark:text-slate-300">Gathered only on demand; this does not start a model turn or device authentication.</p><div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{fields.map(([key,label])=><div className="rounded border p-2 text-sm" key={key}><b>{label}</b><p className={data?"":"text-slate-400"}>{data?safeValue(data[key]):"Not gathered"}</p></div>)}<div className="rounded border p-2 text-sm"><b>Codex version</b><p className={data?"":"text-slate-400"}>{data?.codexVersion??"Not gathered"}</p></div><div className="rounded border p-2 text-sm"><b>Custom CA source</b><p className={data?"":"text-slate-400"}>{data?safeValue(data.customCaSource):"Not gathered"}</p></div><div className="rounded border p-2 text-sm"><b>Device-auth route</b><p className={data?"":"text-slate-400"}>{data?(data.deviceAuthRoute.responseReceived?`Response ${data.deviceAuthRoute.status??"received"}`:"No response"):"Not gathered"}</p></div>{data?.storage&&<div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3"><div className="rounded border p-2 text-sm"><b>Codex home filesystem</b><p>{safeValue(data.storage.codexHomeFilesystemClass)}</p></div><div className="rounded border p-2 text-sm"><b>SQLite home filesystem</b><p>{safeValue(data.storage.sqliteHomeFilesystemClass)}</p></div><div className="rounded border p-2 text-sm"><b>SQLite home access</b><p>{data.storage.sqliteHomeReadable&&data.storage.sqliteHomeWritable?"Readable / writable":"Unavailable"}</p></div><div className="rounded border p-2 text-sm"><b>/tmp runtime storage</b><p>{data.storage.tmpWritable?"Writable":"Unavailable"}</p></div><div className="rounded border p-2 text-sm"><b>/run mount</b><p>{data.storage.runMounted?"Mounted":"Not observed"}</p></div><div className="rounded border p-2 text-sm"><b>Backup destination</b><p>{data.storage.backupDirectoryState==="not_initialized"?"Not initialized":data.storage.backupDirectoryReadable&&data.storage.backupDirectoryWritable?"Readable / writable":"Unavailable"}</p></div>{data.storage.reason&&<p role="alert" className="rounded border border-red-600 p-2 text-sm">{safeValue(data.storage.reason)}</p>}</div>}</div><div className="mt-3 rounded border p-3 text-sm"><b>App Server startup</b><div className={data?"mt-1 grid gap-1 sm:grid-cols-2":"mt-1 text-slate-400"}>{data?<><span>Category: {safeValue(data.appServerStartup?.category??"not observed")}</span><span>Elapsed: {data.appServerStartup?`${data.appServerStartup.elapsedMs} ms`:"Not observed"}</span>{data.appServerStartup?.exitCode!==undefined&&<span>Exit code: {data.appServerStartup.exitCode}</span>}{data.appServerStartup?.signal&&<span>Signal: {data.appServerStartup.signal}</span>}{data.appServerStartup&&data.appServerStartup.stderrTail.length>0&&<pre className="col-span-full mt-1 max-h-40 overflow-auto whitespace-pre-wrap rounded bg-slate-100 p-2 text-xs dark:bg-slate-900">{data.appServerStartup.stderrTail.join("\n")}</pre>}</>:"Not gathered"}</div></div><button className={`${buttonStyles.secondary} mt-3`} disabled={pending} aria-busy={pending} onClick={()=>void gather()}><PendingButtonContent pending={pending}>{pending?"Gathering…":"Gather auth/environment diagnostics"}</PendingButtonContent></button>{error&&<p role="alert" className="mt-2 text-sm text-red-700">{error}{data&&" The displayed values are from the last successful query."}</p>}</section>}
+
+import { apiRequest } from "@/lib/api-request";
+import { runnerAuthEnvironmentReceipt, type RunnerAuthEnvironmentDiagnostics } from "@/lib/codex-runner-operational-contract";
+import { DiagnosticDetails, DiagnosticFields, DiagnosticResult } from "./DiagnosticSection";
+import { useDiagnosticEvidence } from "./DiagnosticCopyActions";
+import { PendingButtonContent } from "./PendingButtonContent";
+import { buttonStyles } from "./Ui";
+import { useDiagnosticRequest } from "./useDiagnosticRequest";
+
+const fields = [
+  ["runnerReachable", "Runner reachable"], ["codexAppServerReady", "Codex App Server ready"],
+  ["codexVersionMatchesExpected", "Expected Codex version"], ["codexNativeLibc", "Native libc"],
+  ["systemCaBundlePresent", "System CA bundle"], ["httpProxyConfigured", "HTTP proxy configured"],
+  ["httpsProxyConfigured", "HTTPS proxy configured"], ["allProxyConfigured", "ALL proxy configured"],
+  ["noProxyConfigured", "NO_PROXY configured"], ["dnsResolution", "DNS resolution"],
+  ["ipv4Available", "IPv4 available"], ["ipv6Available", "IPv6 available"], ["ipv4TcpConnectivity", "IPv4 TCP connectivity"],
+  ["ipv6TcpConnectivity", "IPv6 TCP connectivity"], ["ipv4TlsConnectivity", "IPv4 TLS connectivity"],
+  ["ipv6TlsConnectivity", "IPv6 TLS connectivity"], ["codexHomeReadable", "Codex home readable"],
+  ["codexHomeWritable", "Codex home writable"], ["codexVersion", "Codex version"], ["customCaSource", "Custom CA source"],
+] satisfies [keyof RunnerAuthEnvironmentDiagnostics, string][];
+
+function display(value: unknown) {
+  return typeof value === "boolean" ? value ? "Yes" : "No" : typeof value === "string" ? value.replaceAll("_", " ") : "Unknown";
+}
+
+function safeReport({ appServerStartup, ...data }: RunnerAuthEnvironmentDiagnostics) {
+  const fields = Object.entries(data).filter(([name]) => name !== "summary");
+  return { ...Object.fromEntries(fields), appServerStartup: appServerStartup && {
+    category: appServerStartup.category, elapsedMs: appServerStartup.elapsedMs,
+    exitCode: appServerStartup.exitCode, signal: appServerStartup.signal,
+  } };
+}
+
+export function useCodexRunnerAdvancedDiagnostics() {
+  const query = useDiagnosticRequest<RunnerAuthEnvironmentDiagnostics>();
+  const data = query.current?.value;
+  const startup = data?.appServerStartup;
+  const storage = data?.storage;
+  useDiagnosticEvidence("authEnvironment", query.evidence(safeReport));
+  return {
+    button: <button type="button" className={buttonStyles.secondary} disabled={query.pending} aria-busy={query.pending}
+      onClick={() => void query.run(() => apiRequest("/api/workflow-connections/codex-runner/diagnostics", undefined, undefined,
+        { schema: runnerAuthEnvironmentReceipt, maxBytes: 32_768 }), "Runner authentication and environment diagnostics are unavailable.")}>
+      <PendingButtonContent pending={query.pending}>{query.pending ? "Gathering…" : "Gather auth/environment diagnostics"}</PendingButtonContent>
+    </button>,
+    result: <DiagnosticResult pending={query.pending} observedAt={query.current?.observedAt} error={query.failure?.message}
+      empty="Authentication and environment details have not been queried.">
+      {data && <DiagnosticDetails title="Authentication and environment observations">
+        <DiagnosticFields fields={[
+          ...fields.map(([key, label]) => [label, display(data[key])] as const),
+          ["Device-auth route", data.deviceAuthRoute.responseReceived ? `Response ${data.deviceAuthRoute.status ?? "received"}` : "No response"],
+        ]} />
+        {storage && <>
+          <h3 className="font-semibold">Runner environment storage</h3>
+          <DiagnosticFields fields={[
+            ["Codex home filesystem", display(storage.codexHomeFilesystemClass)], ["SQLite home filesystem", display(storage.sqliteHomeFilesystemClass)],
+            ["SQLite home access", storage.sqliteHomeReadable && storage.sqliteHomeWritable ? "Readable / writable" : "Unavailable"],
+            ["/tmp runtime storage", storage.tmpWritable ? "Writable" : "Unavailable"], ["/run mount", storage.runMounted ? "Mounted" : "Unknown"],
+            ["Backup destination", storage.backupDirectoryState === "not_initialized" ? "Not initialized"
+              : storage.backupDirectoryReadable && storage.backupDirectoryWritable ? "Readable / writable" : "Unavailable"],
+          ]} />
+          {storage.reason && <p role="alert">{display(storage.reason)}</p>}
+        </>}
+        {startup && <>
+          <h3 className="font-semibold">App Server startup</h3>
+          <DiagnosticFields fields={[
+            ["Category", display(startup.category)], ["Elapsed", `${startup.elapsedMs} ms`],
+            ["Exit code", startup.exitCode ?? "Unknown"], ["Signal", startup.signal ?? "None"],
+          ]} />
+          {startup.stderrTail.length > 0 && <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs">{startup.stderrTail.join("\n")}</pre>}
+        </>}
+      </DiagnosticDetails>}
+    </DiagnosticResult>,
+  };
+}

@@ -4,8 +4,10 @@ import { z } from "zod";
 import { buttonStyles } from "./Ui";
 import { PendingButtonContent } from "./PendingButtonContent";
 import { DiagnosticStatusBadge } from "./DiagnosticStatusBadge";
-import type { SafeDiagnosticReportInput } from "@/lib/diagnostic-reports";
-import { DiagnosticCopyActions } from "./DiagnosticCopyActions";
+import { diagnosticEvidence, diagnosticValidationCodes } from "@/lib/diagnostic-reports";
+import { useDiagnosticEvidence } from "./DiagnosticCopyActions";
+import { DiagnosticDetails, DiagnosticResult, DiagnosticFields } from "./DiagnosticSection";
+import { diagnosticApiFailure } from "./useDiagnosticRequest";
 import { operationalContributors, operationalOverall, withArtifactValidation, type DiagnosticDomain } from "@/lib/operational-diagnostics";
 import type { RepositoryDiagnostics } from "@/lib/repository-diagnostics";
 import { apiErrorMessage, apiRequest } from "@/lib/api-request";
@@ -43,26 +45,25 @@ export function OperationalHealthSummary({domains}:{domains:DiagnosticDomain[]})
   const observed=useArtifactValidationDomains(domains), overall=operationalOverall(observed), contributors=operationalContributors(observed);
   return <><div className="flex flex-wrap items-center gap-2"><h2 id="overall-heading" className="text-xl font-black">Overall health</h2><DiagnosticStatusBadge presentation={overall.status}/></div><p className="mt-2 text-sm">{overall.status.description}</p>{contributors.contributors.length ? <div className="mt-4"><h3 className="font-bold">Needs attention</h3><ul className="mt-1 list-disc space-y-1 pl-5 text-sm">{contributors.contributors.map(item=><li key={item.id}><a className="underline underline-offset-2" href={item.href}>{item.message}</a></li>)}</ul>{contributors.omittedCount ? <p className="mt-2 text-sm">And {contributors.omittedCount} more diagnostic checks.</p>:null}</div>:null}</>;
 }
-export function ArtifactValidationCopyActions({report,domain}:{report:Extract<SafeDiagnosticReportInput,{domain:"artifact-library"}>;domain:DiagnosticDomain}) {
-  const context = useContext(ValidationContext);
-  const observed = useArtifactValidationDomains([domain], report.repositoryRevision)[0];
-  const validation = context?.validation?.revision && context.validation.revision !== report.repositoryRevision
-    ? undefined : context?.validation;
-  return <DiagnosticCopyActions report={{...report,state:observed.state,...(validation ? {validation:validation.state,validCount:validation.validCount,invalidCount:validation.invalidCount,validationCodes:validation.errors?.slice(0,20).map(error=>error.code)??[],omittedErrorCount:validation.omittedErrorCount}: {})}}/>;
+export function ArtifactValidationAction(props: ValidationActionProps) {
+  const { button, result } = useArtifactValidationAction(props);
+  return <>{button}{result}</>;
 }
-export function ArtifactValidationAction({ completed = false, initial, revision, disabled = false }: {
-  completed?: boolean;
-  initial?: Validation;
-  revision?: string;
-  disabled?: boolean;
-}) {
+
+type ValidationActionProps = {
+  completed?: boolean; initial?: Validation; revision?: string; disabled?: boolean; observedAt?: string;
+};
+export function useArtifactValidationAction({ completed = false, initial, revision, disabled = false, observedAt }: ValidationActionProps) {
   const context=useContext(ValidationContext);
   const [local, setLocal] = useState<Validation>();
   const latest = context?.validation ?? local;
   const matchesRevision = !latest?.revision || latest.revision === revision;
   const validation = matchesRevision ? latest ?? initial ?? { state: "not_run" as const } : initial ?? { state: "not_run" as const };
   const setValidation = context?.setValidation ?? setLocal;
-  const [pending,setPending]=useState(false), [message,setMessage]=useState("");
+  const [pending, setPending] = useState(false);
+  const [message, setMessage] = useState("");
+  const [attempt, setAttempt] = useState<{ at: string; failure?: ReturnType<typeof diagnosticApiFailure> }>();
+  const [verified, setVerified] = useState<{ value: Validation; at: string }>();
   const active=useRef<AbortController|null>(null);
   const setGlobalPending = context?.setPending;
   useEffect(() => () => {
@@ -73,7 +74,7 @@ export function ArtifactValidationAction({ completed = false, initial, revision,
     setGlobalPending?.(false);
   }, [setGlobalPending]);
   async function run() {
-    if(active.current)return;
+    if(active.current || disabled)return;
     const controller=new AbortController(); active.current=controller;setPending(true);context?.setPending(true);setMessage("");
     try {
       const value=await withGitHubDeadline(async signal=>{
@@ -82,6 +83,9 @@ export function ArtifactValidationAction({ completed = false, initial, revision,
         return result.validation;
       }, ARTIFACT_VALIDATION_TIMEOUT_MS+5_000,controller.signal);
       if(active.current===controller) {
+        const at = new Date().toISOString();
+        setAttempt({ at });
+        if (value.state !== "unavailable") setVerified({ value, at });
         setValidation(value);
         if(value.state==="unavailable"){
           const evidence=value.executionDiagnostic;
@@ -92,6 +96,7 @@ export function ArtifactValidationAction({ completed = false, initial, revision,
       }
     } catch (failure) {
       if(active.current===controller){
+        setAttempt({ at: new Date().toISOString(), failure: diagnosticApiFailure(failure) });
         setValidation({state:"unavailable",revision});
         setMessage(failure instanceof GitHubRequestTimeoutError ? "Repository validation timed out."
           : apiErrorMessage(failure,"Repository validation is temporarily unavailable."));
@@ -100,5 +105,39 @@ export function ArtifactValidationAction({ completed = false, initial, revision,
       if(active.current===controller){active.current=null;setPending(false);context?.setPending(false);}
     }
   }
-  return <section id="artifact-validation" className="mt-4 rounded-lg border border-border p-4"><h3 className="font-black">Active repository diagnostic</h3><p className="mt-2 text-sm">Validation reads and validates the current repository snapshot only when requested. Its result updates Artifact Library and overall health.</p><button type="button" className={`${buttonStyles.secondary} mt-3`} disabled={pending || disabled} aria-busy={pending} onClick={run}><PendingButtonContent pending={pending}>{pending?"Validating…":completed||validation.state!=="not_run"?"Validate artifacts again":"Validate artifacts"}</PendingButtonContent></button><div role="status" aria-live="polite">{message && matchesRevision ? <p className="mt-3 text-sm">{message}</p> : null}{!matchesRevision && <p className="mt-3 text-sm">The repository revision changed. Validate the current snapshot again.</p>}{validation.state!=="not_run"?<div className="mt-3 text-sm"><p>Validation: {validation.state}</p><p>Valid: {validation.validCount??"unknown"} · Invalid: {validation.invalidCount??"unknown"}</p>{validation.errors?.map((error,index)=><p key={index}><code>{error.path}</code>: {error.message}</p>)}{validation.omittedErrorCount?<p>{validation.omittedErrorCount} additional validation errors omitted.</p>:null}</div>:null}</div></section>;
+  const unavailable = validation.state === "unavailable";
+  const retained = unavailable && verified && (!verified.value.revision || verified.value.revision === revision) ? verified : undefined;
+  const evidence = retained?.value ?? validation;
+  function details(value: Validation) {
+    return {
+      state: value.state, revision: value.revision, validCount: value.validCount, invalidCount: value.invalidCount,
+      ...diagnosticValidationCodes(value.errors, value.omittedErrorCount), failure: value.executionDiagnostic,
+    };
+  }
+  useDiagnosticEvidence("validation", diagnosticEvidence(
+    evidence.state === "not_run" || unavailable && !retained ? undefined : details(evidence),
+    retained?.at ?? (matchesRevision ? attempt?.at ?? observedAt : observedAt),
+    { pending, attemptedAt: unavailable ? attempt?.at ?? observedAt : undefined,
+      failure: attempt?.failure ?? (unavailable && validation.executionDiagnostic ? {
+        cause: validation.executionDiagnostic.cause, httpStatus: validation.executionDiagnostic.upstreamStatus,
+      } : undefined) },
+  ));
+
+  const button = <button type="button" className={buttonStyles.secondary} disabled={pending || disabled} aria-busy={pending} onClick={run}>
+    <PendingButtonContent pending={pending}>{pending ? "Validating…" : completed || validation.state !== "not_run" ? "Validate artifacts again" : "Validate artifacts"}</PendingButtonContent>
+  </button>;
+  const displayTime = retained?.at ?? (matchesRevision ? attempt?.at ?? observedAt : observedAt);
+  const result = <div id="artifact-validation" className="grid gap-2">
+    <h3 className="font-semibold">Artifact validation</h3>
+    <DiagnosticResult pending={pending} observedAt={evidence.state === "not_run" || unavailable && !retained ? undefined : displayTime}
+      error={matchesRevision ? message : undefined}
+      empty={matchesRevision ? "Validation has not been run." : "The repository revision changed. Validate the current snapshot again."}>
+      {evidence.state !== "not_run" && !(unavailable && !retained) && <DiagnosticDetails title="Validation results">
+        <DiagnosticFields fields={[["Validation", evidence.state], ["Valid artifacts", evidence.validCount ?? "Unknown"], ["Invalid artifacts", evidence.invalidCount ?? "Unknown"]]} />
+        {evidence.errors?.map((error, index) => <p key={index}><code>{error.path}</code> {error.message}</p>)}
+        {evidence.omittedErrorCount ? <p>{evidence.omittedErrorCount} additional validation errors omitted.</p> : null}
+      </DiagnosticDetails>}
+    </DiagnosticResult>
+  </div>;
+  return { button, result };
 }

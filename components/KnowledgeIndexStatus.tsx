@@ -1,10 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { knowledgeIndexStatusSchema, type KnowledgeIndexStatus } from "../adt-runtime/src/knowledge-search-contract";
 import {failureCauseLabel} from "@/lib/failure-cause-label";
 import {apiRequest,apiErrorMessage,ApiRequestError} from "@/lib/api-request";
 import { buttonStyles } from "@/components/Ui";
+import { diagnosticEvidence } from "@/lib/diagnostic-reports";
+import { useDiagnosticEvidence } from "./DiagnosticCopyActions";
+import { DiagnosticActions, DiagnosticDetails, DiagnosticFields, DiagnosticResult, DiagnosticSection } from "./DiagnosticSection";
+import { diagnosticApiFailure } from "./useDiagnosticRequest";
+import { LocalizedTime } from "./LocalizedTime";
 
 const guidance: Record<KnowledgeIndexStatus["semantic"], { title: string; detail: string }> = {
   pgvector_binaries_missing: { title: "Semantic search is optional and pgvector is missing",
@@ -23,7 +28,7 @@ const guidance: Record<KnowledgeIndexStatus["semantic"], { title: string; detail
 };
 
 async function readIndexStatus(action?: "refresh" | "rebuild", signal?: AbortSignal): Promise<
-  { status: KnowledgeIndexStatus } | { error: string; forbidden?: boolean }
+  { status: KnowledgeIndexStatus } | { error: string; forbidden?: boolean; evidence?: ReturnType<typeof diagnosticApiFailure> }
 > {
   const unavailable = "Knowledge index status is unavailable.";
   try {
@@ -32,21 +37,31 @@ async function readIndexStatus(action?: "refresh" | "rebuild", signal?: AbortSig
     },undefined,{maxBytes:16_384,schema:knowledgeIndexStatusSchema});
     return {status};
   }catch(error){
-    return {error:apiErrorMessage(error,unavailable),forbidden:error instanceof ApiRequestError&&error.status===403};
+    return {error:apiErrorMessage(error,unavailable),forbidden:error instanceof ApiRequestError&&error.status===403,evidence:diagnosticApiFailure(error)};
   }
 }
 
-export function KnowledgeIndexStatusPanel() {
+type IndexAction = "refresh" | "rebuild";
+export function KnowledgeIndexStatusPanel({ diagnostics = false }: { diagnostics?: boolean } = {}) {
   const [status, setStatus] = useState<KnowledgeIndexStatus>();
+  const [observedAt, setObservedAt] = useState<string>();
   const [pending, setPending] = useState(true);
-  const [error, setError] = useState("");
+  const [failure, setFailure] = useState<{ error: string; at: string; evidence?: ReturnType<typeof diagnosticApiFailure> }>();
+  const [maintenance, setMaintenance] = useState<{ action: IndexAction; result?: KnowledgeIndexStatus["semantic"]; at?: string; failed?: boolean }>();
   const [confirmRebuild, setConfirmRebuild] = useState(false);
-  const show = useCallback((result: Awaited<ReturnType<typeof readIndexStatus>>) => {
-    if ("status" in result) setStatus(result.status);
-    else {
+  const active = useRef(true);
+  const show = useCallback((result: Awaited<ReturnType<typeof readIndexStatus>>, action?: IndexAction) => {
+    const at = new Date().toISOString();
+    if ("status" in result) {
+      setStatus(result.status);
+      setObservedAt(at);
+      if (action) setMaintenance({ action, result: result.status.semantic, at });
+    } else {
       if (result.forbidden) setStatus(previous => previous && { ...previous, canMaintain: false });
-      setError(result.error);
+      setFailure({ error: result.error, at, evidence: result.evidence });
+      if (action) setMaintenance({ action, at, failed: true });
     }
+    active.current = false;
     setPending(false);
   }, []);
   useEffect(() => {
@@ -57,45 +72,82 @@ export function KnowledgeIndexStatusPanel() {
     return () => controller.abort();
   }, [show]);
 
-  function requestStatus(action?: "refresh" | "rebuild") {
+  function requestStatus(action?: IndexAction) {
+    if (active.current || action && !status?.canMaintain) return;
+    active.current = true;
     setPending(true);
-    setError("");
-    void readIndexStatus(action).then(show);
+    setFailure(undefined);
+    if (action) setMaintenance({ action });
+    void readIndexStatus(action).then(result => show(result, action));
   }
+
+  useDiagnosticEvidence("knowledge", diagnosticEvidence(status && {
+    revision: status.revision ?? undefined, indexedRevision: status.indexedRevision ?? undefined,
+    lexical: status.lexical, semantic: status.semantic, documents: status.documents, chunks: status.chunks,
+    embedded: status.embedded, failed: status.failed, indexing: status.indexing, retryAt: status.retryAt,
+    canMaintain: status.canMaintain, failure: status.failure, lastIndexFailure: status.lastIndexFailure,
+    configuration: status.configuration && { dimensions: status.configuration.dimensions, batchSize: status.configuration.batchSize },
+  }, observedAt, { pending, attemptedAt: failure?.at, failure: failure?.evidence }));
+  useDiagnosticEvidence("knowledgeMaintenance", diagnosticEvidence(maintenance?.result && {
+    action: maintenance.action, semantic: maintenance.result,
+  }, maintenance?.result ? maintenance.at : undefined, {
+    pending: pending && Boolean(maintenance && !maintenance.at),
+    attemptedAt: maintenance?.failed ? maintenance.at : undefined,
+    failure: maintenance?.failed ? failure?.evidence : undefined,
+  }));
 
   const message = status && guidance[status.semantic];
   const remaining = status ? Math.max(0, status.chunks - status.embedded - status.failed - status.indexing) : 0;
-  return <section id="knowledge-index" aria-label="Knowledge retrieval readiness" className="grid gap-3 rounded-md border border-border p-4" aria-busy={pending}>
+  const main = status && message && <div className="grid gap-1">
+    <p className="font-semibold">{message.title}</p>
+    <p>{message.detail}</p>
+    <p>PostgreSQL is operational. Ordinary ADT functionality and lexical knowledge search are available.</p>
+    {status.semantic === "pgvector_disabled" && <code className="block wrap-anywhere">CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;</code>}
+  </div>;
+  const check = <button type="button" className={buttonStyles.secondary} disabled={pending} aria-busy={pending && !maintenance} onClick={() => requestStatus()}>Check readiness</button>;
+  const controls = status?.canMaintain && <>
+    <button type="button" className={buttonStyles.secondary} disabled={pending} onClick={() => { setConfirmRebuild(false); requestStatus("refresh"); }}>Refresh index</button>
+    <button type="button" className={buttonStyles.secondary} disabled={pending} aria-expanded={confirmRebuild} onClick={() => setConfirmRebuild(!confirmRebuild)}>Rebuild index</button>
+  </>;
+  const confirmation = status?.canMaintain && confirmRebuild && <div className="flex flex-wrap items-center gap-2">
+    <p>Rebuilding replaces cached embeddings. Lexical search stays available while the index is rebuilt.</p>
+    <button type="button" className={buttonStyles.primary} disabled={pending} onClick={() => { setConfirmRebuild(false); requestStatus("rebuild"); }}>Confirm rebuild</button>
+  </div>;
+  const detail = status && <>
+    <DiagnosticFields fields={[
+      ["Documents", status.documents], ["Chunks", status.chunks], ["Embedded", status.embedded],
+      ["Failed", status.failed], ["Processing", status.indexing], ["Pending", remaining],
+      ["Indexed Git revision", <code key="indexed">{status.indexedRevision ?? "Unknown"}</code>],
+      ["Current Git revision", <code key="current">{status.revision ?? "Unknown"}</code>],
+      ["Embedding configuration", status.configuration ? `${status.configuration.connectionId} · ${status.configuration.model} · ${status.configuration.dimensions} dimensions · batches of ${status.configuration.batchSize}${status.configuration.provider ? ` · ${status.configuration.provider}` : ""}` : "No usable embedding configuration reported."],
+    ]} />
+    {status.retryAt && <p>Next eligible retry <LocalizedTime value={status.retryAt} /></p>}
+    {status.revision !== status.indexedRevision && <p>{status.revision ? "The index is behind the current Git revision." : "The current Git revision could not be checked."}</p>}
+    {status.failure && <p>{failureCauseLabel(status.failure.cause)}{status.failure.upstreamStatus !== undefined && ` (HTTP ${status.failure.upstreamStatus})`}.</p>}
+    {status.lastIndexFailure && !status.failure && <p>Last indexing failure · {failureCauseLabel(status.lastIndexFailure.cause)}</p>}
+    <a href="https://github.com/zailghe3/artifact-dev-toolkit/blob/main/docs/runtime-postgresql.md#enable-semantic-knowledge-search" className="underline" target="_blank" rel="noreferrer">PostgreSQL deployment guidance</a>
+  </>;
+  const feedback = <DiagnosticResult pending={pending} observedAt={observedAt} error={failure?.error} empty="No index readiness observation is available.">
+    {maintenance?.at && <p role="status">{maintenance.action === "refresh" ? "Index refresh" : "Index rebuild"} {maintenance.failed ? "could not be verified at" : "returned at"} <LocalizedTime value={maintenance.at} />.</p>}
+  </DiagnosticResult>;
+
+  if (!diagnostics) return <section id="knowledge-index" aria-label="Knowledge retrieval readiness" className="grid gap-3 rounded-md border border-border p-4" aria-busy={pending}>
     <h2 className="text-lg font-semibold">Knowledge retrieval readiness</h2>
-    {pending && <p role="status">Checking knowledge index…</p>}
-    {error && <p role="alert">{error}</p>}
-    {status && message && <>
-      <div role="status" className={`rounded-md border p-3 ${status.semantic === "ready" ? "border-border" : "border-amber-600"}`}>
-        <p className="font-semibold">{message.title}</p>
-        <p>{message.detail}</p>
-        <p>PostgreSQL is operational. Ordinary ADT functionality and lexical knowledge search are available.</p>
-        {status.semantic === "pgvector_disabled" && <code className="block break-words">CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;</code>}
-        <a href="https://github.com/zailghe3/artifact-dev-toolkit/blob/main/docs/runtime-postgresql.md#enable-semantic-knowledge-search" className="underline" target="_blank" rel="noreferrer">PostgreSQL deployment guidance</a>
-      </div>
-      <p>{status.documents} documents · {status.chunks} chunks · {status.embedded} embedded · {status.failed} failed · {status.indexing} processing · {remaining} pending</p>
-      {status.retryAt && <p>Next eligible retry <time dateTime={status.retryAt}>{new Date(status.retryAt).toLocaleString()}</time></p>}
-      <p>{status.configuration ? `Embedding Connection ${status.configuration.connectionId} · ${status.configuration.model} · ${status.configuration.dimensions} dimensions · batches of ${status.configuration.batchSize}${status.configuration.provider ? ` · ${status.configuration.provider}` : ""}` : "No usable embedding configuration reported."}</p>
-      {status.indexedRevision && <p className="break-all text-sm">Indexed Git revision {status.indexedRevision}</p>}
-      {status.revision !== status.indexedRevision && <p>{status.revision ? "The index is behind the current Git revision." : "The current Git revision could not be checked."}</p>}
-    </>}
-    {status?.failure&&<p>{failureCauseLabel(status.failure.cause)}
-      {status.failure.upstreamStatus!==undefined&&` (HTTP ${status.failure.upstreamStatus})`}.</p>}
-    {status?.lastIndexFailure&&!status.failure&&<p>Last indexing failure · {failureCauseLabel(status.lastIndexFailure.cause)}</p>}
-    <div className="flex flex-wrap gap-2">
-      <button type="button" className={buttonStyles.secondary} disabled={pending} onClick={() => requestStatus()}>Check readiness</button>
-      {status?.canMaintain && <>
-        <button type="button" className={buttonStyles.secondary} disabled={pending} onClick={() => { setConfirmRebuild(false); requestStatus("refresh"); }}>Refresh index</button>
-        <button type="button" className={buttonStyles.secondary} disabled={pending} onClick={() => setConfirmRebuild(!confirmRebuild)}>Rebuild index</button>
-      </>}
-    </div>
-    {status?.canMaintain && confirmRebuild && <div className="flex flex-wrap items-center gap-2">
-      <p>Rebuilding replaces cached embeddings. Lexical search stays available while the index is rebuilt.</p>
-      <button type="button" className={buttonStyles.primary} disabled={pending} onClick={() => { setConfirmRebuild(false); requestStatus("rebuild"); }}>Confirm rebuild</button>
-    </div>}
+    {feedback}{main}
+    {status && <p>{status.documents} documents · {status.chunks} chunks · {status.embedded} embedded · {status.failed} failed · {status.indexing} processing · {remaining} pending</p>}
+    {detail}
+    <div className="flex flex-wrap gap-2">{check}{controls}</div>
+    {confirmation}
   </section>;
+
+  return <DiagnosticSection id="knowledge-index"
+    state={pending ? "pending" : failure ? status ? "stale" : "unknown" : status?.semantic === "ready" ? "healthy" : "degraded"}
+    description="PostgreSQL, lexical search, and semantic index readiness."
+    freshness={feedback}>
+    {main}
+    <DiagnosticActions>{check}</DiagnosticActions>
+    {controls && <DiagnosticActions title="Index maintenance">{controls}</DiagnosticActions>}
+    {confirmation}
+    {detail && <DiagnosticDetails title="Index progress and configuration">{detail}</DiagnosticDetails>}
+  </DiagnosticSection>;
 }
