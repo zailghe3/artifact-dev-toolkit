@@ -22,28 +22,36 @@ type Failure = { message: string; attemptedAt: string; classification?: ReturnTy
 export function useDiagnosticRequest<T>() {
   const [current, setResult] = useState<Result<T>>();
   const [failure, setFailure] = useState<Failure>();
-  const [pending, setPending] = useState(false);
-  const active = useRef(false);
+  const [attemptInProgress, setAttemptInProgress] = useState<{ signal?: AbortSignal }>();
+  const pending = Boolean(attemptInProgress && !attemptInProgress.signal?.aborted);
+  const active = useRef<{ signal?: AbortSignal }>(undefined);
 
   const run = useCallback(async (request: () => Promise<T>, message: string, options?: {
+    signal?: AbortSignal;
     errorMessage?: (error: unknown) => string;
   }) => {
-    if (active.current) return;
-    active.current = true;
-    setPending(true);
+    const signal = options?.signal;
+    if (signal?.aborted || (active.current && !active.current.signal?.aborted)) return;
+    const attempt = { signal };
+    active.current = attempt;
+    setAttemptInProgress(attempt);
     setFailure(undefined);
     try {
       const value = await request();
+      if (signal?.aborted) return;
       setResult({ value, observedAt: new Date().toISOString() });
       return value;
     } catch (error) {
+      if (signal?.aborted) return;
       setFailure({
         message: options?.errorMessage?.(error) ?? apiErrorMessage(error, message),
         attemptedAt: new Date().toISOString(), classification: diagnosticApiFailure(error),
       });
     } finally {
-      active.current = false;
-      setPending(false);
+      if (active.current === attempt) {
+        active.current = undefined;
+        if (!signal?.aborted) setAttemptInProgress(undefined);
+      }
     }
   }, []);
 

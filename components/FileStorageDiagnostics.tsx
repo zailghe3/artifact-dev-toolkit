@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { fileFailureCodes } from "../adt-runtime/src/file-contract.ts";
 import type { z } from "zod";
 import { apiRequest } from "@/lib/api-request";
@@ -34,24 +34,42 @@ export function FileStorageDiagnostics({ operator }: { operator: boolean }) {
   const validation = useDiagnosticRequest<Validation>();
   const reconciliation = useDiagnosticRequest<Recovery>();
   const [busy, setBusy] = useState<"readiness" | "validate" | "reconcile">();
-  const active = useRef(false);
+  const lifecycle = useRef<{ controller: AbortController; active: boolean }>(undefined);
+  const runReadiness = readiness.run;
+  const runValidation = validation.run;
+  const runReconciliation = reconciliation.run;
 
-  async function check(action: "readiness" | "validate" | "reconcile") {
-    if (active.current || action !== "readiness" && !operator) return;
-    active.current = true;
+  const check = useCallback(async (action: "readiness" | "validate" | "reconcile", allowMutation = false) => {
+    const scope = lifecycle.current;
+    if (!scope || scope.active || (action !== "readiness" && !allowMutation)) return;
+    const { signal } = scope.controller;
+    scope.active = true;
     setBusy(action);
     try {
-      if (action === "validate" && !await validation.run(() => apiRequest(endpoint, storageMutation(action), undefined,
-        { schema: storageDiagnosticReceipts.validation, maxBytes: 16_384 }), "Object storage validation could not be verified.")) return;
-      if (action === "reconcile" && !await reconciliation.run(() => apiRequest(endpoint, storageMutation(action), undefined,
-        { schema: storageDiagnosticReceipts.reconciliation, maxBytes: 16_384 }), "File reconciliation could not be verified.")) return;
-      await readiness.run(() => apiRequest(endpoint + "?action=readiness", undefined, undefined,
-        { schema: storageDiagnosticReceipts.readiness, maxBytes: 16_384 }), "Object storage readiness could not be checked.");
+      if (action === "validate" && !await runValidation(() => apiRequest(endpoint, storageMutation(action), undefined,
+        { schema: storageDiagnosticReceipts.validation, maxBytes: 16_384 }), "Object storage validation could not be verified.", { signal })) return;
+      if (action === "reconcile" && !await runReconciliation(() => apiRequest(endpoint, storageMutation(action), undefined,
+        { schema: storageDiagnosticReceipts.reconciliation, maxBytes: 16_384 }), "File reconciliation could not be verified.", { signal })) return;
+      await runReadiness(() => apiRequest(endpoint + "?action=readiness", { signal }, undefined,
+        { schema: storageDiagnosticReceipts.readiness, maxBytes: 16_384 }), "Object storage readiness could not be checked.", { signal });
     } finally {
-      setBusy(undefined);
-      active.current = false;
+      scope.active = false;
+      if (!signal.aborted) setBusy(undefined);
     }
-  }
+  }, [runReadiness, runValidation, runReconciliation]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    lifecycle.current = { controller, active: false };
+    // Let Strict Mode's setup and cleanup replay finish before starting the GET.
+    queueMicrotask(() => {
+      if (!controller.signal.aborted) void check("readiness");
+    });
+    return () => {
+      lifecycle.current = undefined;
+      controller.abort();
+    };
+  }, [check]);
 
   useDiagnosticEvidence("storageReadiness", readiness.evidence(({ state, metrics, settings }) => ({
     state, metrics: {
@@ -104,11 +122,11 @@ export function FileStorageDiagnostics({ operator }: { operator: boolean }) {
     {operator && <>
       <DiagnosticActions title="Active storage test">
         <button className={buttonStyles.secondary} type="button" disabled={Boolean(busy)} aria-busy={busy === "validate"}
-          onClick={() => void check("validate")}>Validate write, read and delete</button>
+          onClick={() => void check("validate", operator)}>Validate write, read and delete</button>
       </DiagnosticActions>
       <DiagnosticActions title="Storage maintenance">
         <button className={buttonStyles.secondary} type="button" disabled={Boolean(busy)} aria-busy={busy === "reconcile"}
-          onClick={() => void check("reconcile")}>Reconcile file operations</button>
+          onClick={() => void check("reconcile", operator)}>Reconcile file operations</button>
       </DiagnosticActions>
       <DiagnosticResult pending={validation.pending} observedAt={validation.current?.observedAt} error={validation.failure?.message}
         empty="Write, read, and delete validation has not been run.">

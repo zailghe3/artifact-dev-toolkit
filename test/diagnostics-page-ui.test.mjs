@@ -83,6 +83,7 @@ test("the nine section headers and global copy work during progressive loading a
   const observations = { repository, runtime: runtime.promise, runner: Promise.resolve(runner) };
   const freshness = Promise.resolve(snapshot);
   const validation = deferred();
+  const readiness = deferred();
   let validationAttempts = 0, copied, view;
   const requests = [];
   t.mock.method(globalThis, "fetch", async (url, init = {}) => {
@@ -92,10 +93,7 @@ test("the nine section headers and global copy work during progressive loading a
       if (++validationAttempts === 1) return validation.promise;
       return Response.json({ error: "private backend exception" }, { status: 503 });
     }
-    if (url === "/api/files?action=readiness") return Response.json({
-      state: "bucket_accessible", settings: { endpoint: "https://private-storage.local", bucket: "private-bucket", region: "private-region", pathStyle: true, maxFileBytes: 5000 },
-      metrics: { files: 3, bytes: "42", pending: 0, unconfirmed: 1, failed: 0, extractionFailures: 0, integrityFailures: 0 },
-    });
+    if (url === "/api/files?action=readiness") return readiness.promise;
     assert.fail(`Unexpected request ${url}`);
   });
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { async writeText(value) { copied = value; } } });
@@ -117,9 +115,8 @@ test("the nine section headers and global copy work during progressive loading a
     assert.ok(tile(view, id), `Overview links to ${id}`);
   }
   assert.match(tile(view, "adt-runtime").props["aria-label"], /Checking/);
-  assert.match(tile(view, "object-storage").props["aria-label"], /Not verified/);
-  assert.match(text(tile(view, "object-storage")), /Readiness has not been checked/);
-  assert.equal(requests.length, 1);
+  assert.match(tile(view, "object-storage").props["aria-label"], /Checking/);
+  assert.deepEqual(requests, [["/api/advisor/knowledge/index", "GET"], ["/api/files?action=readiness", "GET"]]);
   const copy = async domain => {
     const before = requests.length;
     const target = domain ? view.root.findAllByType("section").find(item => item.props.id === domain).findByType("header") : view.root;
@@ -132,7 +129,7 @@ test("the nine section headers and global copy work during progressive loading a
   assert.deepEqual(result.sections.map(section => section.domain), sections);
   assert.equal(reportSection(result, "overall").status, "pending");
   assert.equal(source(result, "adt-runtime", "runtime").state, "pending");
-  assert.equal(source(result, "object-storage", "storageReadiness").state, "not_queried");
+  assert.equal(source(result, "object-storage", "storageReadiness").state, "pending");
   assert.equal(source(result, "codex-runner", "workspaces").state, "not_queried");
   const login = await copy("authentication-access");
   assert.deepEqual(login.sections, [reportSection(result, "authentication-access")]);
@@ -141,7 +138,7 @@ test("the nine section headers and global copy work during progressive loading a
 
   await act(async () => runtime.resolve(unavailableRuntime));
   assert.match(tile(view, "adt-runtime").props["aria-label"], /Unavailable/);
-  assert.equal(requests.length, 1);
+  assert.equal(requests.length, 2);
   result = await copy();
   assert.equal(reportSection(result, "overall").status, "failed");
   assert.equal(source(result, "overall", "overall").details.domains.length, 5);
@@ -171,8 +168,15 @@ test("the nine section headers and global copy work during progressive loading a
   const object = view.root.findAllByType("section").find(item => item.props.id === "object-storage");
   assert.equal(button(object, "Validate write, read and delete"), undefined);
   assert.equal(button(object, "Reconcile file operations"), undefined);
-  await act(async () => { void button(object, "Check readiness").props.onClick(); });
+  assert.equal(button(object, "Check readiness").props["aria-busy"], true);
+  await act(async () => readiness.resolve(Response.json({
+    state: "bucket_accessible", settings: { endpoint: "https://private-storage.local", bucket: "private-bucket", region: "private-region", pathStyle: true, maxFileBytes: 5000 },
+    metrics: { files: 3, bytes: "42", pending: 0, unconfirmed: 1, failed: 0, extractionFailures: 0, integrityFailures: 0 },
+  })));
   const storage = source(await copy("object-storage"), "object-storage", "storageReadiness");
+  assert.equal(storage.state, "observed");
+  assert.equal(object.findByType("time").props.dateTime, storage.observedAt);
+  assert.deepEqual(source(await copy(), "object-storage", "storageReadiness"), storage);
   assert.equal(storage.details.metrics.files, 3);
   assert.equal(storage.details.pathStyle, true);
   assert.doesNotMatch(copied, /private|storage.local/);
@@ -229,7 +233,7 @@ test("healthy core services coexist with incomplete semantic indexing and option
     view = renderDiagnostics({ observations: { repository, runtime: Promise.resolve({ value: runtime, observedAt }),
       runner: Promise.resolve({ value: healthyRunner, observedAt }) } });
   });
-  assert.deepEqual(calls, ["/api/advisor/knowledge/index"]);
+  assert.deepEqual(calls, ["/api/advisor/knowledge/index", "/api/files?action=readiness"]);
   for (const id of sections.slice(0, 6)) assert.match(tile(view, id).props["aria-label"], /Healthy$/);
   assert.match(tile(view, "maintenance").props["aria-label"], /Up to date$/);
   assert.match(tile(view, "knowledge-index").props["aria-label"], /Degraded$/);
@@ -250,7 +254,6 @@ test("healthy core services coexist with incomplete semantic indexing and option
     assert.equal(overview(view).findAllByType("a").some(link => link.props.href === "#object-storage-readiness"), issue);
     assert.equal(tile(view, "overall").props["aria-label"], "Core operational health, Healthy");
   };
-  await check();
   assertStorage(/Not configured/);
   assert.equal((await copy()).details.state, "storage_not_configured");
   await check();
@@ -269,6 +272,55 @@ test("healthy core services coexist with incomplete semantic indexing and option
   await check();
   assertStorage(/Healthy/);
   assert.deepEqual(calls, ["/api/advisor/knowledge/index", ...Array(5).fill("/api/files?action=readiness")]);
+});
+
+test("storage readiness runs once under Strict Mode, aborts on unmount and remains retryable", async t => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const first = deferred();
+  const remount = deferred();
+  const metrics = { files: 0, bytes: "0", pending: 0, unconfirmed: 0, failed: 0, extractionFailures: 0, integrityFailures: 0 };
+  const signals = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    signals.push(init?.signal);
+    assert.equal(url, "/api/files?action=readiness");
+    assert.equal(init.method ?? "GET", "GET");
+    if (signals.length === 1) return first.promise;
+    if (signals.length === 2) return remount.promise;
+    return Response.json({ state: "bucket_accessible", metrics });
+  });
+  let view;
+  t.after(async () => act(async () => view?.unmount()));
+  async function mount() {
+    await act(async () => {
+      view = create(element(React.StrictMode, null,
+        element(DiagnosticReportsProvider, null, element(FileStorageDiagnostics, { operator: true }))));
+    });
+  }
+  const check = () => button(view.root, "Check readiness");
+  await mount();
+  assert.equal(signals.length, 1);
+  assert.equal(check().props.disabled, true);
+  assert.ok(button(view.root, "Validate write, read and delete"));
+  assert.ok(button(view.root, "Reconcile file operations"));
+  await act(async () => check().props.onClick());
+  assert.equal(signals.length, 1);
+  await act(async () => view.unmount());
+  assert.equal(signals[0].aborted, true);
+
+  await mount();
+  assert.equal(signals.length, 2);
+  await act(async () => first.resolve(Response.json({ state: "bucket_accessible", metrics })));
+  assert.equal(check().props["aria-busy"], true);
+  assert.doesNotMatch(text(view.root), /Bucket access verified/);
+  await act(async () => remount.resolve(Response.json({}, { status: 503 })));
+  assert.match(text(view.root), /Not verified/);
+  assert.ok(view.root.findAll(node => node.props.role === "alert").length);
+  assert.equal(check().props.disabled, false);
+
+  await act(async () => check().props.onClick());
+  assert.equal(signals.length, 3);
+  assert.equal(check().props.disabled, false);
+  assert.match(text(view.root), /Bucket access verified/);
 });
 
 test("Runner reports bound workspace evidence and preserve confirmed control across an older query and an uncertain resume", async t => {
