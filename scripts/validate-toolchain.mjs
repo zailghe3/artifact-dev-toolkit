@@ -42,6 +42,18 @@ if (lock.packageManager && lock.packageManager !== packageJson.packageManager) f
 if (lock.packages?.['']?.packageManager && lock.packages[''].packageManager !== packageJson.packageManager) fail('package-lock root packageManager must match package.json packageManager.');
 expectEqual(lock.packages?.['']?.devDependencies ? lock.packages[''].name : lock.name, packageJson.name, 'package-lock root package');
 
+// Trusted lockfile repair starts from package.json alone. The framework and
+// lint preset must keep the same exact version verified by the Worker smoke.
+const nextVersion = packageJson.dependencies?.next;
+if (!/^\d+\.\d+\.\d+$/.test(nextVersion ?? '')) {
+  fail('package.json dependencies.next must specify an exact stable version for Cloudflare Worker compatibility.');
+}
+expectEqual(packageJson.devDependencies?.['eslint-config-next'], nextVersion, 'package.json devDependencies.eslint-config-next');
+for (const [group, name] of [['dependencies', 'next'], ['devDependencies', 'eslint-config-next']]) {
+  expectEqual(lock.packages?.['']?.[group]?.[name], nextVersion, `package-lock root ${group}.${name}`);
+  expectEqual(lock.packages?.[`node_modules/${name}`]?.version, nextVersion, `package-lock resolved ${name}`);
+}
+
 for (const workflow of ['.github/workflows/reusable-validate-feature-requests.yml', '.github/workflows/reusable-create-feature-issues.yml', '.github/workflows/reusable-deploy-cloudflare.yml', '.github/workflows/repair-package-lock.yml', '.github/workflows/reprocess-feature-requests.yml', '.github/workflows/reusable-verify.yml']) {
   const body = read(workflow);
   if (!body.includes('node-version-file: .nvmrc')) fail(`${workflow} must use node-version-file: .nvmrc.`);
