@@ -1,4 +1,4 @@
-FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS build
+FROM node:26.14.0-alpine@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f AS build
 ARG ADT_RUNTIME_REVISION=development
 WORKDIR /source/adt-runtime
 COPY adt-runtime/package.json adt-runtime/package-lock.json adt-runtime/tsconfig.json adt-runtime/release.json ./
@@ -12,7 +12,7 @@ COPY codex-runner/release.json ../codex-runner/release.json
 COPY codex-runner/src/runner-failure-contract.ts ../codex-runner/src/runner-failure-contract.ts
 RUN npm run build && npm prune --omit=dev
 
-FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
+FROM node:26.14.0-alpine@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f
 ARG ADT_RUNTIME_REVISION=development
 ENV NODE_ENV=production ADT_RUNTIME_HOST=0.0.0.0 ADT_RUNTIME_PORT=8080
 WORKDIR /runtime

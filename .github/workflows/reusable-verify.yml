@@ -64,7 +64,7 @@ jobs:
 
       - name: Setup Node.js
         if: inputs.verify_root || inputs.verify_app || inputs.verify_runtime || inputs.verify_runner || inputs.verify_integration || inputs.smoke_runtime_image || inputs.smoke_runner_image || inputs.smoke_runner_proxy_policy
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node@v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # actions/setup-node@v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
