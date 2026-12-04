@@ -24,6 +24,10 @@
 - Authentication and protected responses use private, no-store caching. Detailed deployment metadata appears only after application authorisation.
 - User-facing errors and diagnostics do not expose credentials, private repository content, unsafe upstream responses, or internal exception text.
 
+- Repository permission assignments follow verified GitHub identities and require current repository access.
+- Tool approval, reconciliation, tool policy administration, and knowledge index maintenance are independently assignable. Permission administration does not imply an operational capability.
+- Infrastructure-controlled recovery identities can delegate permission administration. Delegated administrators cannot alter recovery identities or their own permissions.
+
 ## 3. Artifact Library
 
 - The library presents validated prompts, snippets, templates, and app ideas from the configured repository.
@@ -147,7 +151,7 @@
 - The action opens an editable proposal with source Run and revision provenance. Approved knowledge lives in Git, while proposals and publication state live in Runtime.
 - Each publication requires an authenticated human review and explicit consent for the exact proposal revision. Stale or uncertain publication is never automatically replayed.
 - Advisor can compare bounded execution cohorts and retrieve applicable published knowledge. Retrieval identifies lexical and semantic availability, provenance and revision applicability.
-- Diagnostics and Advisor Knowledge show PostgreSQL and semantic readiness, embedding configuration and current index progress to authorised readers. Index refresh and rebuild require policy administrator authority.
+- Diagnostics and Advisor Knowledge show PostgreSQL and semantic readiness, embedding configuration and current index progress to authorised readers. Configuring semantic indexing, refreshing, and rebuilding require repository knowledge index maintenance authority.
 - The current Git snapshot determines effective knowledge supersession. Default search and future Workflow context omit superseded entries and entries with ambiguous lifecycle. Explicit historical lookup retains Git provenance. Revision applicability is assessed before pagination.
 - Execution cohort filters and configuration summaries prefer journaled models and otherwise use the frozen per-node settings, including recorded overrides. Reasoning and verbosity are shown as configured values.
 - Recommendations can cite observed evidence. ADT validates references in the producing execution scope and labels unverifiable citations.
@@ -158,6 +162,9 @@
 - Definition publication reconciliation compares the accepted replacement with current Git. Matching content can confirm the outcome. Retrying a write requires a newly reviewed revision and current authority.
 - Sensitive observability reads require exact-call human approval and current authority.
 - See [Advisor setup](../docs/advisor-setup.md).
+
+- Knowledge index maintainers can enable or disable semantic indexing and select an authorised embedding Connection and verified model in Settings.
+- Incompatible semantic configurations require their own index. Pending work cannot publish vectors under a superseding configuration. Lexical retrieval remains available during changes.
 
 ## 11. Files and Conversation attachments
 

@@ -1,12 +1,12 @@
 import { ADVISOR_WORKFLOW_ID } from "../adt-runtime/src/conversation-contract.ts";
 import type { PostgresWorkflowDatabase } from "../adt-runtime/src/workflow-database.ts";
 import type { ExecutionNotification, NotificationPage, NotificationUpdate } from "../adt-runtime/src/execution-notification-contract.ts";
-import { hasToolRole } from "./agent-tool-roles.ts";
+
 import type { RunRepositoryContext } from "./workflow-storage.ts";
 
 export class ExecutionNotifications {
   constructor(private readonly db: PostgresWorkflowDatabase, private readonly scope: RunRepositoryContext,
-    private readonly actor: { githubId: number; login: string }, private readonly env: Record<string, string | undefined>) {}
+    private readonly actor: { githubId: number; login: string }, private readonly approver: boolean) {}
 
   private projection() {
     const scope = this.scope;
@@ -19,7 +19,7 @@ export class ExecutionNotifications {
           AND (n.recipient_id=? OR (n.kind='tool-review' AND ? AND (json_array_length(n.reviewers_json)=0
             OR EXISTS (SELECT 1 FROM json_array_elements_text(n.reviewers_json) name WHERE name=?))))`,
       arguments: [scope.repositoryId, scope.owner.toLowerCase(), scope.repository.toLowerCase(), scope.branch, scope.root,
-        String(scope.installationId), this.actor.githubId, hasToolRole(this.actor.login, "approver", this.env), this.actor.login.toLowerCase()],
+        String(scope.installationId), this.actor.githubId, this.approver === true, this.actor.login.toLowerCase()],
     };
   }
 

@@ -47,7 +47,7 @@ Runtime requires PostgreSQL and initializes/validates its operational schema bef
 - Runtime generates and owns the vault root and wrapping-key material stored in that protected directory.
 - A missing or mismatched key/database pair fails closed.
 
-Deployment, backup, restore, and secret inventory are documented in [PostgreSQL operations](../docs/runtime-postgresql.md).
+See [PostgreSQL operations](../docs/runtime-postgresql.md) for deployment and recovery and the [configuration reference](../docs/adt-configuration.md) for default paths, secrets, and application settings.
 
 ## Worker and private-service configuration
 

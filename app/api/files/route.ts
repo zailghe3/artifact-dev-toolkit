@@ -2,7 +2,7 @@ import { fileCommands, type FileCommand } from "../../../adt-runtime/src/file-co
 import { requireApiRepositoryAccess } from "@/lib/auth";
 import { readBoundedJson } from "@/lib/bounded-json";
 import { fileError, gatewayFileCommand } from "@/lib/file-gateway";
-import { hasToolRole } from "@/lib/agent-tool-roles";
+import { hasRepositoryPermission } from "@/lib/workflow-services";
 import { adtRuntimeConfiguration, getWorkflowEnvironment } from "@/lib/worker-runtime-service";
 
 async function dispatch(request: Request, command: FileCommand) {
@@ -11,7 +11,7 @@ async function dispatch(request: Request, command: FileCommand) {
   if (auth instanceof Response) return auth;
   const env = await getWorkflowEnvironment();
   if ((command.action === "validate" || command.action === "reconcile") &&
-    !hasToolRole(auth.access.login, "operator", { ...process.env, ...env } as unknown as Record<string, string | undefined>))
+    !await hasRepositoryPermission(auth.access.repositoryId, auth.access.githubId, "operator").catch(() => false))
     return fileError("forbidden");
   return gatewayFileCommand(adtRuntimeConfiguration(env as unknown as Record<string, unknown>),
     { repositoryId: auth.access.repositoryId, actorId: auth.access.githubId }, command);

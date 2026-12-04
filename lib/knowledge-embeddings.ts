@@ -1,28 +1,16 @@
 import { z } from "zod";
-import { KNOWLEDGE_CHUNK_VERSION } from "../adt-runtime/src/knowledge-search-contract.ts";
+import { KNOWLEDGE_CHUNK_VERSION, type EmbeddingConfiguration } from "../adt-runtime/src/knowledge-search-contract.ts";
 import { parseOllamaAllowedBaseUrls, parseOllamaConfiguration, assertOllamaEndpoint } from "../adt-runtime/src/ollama-configuration.ts";
 import { providerPost } from "../adt-runtime/src/provider-http.ts";
 import { agentDigest } from "./agent-journal.ts";
 import type { ResolvedConnection } from "./workflow-connections.ts";
 
-const settingsSchema = z.object({
-  connectionId: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80),
-  model: z.string().trim().min(1).max(160),
-  dimensions: z.coerce.number().int().min(1).max(4096),
-  protocol: z.enum(["native", "openai-compatible"]).default("native"),
-  batchSize: z.coerce.number().int().min(1).max(8).default(4),
-  timeoutMs: z.coerce.number().int().min(500).max(10_000).default(5_000),
-});
-
 const EMBEDDING_VERSION = 1;
 
-export function embeddingSettings(env: Record<string, string | undefined>) {
-  if (!env.ADT_RUNTIME_EMBEDDING_CONNECTION?.trim() || !env.ADT_RUNTIME_EMBEDDING_MODEL?.trim()) return undefined;
-  return settingsSchema.parse({
-    connectionId: env.ADT_RUNTIME_EMBEDDING_CONNECTION, model: env.ADT_RUNTIME_EMBEDDING_MODEL,
-    dimensions: env.ADT_RUNTIME_EMBEDDING_DIMENSIONS, batchSize: env.ADT_RUNTIME_EMBEDDING_BATCH_SIZE,
-    timeoutMs: env.ADT_RUNTIME_EMBEDDING_TIMEOUT_MS, protocol: env.ADT_RUNTIME_EMBEDDING_PROTOCOL,
-  });
+function embeddingTuning(env: Record<string, string | undefined>) {
+  const batchSize = z.coerce.number().int().min(1).max(8).parse(env.ADT_RUNTIME_EMBEDDING_BATCH_SIZE ?? 4);
+  const timeoutMs = z.coerce.number().int().min(500).max(10_000).parse(env.ADT_RUNTIME_EMBEDDING_TIMEOUT_MS ?? 5_000);
+  return { batchSize, timeoutMs };
 }
 
 export type KnowledgeEmbedder = {
@@ -31,6 +19,7 @@ export type KnowledgeEmbedder = {
   model: string;
   dimensions: number;
   batchSize: number;
+  current?(database: import("../adt-runtime/src/workflow-database.ts").PostgresWorkflowDatabase): Promise<boolean>;
   embed(text: string[]): Promise<number[][]>;
 };
 
@@ -42,10 +31,11 @@ export function validEmbedding(value: unknown, dimensions: number): value is num
 
 /** Separately selected model and purpose. A chat invitation never grants embedding authority. */
 export function knowledgeEmbedder(
-  settings: NonNullable<ReturnType<typeof embeddingSettings>>, connection: ResolvedConnection,
+  settings: EmbeddingConfiguration, connection: ResolvedConnection,
   env: Record<string, string | undefined>, fetcher?: typeof fetch,
 ): KnowledgeEmbedder {
-  const { model, dimensions, batchSize, timeoutMs, protocol } = settings;
+  const { model, dimensions, protocol } = settings;
+  const { batchSize, timeoutMs } = embeddingTuning(env);
   const ollama = connection.adapter === "ollama-chat";
   if (!ollama && connection.adapter !== "openai-responses" && connection.adapter !== "openai-agents") {
     throw new Error("embedding_connection_unsupported");

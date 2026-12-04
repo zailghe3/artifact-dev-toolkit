@@ -55,6 +55,8 @@ These are deliberate top-level design decisions. Changes that conflict with them
 - **Trust boundaries fail closed.** Missing authority, stale state, incompatible contracts, malformed external data, or uncertain side effects never silently broaden authority or trigger a less-safe fallback.
 - **Services evolve independently behind explicit contracts.** Worker, Runtime, Runner, and future private services may deploy separately; compatibility is based on declared capabilities/protocol contracts rather than matching revisions.
 
+Deployment config owns service topology, infrastructure trust, and recovery identities. Runtime and Runner supply standard operating defaults and convention-based mount paths. Repository operators administer permissions and knowledge indexing through ADT, backed by PostgreSQL. Existing Git-backed definitions and reviewable knowledge remain in Git. [ADT configuration reference](docs/adt-configuration.md)
+
 ## Major domains
 
 ### Artifact Library
@@ -116,7 +118,7 @@ Operational policy and recovery: [Agent tools and recovery](docs/agent-tools-and
 - Advisor filters Conversations to the repository Workflow selected in Runtime settings. Existing conversations keep their targets. Execution authority comes from Git definitions and frozen Run policy.
 - Read-only verification Runs use the existing one-Agent Workflow execution path and bounded native evidence tools. Admission freezes the approved proposal revision and observed implementation head, GitHub check and changed-file coverage, and evidence references. PostgreSQL binds the Run to the review and retains generated findings only after a human accepts them against fresh evidence.
 - Guided corrections associate each separate Run with a prior managed Run, Runner job, publication block and pull request. Runner prepares the same managed branch at the reviewed head and checks the approved base before executing. The existing publication block updates the trusted pull request. A replacement starts from a reviewed managed base with its own identity.
-- Readiness reads and index maintenance share the repository-scoped Runtime index. Only authorised operators initiate embedding batches. The current Git graph determines lifecycle eligibility and revision applicability before page selection for lexical, hybrid and Git fallback retrieval.
+- Readiness reads and index maintenance share the repository-scoped Runtime index. Only repository knowledge index maintainers can configure semantic indexing or initiate embedding batches. The current Git graph determines lifecycle eligibility and revision applicability before page selection for lexical, hybrid and Git fallback retrieval.
 - Definition reconciliation records expected and observed Git revisions and canonical content comparisons. PostgreSQL records observed matching content independently of a direct publication receipt.
 - Explicit native read grants and exact-call sensitive approval use the ordinary Agent/tool policy model.
 - Workflow-defined response actions persist with the successful execution that produced them. Runtime revalidates action and repository scope when a user opens a proposal.

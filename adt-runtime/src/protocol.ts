@@ -1,5 +1,5 @@
 import { createHash, createHmac, createPrivateKey, createPublicKey, timingSafeEqual, webcrypto } from "node:crypto";
-import { readFileSync } from "node:fs";
+export { secretValue } from "./deployment-secrets.js";
 import { z } from "zod";
 import {openAIMaxOutputTokens,openAIReasoningEfforts,openAIVerbosities} from "./openai-model-policy.js";
 import {parseOllamaConfiguration} from "./ollama-configuration.js";
@@ -106,4 +106,3 @@ export async function decryptCredential(envelope:z.infer<typeof envelopeSchema>,
     const credential=new TextDecoder().decode(clear);if(!credential||credential.length>8192)throw new Error();return credential;
   }catch{throw new Error("credential_envelope_invalid");}
 }
-export function secretValue(name:string,environment:Record<string,string|undefined>=process.env){const file=environment[`${name}_FILE`];const value=file?readFileSync(file,"utf8").trim():environment[name]?.trim();if(!value)throw new Error(`${name.toLowerCase()}_missing`);return value;}

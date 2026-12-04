@@ -38,7 +38,8 @@ import { assertInteractivePlanTopology, genericWorkflowExecutionPlanSchema } fro
 import { D1ProviderCredentialVault } from "./provider-credential-vault.ts";
 import { AgentJournal } from "./agent-journal.ts";
 import { operateRuntimeTools } from "./runtime-tool-decisions.ts";
-import { hasToolRole } from "./agent-tool-roles.ts";
+import { ToolPermissionStore } from "./tool-permission-store.ts";
+import type { ToolPermission } from "../adt-runtime/src/tool-permissions-contract.ts";
 import { GitHubToolDefinitionRepository } from "./tool-definition-repository.ts";
 import { D1McpPolicyAuthority } from "./mcp-policy-authority.ts";
 import { isLegacyRunReadOnly } from "./workflow-run-legacy.ts";
@@ -50,7 +51,8 @@ import { mcpServerDefinitionSchema } from "./tool-definitions.ts";
 import type { PolicyHead } from "./mcp-policy-authority.ts";
 import { beginWorkIqOAuth, completeWorkIqOAuth, WorkIqOAuthStateStore } from "./work-iq-oauth.ts";
 import type { RepositoryCredential } from "./github-app.ts";
-import { createRuntimeKnowledgeIndex } from "./runtime-knowledge.ts";
+import { createRuntimeKnowledgeIndex, resolveKnowledgeEmbedder } from "./runtime-knowledge.ts";
+import { readKnowledgeSettings, saveKnowledgeSettings } from "./knowledge-settings.ts";
 import { createNativeAdtDataAccess } from "./adt-data-services.ts";
 import { KnowledgeProposalStore } from "./advisor-knowledge-proposals.ts";
 import { CodexRunnerError, getCodexRunnerClient } from "./codex-runner-client.ts";
@@ -79,11 +81,14 @@ export type RuntimeApplicationOptions = {
   env: Record<string, string | undefined>;
   onError?: WorkflowExecutionOptions["onError"];
   providerFetcher?: typeof fetch;
+  permissionFetcher?: typeof fetch;
 };
 
 export function createRuntimeApplication(options: RuntimeApplicationOptions) {
   const { pool, rootKey, activeKeyVersion, env } = options;
   const db = new PostgresWorkflowDatabase(pool);
+  const permissionsFor = (repositoryId: number) => new ToolPermissionStore(db, env, repositoryId, options.permissionFetcher);
+  const hasPermission = (repositoryId: number, actorId: number, role: ToolPermission) => permissionsFor(repositoryId).has(actorId, role);
   const runnerTransport = runnerTransportCategory(env.CODEX_RUNNER_TRANSPORT);
   const runnerFetcher = runnerTransport === "swarm-internal" ? fetchSwarmRunner : undefined;
   const service = { base: env.ADT_RUNTIME_WORKER_URL, authSecret: env.ADT_RUNTIME_AUTH_SECRET };
@@ -172,7 +177,8 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
     }
     const storage = new D1WorkflowRunStorage(db, undefined, command.repositoryId);
     const approvals = new WorkflowInteractions(db);
-    const journal = new AgentJournal(db, undefined, env);
+    const permissions = permissionsFor(command.repositoryId);
+    const journal = new AgentJournal(db, undefined, {}, permissions);
     const vault = vaultFor(db, command.repositoryId);
     if ("scope" in command && command.scope.repositoryId !== command.repositoryId) throw new Error("permission_denied");
     switch (command.operation) {
@@ -211,7 +217,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
       case "writing.prepare":
         return new WritingBlockStore(db, command.scope, command.actorId).prepare(command.id, command.proposal);
       case "notifications": {
-        const notifications = new ExecutionNotifications(db, command.scope, command.actor, env);
+        const notifications = new ExecutionNotifications(db, command.scope, command.actor, await permissions.has(command.actor.githubId, "approver").catch(() => false));
         if (command.update) await notifications.update(command.update);
         return notifications.list(command.before);
       }
@@ -256,9 +262,23 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
           case "inspect":return authority.inspect(repositoryId,mcpServerDefinitionSchema.parse(first),vault);
           case "verify":return authority.verify(repositoryId,mcpServerDefinitionSchema.parse(first),vault);
           case "verifyFrozen":return authority.verifyFrozen(repositoryId,first as Parameters<typeof authority.verifyFrozen>[1],second as Awaited<ReturnType<typeof authority.verify>>);
-          case "begin":return authority.begin(repositoryId,String(first),second as PolicyHead|undefined,third===true);
+          case "begin":
+            if (!command.actorId) throw new Error("permission_denied");
+            if (!command.requiresPolicy && third !== true) return authority.begin(repositoryId, String(first), second as PolicyHead | undefined);
+            await permissions.initialize();
+            return db.transaction(async tx => {
+              if (!await permissions.has(command.actorId, "policy_admin", tx)) throw new Error("permission_denied");
+              return new D1McpPolicyAuthority(tx).begin(repositoryId, String(first), second as PolicyHead | undefined, third === true);
+            });
           case "settle":return authority.settle(repositoryId,String(first),String(second),third as PolicyHead|undefined,fourth===true);
-          case "publish":return authority.publish(repositoryId,mcpServerDefinitionSchema.parse(first),vault,{actor:String(second),environment:env,authority},String(third));
+          case "publish":
+            if (!command.actorId) throw new Error("permission_denied");
+            await permissions.initialize();
+            return db.transaction(async tx => {
+              const policy = new D1McpPolicyAuthority(tx);
+              return policy.publish(repositoryId, mcpServerDefinitionSchema.parse(first), vaultFor(tx, repositoryId),
+                { actor: String(second), administrator: await permissions.has(command.actorId, "policy_admin", tx), authority: policy }, String(third));
+            });
         }
         break;
       }
@@ -313,11 +333,38 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
       case "knowledge.search":
       case "knowledge.index": {
         if (command.scope.repositoryId !== command.repositoryId) throw Error("permission_denied");
-        const canMaintain = command.operation === "knowledge.index" && hasToolRole(command.actor, "policy_admin", env);
+        const canMaintain = command.operation === "knowledge.index" && await permissions.has(command.actorId, "knowledge_maintainer")
+          .catch(error => { if (command.action !== "status") throw error; return false; });
         if (command.operation === "knowledge.index" && command.action !== "status" && !canMaintain) throw Error("permission_denied");
         const index = knowledgeIndex(db, command.scope, await credential(command.scope));
         return command.operation === "knowledge.search" ? index.search(command.query, true) : { ...await index.manage(command.action), canMaintain };
       }
+      case "knowledge.settings": {
+        const { repositoryId } = command;
+        const canMaintain = await permissions.has(command.actorId, "knowledge_maintainer").catch(error => {
+          if (command.change) throw error;
+          return false;
+        });
+        const settings = await readKnowledgeSettings(db, repositoryId, env);
+        if (!command.change) return { ...settings, canMaintain };
+        if (!canMaintain) throw new Error("permission_denied");
+        const { input, revision } = command.change;
+        if (settings.revision !== revision) throw new Error("knowledge_settings_conflict");
+        if (input.enabled && input.settings) {
+          try {
+            const embedder = await resolveKnowledgeEmbedder(command.scope, await credential(command.scope), vault, env,
+              input.settings, options.providerFetcher);
+            await embedder.embed(["Knowledge index configuration check"]);
+          } catch { throw new Error("embedding_settings_invalid"); }
+        }
+        const saved = await saveKnowledgeSettings(db, repositoryId, input, revision, command.actorId,
+          tx => permissions.has(command.actorId, "knowledge_maintainer", tx));
+        return { ...saved, canMaintain };
+      }
+      case "permissions.check":
+        return permissions.has(command.actorId, command.role);
+      case "permissions":
+        return command.change ? permissions.edit(command.actorId, command.change) : permissions.inspect(command.actorId);
       case "knowledge": {
         if(command.scope.repositoryId!==command.repositoryId)throw Error("permission_denied");
         const knowledge=new KnowledgeProposalStore(db,command.scope,command.actor);
@@ -631,12 +678,12 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         return result;
       }
       case "runs.inspection": {
-        const operator = hasToolRole(command.actor, "operator", env);
-        return { approval: await approvals.active(run.id) ?? null, tools: await journal.inspect(run.id, operator, command.actor), operator };
+        const operator = await permissions.has(command.actorId, "operator");
+        return { approval: await approvals.active(run.id) ?? null, tools: await journal.inspect(run.id, operator, command.actor, command.actorId), operator };
       }
       case "runs.tools":
         return operateRuntimeTools({ ...command, journal, repository: toolRepository(context),
-          policies: new D1McpPolicyAuthority(db), vault, env, wake: coordinator.wake });
+          policies: new D1McpPolicyAuthority(db), vault, wake: coordinator.wake });
       case "runs.publish": {
         assertPublicationPolicy(run);
         const runner = runnerTransportFromEnvironment(env);
@@ -691,5 +738,5 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
     }
   }
 
-  return { store, start: coordinator.start, stop: coordinator.stop };
+  return { store, hasPermission, start: coordinator.start, stop: coordinator.stop };
 }

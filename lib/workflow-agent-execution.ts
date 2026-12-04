@@ -1,3 +1,5 @@
+import { ToolPermissionStore } from "./tool-permission-store.ts";
+import type { PostgresWorkflowDatabase } from "../adt-runtime/src/workflow-database.ts";
 import { executionSettings, narrowedRunTools } from "./conversation-execution.ts";
 import {withObservedEvidence} from "./adt-evidence.ts";
 import {requireSensitiveReadApproval} from "./adt-sensitive-approval.ts";
@@ -29,7 +31,10 @@ import type {RepositoryAccessContext} from "./repository-authorization.ts";
 import {blockToolsSchema,grantKey,type ModelProgress} from "../adt-runtime/src/agent-contract.ts";
 
 export async function executeJournaledWorkflowAgent(input:{env:import("./workflow-worker-runtime.ts").WorkflowExecutionEnvironment;scope:GraphNodeAuthorityScope;inputText:string;fileInputAuthority?:import("../adt-runtime/src/file-contract.ts").RunFileAuthority;detail:RunDetail;attempt:StepAttempt;agent:AgentDefinitionV1;restrictions?:unknown;storage:WorkflowRunStorage;configuration:ADTRuntimeConfiguration;vault?:D1ProviderCredentialVault;nativeData?:NativeAdtDataAccess;database?:WorkflowD1Database;repositoryCredential?:(context:RunRepositoryContext)=>Promise<RepositoryCredential>;toolRepository?:Pick<import("./tool-definition-repository.ts").ToolDefinitionRepository,"get">;runtime?:Pick<RemoteOpenAIAgentsRuntime,"agentOperation">;resolveConnection:(key:string,snapshot?:ConnectionDescriptor)=>Promise<ResolvedConnection>}){
- const {env,scope,storage,agent:baseAgent}=input,values=env as unknown as Record<string,string>,database=input.database??env.AUTH_SESSIONS_DB as unknown as WorkflowD1Database,journal=new AgentJournal(database,undefined,values),detail=input.detail;
+ const {env,scope,storage,agent:baseAgent}=input,values=env as unknown as Record<string,string>,database=input.database??env.AUTH_SESSIONS_DB as unknown as WorkflowD1Database,detail=input.detail;
+ const repositoryId=detail.run.repositoryContext?.repositoryId;
+ const permissions=database.dialect==="postgres"&&repositoryId?new ToolPermissionStore(database as PostgresWorkflowDatabase,values,repositoryId):undefined;
+ const journal=new AgentJournal(database,undefined,values,permissions);
  assertRunExecutionPolicy(detail.run);
  if(detail.run.cancelRequestedAt||["cancelled","cancelling"].includes(detail.run.status))return{state:"cancelled" as const};
  if(input.attempt.status==="succeeded")return{state:"completed" as const,outputText:input.attempt.outputText??""};

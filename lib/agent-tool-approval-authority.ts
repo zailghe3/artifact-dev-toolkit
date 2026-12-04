@@ -1,5 +1,4 @@
 import {evaluateToolPolicy} from "../adt-runtime/src/agent-contract.ts";
-import {hasToolRole} from "./agent-tool-roles.ts";
 import {isAdtDataTool} from "./adt-data-contract.ts";
 import type {AgentJournal,ToolApproval} from "./agent-journal.ts";
 import type {FrozenMcpTool} from "./mcp-tool-authority.ts";
@@ -7,9 +6,9 @@ import type {McpPolicyAuthority,McpPolicyVault} from "./mcp-policy-authority.ts"
 import type {ToolDefinitionRepository} from "./tool-definition-repository.ts";
 
 /** Rejection needs frozen reviewer authority; approval additionally needs live execution authority. */
-export async function toolApprovalAuthority(input:{journal:AgentJournal;runId:string;invocationId:string;decision:"approved"|"rejected";actor:string;repositoryId:number;repository:Pick<ToolDefinitionRepository,"get">;policies:McpPolicyAuthority;vault:McpPolicyVault}){
+export async function toolApprovalAuthority(input:{journal:AgentJournal;runId:string;invocationId:string;decision:"approved"|"rejected";actor:string;actorId?:number;repositoryId:number;repository:Pick<ToolDefinitionRepository,"get">;policies:McpPolicyAuthority;vault:McpPolicyVault}){
  const {journal,actor}=input;
- if(!hasToolRole(actor,"approver",journal.environment))throw Error("permission_denied");
+ if(!await journal.hasRole(actor,"approver",input.actorId))throw Error("permission_denied");
  const call=await journal.call(input.invocationId),c=call&&await journal.get(call.continuation_id);if(!call||!c||c.run_id!==input.runId)throw Error("approval_not_pending");
  const approval=await journal.approval(call);if(!approval)throw Error("approval_not_pending");
  const reviewers=JSON.parse(approval.reviewers_json) as string[];if(reviewers.length&&!reviewers.includes(actor.toLowerCase()))throw Error("permission_denied");

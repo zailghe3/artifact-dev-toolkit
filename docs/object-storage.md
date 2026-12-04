@@ -65,18 +65,14 @@ services:
       ADT_RUNTIME_S3_ENDPOINT: http://adt-object-storage:7070
       ADT_RUNTIME_S3_REGION: eu-west-2
       ADT_RUNTIME_S3_BUCKET: adt-files
-      ADT_RUNTIME_S3_PATH_STYLE: "true"
-      ADT_RUNTIME_S3_ACCESS_KEY_ID_FILE: /run/secrets/adt_runtime_s3_access_key_id
-      ADT_RUNTIME_S3_SECRET_ACCESS_KEY_FILE: /run/secrets/adt_runtime_s3_secret_access_key
-      ADT_RUNTIME_S3_MAX_UPLOAD_BYTES: "26214400"
-      ADT_RUNTIME_S3_CONNECTION_TIMEOUT_MS: "3000"
-      ADT_RUNTIME_S3_OPERATION_TIMEOUT_MS: "30000"
     secrets:
       - source: adt_runtime_s3_access_key_id
+        target: ADT_Runtime_S3_Access_Key_ID
         uid: "1000"
         gid: "1000"
         mode: 0400
       - source: adt_runtime_s3_secret_access_key
+        target: ADT_Runtime_S3_Secret_Access_Key
         uid: "1000"
         gid: "1000"
         mode: 0400
@@ -89,10 +85,10 @@ networks:
   adt-object-storage-overlay: { external: true }
 ```
 
-- For another compatible provider use its endpoint, region, bucket and addressing style. Credential settings accept direct values or the corresponding `_FILE` variables. Optional temporary credentials also accept `ADT_RUNTIME_S3_SESSION_TOKEN_FILE`.
+- For another compatible provider use its endpoint, region, bucket and addressing style. See the [configuration reference](adt-configuration.md) for overrides and optional temporary credentials.
 - Runtime streams temporary transfer data through its local temp directory. Allow room for four concurrent files of the configured maximum size. The application verifies SHA-256 independently of ETags and uses multipart uploads above 5 MiB.
 - File requests use the existing authenticated Worker-to-Runtime ingress. Ensure it forwards `/v1/files` and `/v1/file-content/*`, supports streaming request bodies up to 25 MiB, and allows a transfer window of up to 100 seconds. Runtime's inbound body deadline is 60 seconds. Publish no S3 or admin port on the public ingress.
-- Enable validation and reconciliation for existing ADT operators using the Worker's `ADT_TOOL_OPERATORS` role list. Repository access is sufficient to run read-only readiness.
+- The repository's tool reconciliation and file maintenance grant authorises validation and reconciliation. Repository access is sufficient for read-only readiness.
 
 ## Validate Swarm and NFS
 

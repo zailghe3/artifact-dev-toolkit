@@ -108,7 +108,8 @@ test("pgvector uses published chunks, reuses unchanged embeddings, rebuilds by c
       } });
       return inputs.map(input => /credentials|latency|Runtime/i.test(input) ? [1, 0, 0] : [0, 1, 0]);
     },
-  }), () => ({ connectionId: "fixtures", model: "fixture", dimensions: 3, batchSize: 1, protocol: "native" }));
+  }), async () => ({ enabled: true, invalid: false,
+    configuration: { connectionId: "fixtures", model: "fixture", dimensions: 3, batchSize: 1, protocol: "native" } }));
   assert.equal((await new KnowledgeSearchIndex(db, context, source, async () => undefined).manage("status")).semantic, "embedding_not_configured");
   assert.equal((await index.manage("status")).semantic, "index_incomplete");
   assert.equal(calls.length, 0);

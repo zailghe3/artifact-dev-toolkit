@@ -1,5 +1,4 @@
-import {hasToolRole,requireToolRole} from "./agent-tool-roles.ts";
-import {mcpPolicyDigest,mcpPolicyScope,trustedPolicies,type McpPolicyContext} from "./mcp-policy-authority.ts";
+import {isMcpPolicyAdministrator,mcpPolicyDigest,mcpPolicyScope,trustedPolicies,type McpPolicyContext} from "./mcp-policy-authority.ts";
 import {approvalPolicySchema} from "../adt-runtime/src/agent-contract.ts";
 import {recordedPostgresFailureCause} from "../adt-runtime/src/provider-execution.ts";
 import {mcpCatalogueToolSchema,mcpServerDefinitionSchema,safeMcpServer,type McpServerDefinition} from "./tool-definitions.ts";
@@ -74,7 +73,7 @@ export async function validateAgentMcpGrants(agent:import("./workflow-definition
 
 /** Persisted policy state locks authority before any Git/credential mutation. Interrupted writes stay blocked. */
 async function mutateMcp<T>(repositoryId:number,id:string,repo:ToolDefinitionRepository,vault:Vault,context:McpPolicyContext,kind:"create"|"update"|"delete"|"discover",input:{fileSha?:string;toolPolicies?:McpServerDefinition["toolPolicies"];endpointUrl?:string;authenticationMode?:string;bearerToken?:string},write:(policies:McpServerDefinition["toolPolicies"])=>Promise<T>):Promise<T>{
- const old=await repo.get(id),head=await context.authority.head(repositoryId,id),admin=hasToolRole(context.actor,"policy_admin",context.environment);
+ const old=await repo.get(id),head=await context.authority.head(repositoryId,id),admin=isMcpPolicyAdministrator(context);
  if(kind!=="create"&&(!old||old.fileSha!==input.fileSha))throw Error(old?"definition_conflict":"tool_not_found");
  if(kind==="create"&&old)throw Error("definition_conflict");
  let verified=false;if(old)try{await context.authority.verify(repositoryId,old.definition,vault);verified=true}catch(error){
@@ -84,10 +83,13 @@ async function mutateMcp<T>(repositoryId:number,id:string,repo:ToolDefinitionRep
  if((head&&!old)|| (old&&!verified)){if(!admin||!explicit||kind==="delete"||kind==="discover")throw Error("mcp_policy_unverified")}
  const previous=old?trustedPolicies(old.definition):{},targetChanged=!!old&&(input.endpointUrl!==old.definition.endpointUrl||input.authenticationMode!==old.definition.authentication.mode||Boolean(input.bearerToken?.trim()));
  const policies=kind==="update"?(explicit?input.toolPolicies!:targetChanged?{}:previous):input.toolPolicies??{};
- if((kind==="delete"&&Object.keys(previous).length)||(kind==="update"&&(mcpPolicyDigest(previous)!==mcpPolicyDigest(policies)||(targetChanged&&Object.keys(previous).length)))||(kind==="create"&&Object.keys(policies).length))requireToolRole(context.actor,"policy_admin",context.environment);
+ const requiresPolicy = Boolean((kind==="delete"&&Object.keys(previous).length)||(kind==="update"&&
+  (mcpPolicyDigest(previous)!==mcpPolicyDigest(policies)||(targetChanged&&Object.keys(previous).length)))||
+  (kind==="create"&&Object.keys(policies).length));
+ if(requiresPolicy&&!admin)throw Error("permission_denied");
  // Validate policy tool identities before creating credentials or mutating Git.
  if(kind!=="delete"&&kind!=="discover")for(const name of Object.keys(policies))if(!old?.definition.catalogue?.tools.some(tool=>tool.name===name))throw Error("mcp_policy_tool_unavailable");
- const mutationId=await context.authority.begin(repositoryId,id,head,admin&&explicit);
+ const mutationId=await context.authority.begin(repositoryId,id,head,admin&&explicit,context.actorId,requiresPolicy);
  try{
   const result=await write(policies),saved=await repo.get(id);
   if(kind!=="delete"){const expected=result as {definition:McpServerDefinition;fileSha:string};if(!saved||saved.fileSha!==expected.fileSha||mcpPolicyDigest(saved.definition)!==mcpPolicyDigest(expected.definition))throw Error("mcp_policy_conflict")}

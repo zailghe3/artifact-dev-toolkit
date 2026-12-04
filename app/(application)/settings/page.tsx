@@ -1,6 +1,8 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { selectedAdvisorWorkflowId } from "@/adt-runtime/src/operational-settings-contract";
+import { KnowledgeSettings } from "@/components/KnowledgeSettings";
+import { PermissionSettings } from "@/components/PermissionSettings";
 import { AdvisorWorkflowSelector } from "@/components/AdvisorWorkflowSelector";
 import { ContentLoading } from "@/components/ContentLoading";
 import { PageHeader, buttonStyles } from "@/components/Ui";
@@ -198,5 +200,7 @@ export default async function SettingsPage() {
         <AdvisorConfiguration access={access} />
       </Suspense>
     </section>
+    <KnowledgeSettings />
+    <PermissionSettings />
   </>;
 }

@@ -1,5 +1,5 @@
 import { FileStorageDiagnostics } from "@/components/FileStorageDiagnostics";
-import { hasToolRole } from "@/lib/agent-tool-roles";
+import { hasRepositoryPermission } from "@/lib/workflow-services";
 import { Suspense } from "react";
 import { headers } from "next/headers";
 import { ArtifactValidationProvider } from "@/components/ArtifactValidationAction";
@@ -51,6 +51,8 @@ export default async function DiagnosticsPage({ searchParams }: { searchParams: 
     runtime: runtime.combined,
     runner: observe(() => collectEssentialRunnerDiagnostics({ clientFactory: () => getRuntimeCodexRunnerClient(session.repositoryAuthorization.repositoryId!) })),
   };
+  const operator = repository.executionAccess.then(result => result.state === "authorized" ?
+    hasRepositoryPermission(result.access.repositoryId, session.githubId, "operator") : false).catch(() => false);
   const freshness = observeDiagnosticFreshness(deploymentMetadata?.commitSha,
     runtime.infrastructure.then(value => value.value), observations.runner.then(value => value.value));
 
@@ -87,7 +89,9 @@ export default async function DiagnosticsPage({ searchParams }: { searchParams: 
             <RunnerDomain initial={observations.runner} expectedDigest={expectedDigest} />
           </Suspense>
           <KnowledgeIndexStatusPanel diagnostics />
-          <FileStorageDiagnostics operator={hasToolRole(session.login, "operator")} />
+          <Suspense fallback={<FileStorageDiagnostics operator={false} />}>
+            <FileStorageOperator permission={operator} />
+          </Suspense>
           <Suspense fallback={<MaintenanceDuePanel />}>
             <MaintenanceDuePanel initial={freshness} />
           </Suspense>
@@ -97,4 +101,8 @@ export default async function DiagnosticsPage({ searchParams }: { searchParams: 
       </DiagnosticsObservations>
     </DiagnosticsMaintenanceProvider>
   );
+}
+
+async function FileStorageOperator({ permission }: { permission: Promise<boolean> }) {
+  return <FileStorageDiagnostics operator={await permission} />;
 }

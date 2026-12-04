@@ -3,23 +3,19 @@ services:
   adt-runtime:
     image: poulti/adt-runtime:latest
     environment:
-      ADT_RUNTIME_AUTH_SECRET_FILE: /run/secrets/adt_runtime_auth
+      TZ: Europe/London
       ADT_RUNTIME_DB_HOST: adt-runtime-postgres
       ADT_RUNTIME_DB_NAME: adt_runtime
-      ADT_RUNTIME_DB_PORT: "5432"
       ADT_RUNTIME_DB_USER: adt_runtime
-      ADT_RUNTIME_DB_PASSWORD_FILE: /run/secrets/ADT_Runtime_Postgres_Password
-      ADT_RUNTIME_ROOT_KEY_FILE: /runtime-keys/root.json
-      ADT_RUNTIME_OLLAMA_ALLOWED_BASE_URLS: ""
+      # Set these when delegating permission recovery or allowing private Ollama endpoints.
+      # ADT_PERMISSION_RECOVERY_ADMINISTRATORS: "REPOSITORY_ID:GITHUB_USER_ID"
+      # ADT_RUNTIME_OLLAMA_ALLOWED_BASE_URLS: "http://ollama:11434"
       ADT_RUNTIME_WORKER_URL: https://adt.pouchet.net
       CODEX_RUNNER_TRANSPORT: swarm-internal
       CODEX_RUNNER_BASE_URL: http://codex-runner-controller:8789
-      CODEX_RUNNER_SHARED_SECRET_FILE: /run/secrets/Codex_Runner_Shared_Secret
-      ADT_TOOL_APPROVERS: ""
-      ADT_TOOL_OPERATORS: ""
-      ADT_TOOL_POLICY_ADMINS: ""
     secrets:
-      - adt_runtime_auth
+      - source: adt_runtime_auth
+        target: ADT_Runtime_Auth_Secret
       - Codex_Runner_Shared_Secret
       - source: ADT_Runtime_Postgres_Password
         uid: "1000"
@@ -29,7 +25,7 @@ services:
     volumes:
       - runtime-keys:/runtime-keys
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+(process.env.ADT_RUNTIME_PORT??8080)+'/healthz').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
       interval: 15s
       timeout: 8s
       retries: 3

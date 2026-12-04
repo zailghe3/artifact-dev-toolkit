@@ -7,7 +7,7 @@ import { AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMult
   UploadPartCommand } from "@aws-sdk/client-s3";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
 import { fileFailureCodes, MAX_FILE_BYTES, type FileFailureCode } from "./file-contract.ts";
-import { secretValue } from "./protocol.js";
+import { optionalSecretValue, secretValue } from "./deployment-secrets.js";
 
 export class FileFailure extends Error {
   constructor(readonly code: FileFailureCode) { super(fileFailureCodes[code][1]); }
@@ -26,7 +26,9 @@ export type StorageConfiguration = {
 };
 
 export function configureObjectStorage(env: Record<string, string | undefined> = process.env): StorageConfiguration {
-  if (!Object.keys(env).some(key => key.startsWith(prefix) && env[key]?.trim())) return { failure: "storage_not_configured" };
+  const identity = ["ENDPOINT", "REGION", "BUCKET", "ACCESS_KEY_ID", "ACCESS_KEY_ID_FILE",
+    "SECRET_ACCESS_KEY", "SECRET_ACCESS_KEY_FILE", "SESSION_TOKEN", "SESSION_TOKEN_FILE"];
+  if (!identity.some(name => env[prefix + name] !== undefined)) return { failure: "storage_not_configured" };
   const get = (name: string) => env[prefix + name]?.trim();
   const integer = (name: string, fallback: number, min: number, max: number) => {
     const n = Number(get(name) ?? fallback);
@@ -44,10 +46,11 @@ export function configureObjectStorage(env: Record<string, string | undefined> =
       maxFileBytes: integer("MAX_UPLOAD_BYTES", MAX_FILE_BYTES, 1, MAX_FILE_BYTES),
       connectionTimeoutMs: integer("CONNECTION_TIMEOUT_MS", 3000, 100, 15000),
       operationTimeoutMs: integer("OPERATION_TIMEOUT_MS", 30000, 1000, 60000) };
+    const sessionToken = optionalSecretValue(prefix + "SESSION_TOKEN", env);
     const credentials = {
       accessKeyId: secretValue(prefix + "ACCESS_KEY_ID", env),
       secretAccessKey: secretValue(prefix + "SECRET_ACCESS_KEY", env),
-      ...(get("SESSION_TOKEN") || get("SESSION_TOKEN_FILE") ? { sessionToken: secretValue(prefix + "SESSION_TOKEN", env) } : {}),
+      ...(sessionToken === undefined ? {} : { sessionToken }),
     };
     return { settings, adapter: new ObjectStorage(settings, credentials) };
   } catch { return { failure: "storage_configuration_invalid" }; }

@@ -115,8 +115,7 @@ smoke_phase integrated-runner
 docker run -d --name "$container_name" --read-only \
   --cap-drop ALL --tmpfs /tmp:size=268435456,mode=1777 --tmpfs /run:size=16777216,mode=0755 \
   -p 127.0.0.1::8789 \
-  -e CODEX_RUNNER_SHARED_SECRET_FILE=/run/secrets/runner \
-  -v "$secret_file:/run/secrets/runner:ro" \
+  -v "$secret_file:/run/secrets/Codex_Runner_Shared_Secret:ro" \
   -v "$codex_home_volume:/data/codex" \
   -v "$runner_state_volume:/data/runner" "$image" >/dev/null
 
@@ -208,7 +207,7 @@ docker run --rm -v "$executor_codex_home_volume:/data/codex" "$image" \
   sqlite3 /data/codex/legacy-smoke.sqlite 'CREATE TABLE smoke(value TEXT); INSERT INTO smoke VALUES("legacy");'
 openssl genpkey -algorithm ED25519 -out "$signing_key" >/dev/null 2>&1
 openssl pkey -in "$signing_key" -pubout -out "$verifying_key" >/dev/null 2>&1
-chmod 0444 "$verifying_key"
+chmod 0444 "$verifying_key" "$signing_key"
 
 # The third role uses the same read-only/cap-drop image, starts no Codex App
 # Server, owns only the workspace volume, and exposes only its internal health
@@ -217,6 +216,23 @@ cat >"$repository_environments" <<'JSON'
 {"schemaVersion":1,"environments":[{"key":"smoke","name":"Smoke","cwd":"/workspaces/smoke","enabled":true,"sandbox":"workspace-write","repository":{"managed":true,"owner":"example","repo":"smoke","baseBranch":"main"}}]}
 JSON
 chmod 0444 "$repository_environments"
+smoke_phase split-controller
+docker run -d --name "$container_name" --read-only --cap-drop ALL \
+  --tmpfs /tmp:size=16777216,mode=1777 --tmpfs /run:size=16777216,mode=0755 \
+  -p 127.0.0.1::8789 -e CODEX_RUNNER_ROLE=controller \
+  -v "$secret_file:/run/secrets/Codex_Runner_Shared_Secret:ro" \
+  -v "$signing_key:/run/secrets/Codex_Runner_Executor_Signing_Private_Key:ro" \
+  -v "$repository_environments:/run/config/codex-environments.json:ro" \
+  -v "$runner_state_volume:/data/runner" "$image" >/dev/null
+controller_port=$(docker port "$container_name" 8789/tcp | sed -nE 's/^.*:([0-9]+)$/\1/p')
+for _attempt in {1..20}; do
+  if curl --fail --silent --max-time 2 "http://127.0.0.1:$controller_port/health" >/dev/null; then
+    break
+  fi
+  sleep 1
+done
+curl --fail --silent --max-time 2 "http://127.0.0.1:$controller_port/health" >/dev/null
+docker rm -f "$container_name" >/dev/null
 smoke_phase repository-manager
 docker volume create "$repository_workspace_volume" >/dev/null
 docker volume create "$repository_state_volume" >/dev/null
@@ -229,11 +245,8 @@ docker run --rm --read-only --cap-drop ALL \
   sh -c 'test "$(id -un)" = node && mkdir /workspaces/smoke && touch /workspaces/.writable /data/repositories/.writable && rm /workspaces/.writable /data/repositories/.writable'
 docker run -d --name "$container_name" --read-only --cap-drop ALL \
   --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16777216,mode=1777 --tmpfs /run:size=16777216,mode=0755 \
-  -p 127.0.0.1::8791 -e CODEX_RUNNER_ROLE=repository-manager -e PORT=8791 \
-  -e CODEX_RUNNER_EXECUTOR_VERIFYING_PUBLIC_KEY_FILE=/run/config/executor-verifying-public-key.pem \
-  -e CODEX_RUNNER_ENVIRONMENTS_FILE=/run/config/environments.json -e CODEX_RUNNER_WORKSPACE_ROOT=/workspaces \
-  -e CODEX_RUNNER_REPOSITORY_STATE_ROOT=/data/repositories \
-  -v "$verifying_key:/run/config/executor-verifying-public-key.pem:ro" -v "$repository_environments:/run/config/environments.json:ro" \
+  -p 127.0.0.1::8791 -e CODEX_RUNNER_ROLE=repository-manager \
+  -v "$verifying_key:/run/config/executor-verifying-public-key.pem:ro" -v "$repository_environments:/run/config/codex-environments.json:ro" \
   -v "$repository_workspace_volume:/workspaces" -v "$repository_state_volume:/data/repositories" "$image" >/dev/null
 repository_port=$(docker port "$container_name" 8791/tcp | sed -nE 's/^.*:([0-9]+)$/\1/p')
 if [[ -z "$repository_port" ]]; then
@@ -275,9 +288,7 @@ smoke_phase executor
 docker run -d --name "$container_name" --read-only \
   --cap-drop ALL --tmpfs /tmp:size=268435456,mode=1777 --tmpfs /run:size=16777216,mode=0755 \
   -p 127.0.0.1::8790 \
-  -e CODEX_RUNNER_ROLE=executor -e PORT=8790 \
-  -e CODEX_RUNNER_EXECUTOR_VERIFYING_PUBLIC_KEY_FILE=/run/config/executor-verifying-public-key.pem \
-  -e CODEX_RUNNER_WORKSPACE_ROOT=/workspaces -e CODEX_SQLITE_HOME=/data/codex-sqlite \
+  -e CODEX_RUNNER_ROLE=executor \
   -e HTTP_PROXY=http://127.0.0.1:9 -e HTTPS_PROXY=http://127.0.0.1:9 -e ALL_PROXY=http://127.0.0.1:9 \
   -e NO_PROXY=localhost,127.0.0.1,codex-runner-controller,codex-runner-executor \
   -v "$verifying_key:/run/config/executor-verifying-public-key.pem:ro" \

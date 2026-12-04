@@ -82,7 +82,11 @@ test('image revision is build-owned and Runtime key identity needs no separately
 
 test('optional maintenance overlay mounts all fixed external webhook secrets without changing the base stack', () => {
   assert.doesNotMatch(maintenanceStack, /image:|ADT_RUNTIME_AUTH_SECRET|ADT_RUNTIME_PRIVATE_KEY|docker\.sock/);
-  assert.equal((maintenanceStack.match(/_REDEPLOY_WEBHOOK_FILE:/g) ?? []).length, 4);
+  const overlay = parse(maintenanceStack).services['adt-runtime'];
+  assert.equal(overlay.environment, undefined);
+  assert.deepEqual(overlay.secrets.map(secret => secret.target), ['ADT_Runtime_Redeploy_Webhook',
+    'Codex_Runner_Controller_Redeploy_Webhook', 'Codex_Runner_Executor_Redeploy_Webhook',
+    'Codex_Runner_Repository_Manager_Redeploy_Webhook']);
   assert.equal((maintenanceStack.match(/external: true/g) ?? []).length, 4);
   for (const name of ['ADT_Runtime_Redeploy_Webhook', 'Codex_Runner_Controller_Redeploy_Webhook', 'Codex_Runner_Executor_Redeploy_Webhook', 'Codex_Runner_Repository_Manager_Redeploy_Webhook']) assert.match(maintenanceStack, new RegExp(`name: ${name}`));
 });
@@ -91,13 +95,12 @@ test('Swarm examples connect Runtime and Runner Controller on the existing share
   const existingPostgresStack = readFileSync(new URL('../adt-runtime/docker-stack.existing-postgres.example.yml', import.meta.url), 'utf8');
   const runnerStack = parse(readFileSync(new URL('../codex-runner/docker-stack.split.example.yml', import.meta.url), 'utf8'));
   const sharedSecret = 'Codex_Runner_Shared_Secret';
-  const secretPath = `/run/secrets/${sharedSecret}`;
   const controller = runnerStack.services['codex-runner-controller'];
 
   assert.deepEqual(runnerStack.networks['traefik-overlay'], { external: true });
   assert.deepEqual(controller.networks, ['traefik-overlay', 'codex-runner-control-overlay']);
   assert.equal(controller.ports, undefined);
-  assert.equal(controller.environment.CODEX_RUNNER_SHARED_SECRET_FILE, secretPath);
+  assert.equal(controller.environment.CODEX_RUNNER_SHARED_SECRET_FILE, undefined);
   assert.ok(controller.secrets.includes(sharedSecret));
   assert.equal(runnerStack.secrets[sharedSecret].external, true);
 
@@ -108,7 +111,7 @@ test('Swarm examples connect Runtime and Runner Controller on the existing share
     assert.deepEqual(configuration.networks.ingress, { external: true, name: 'traefik-overlay' });
     assert.equal(runtime.environment.CODEX_RUNNER_TRANSPORT, 'swarm-internal');
     assert.equal(runtime.environment.CODEX_RUNNER_BASE_URL, 'http://codex-runner-controller:8789');
-    assert.equal(runtime.environment.CODEX_RUNNER_SHARED_SECRET_FILE, secretPath);
+    assert.equal(runtime.environment.CODEX_RUNNER_SHARED_SECRET_FILE, undefined);
     assert.ok(runtime.secrets.includes(sharedSecret));
     assert.equal(configuration.secrets[sharedSecret].external, true);
     assert.equal(runtime.environment.CODEX_RUNNER_ACCESS_CLIENT_ID_FILE, undefined);

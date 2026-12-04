@@ -4,6 +4,23 @@ import { executionFailureEvidenceSchema, recordedPostgresFailureCause, type Exec
 const id = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80);
 const revision = z.string().min(1).max(128);
 
+export const embeddingConfigurationSchema = z.object({
+  connectionId: id,
+  model: z.string().trim().min(1).max(160).regex(/^[^\s\x00-\x1f\x7f]+$/),
+  dimensions: z.number().int().min(1).max(4096),
+  protocol: z.enum(["native", "openai-compatible"]),
+}).strict();
+export const knowledgeSettingsInputSchema = z.object({
+  enabled: z.boolean(),
+  settings: embeddingConfigurationSchema.nullable(),
+}).strict().refine(value => !value.enabled || value.settings !== null);
+export const knowledgeSettingsRecordSchema = z.object({
+  enabled: z.boolean(), settings: embeddingConfigurationSchema.nullable(),
+  revision: z.number().int().positive(), migrationInvalid: z.boolean(),
+}).strict();
+export type EmbeddingConfiguration = z.infer<typeof embeddingConfigurationSchema>;
+export type KnowledgeSettingsInput = z.infer<typeof knowledgeSettingsInputSchema>;
+
 export const knowledgeQuerySchema = z.object({
   id: id.optional(),
   query: z.string().max(120).optional(),
@@ -43,7 +60,7 @@ export function classifyKnowledgeFailure(error:unknown,stage:KnowledgeFailure["s
 export const knowledgeIndexStatusSchema = z.object({
   revision: z.string().nullable(), indexedRevision: z.string().nullable(), lexical: z.literal("available"),
   semantic: z.enum(["pgvector_binaries_missing", "pgvector_disabled", "pgvector_inaccessible",
-    "embedding_not_configured", "embedding_unavailable", "index_incomplete", "ready"]),
+    "embedding_not_configured", "embedding_disabled", "embedding_unavailable", "index_incomplete", "ready"]),
   documents: z.number(), chunks: z.number(), embedded: z.number(), failed: z.number(), indexing: z.number(),
   retryAt: z.iso.datetime().nullable(), canMaintain: z.boolean().optional(),
   failure: knowledgeFailureSchema.optional(), lastIndexFailure: knowledgeFailureSchema.optional(),

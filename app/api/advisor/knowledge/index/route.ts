@@ -14,7 +14,7 @@ async function operate(request: Request) {
       z.object({ action: z.enum(["refresh", "rebuild"]) }).strict().parse(await readBoundedJson(request, 512)).action;
     const scope = knowledgeRepositoryContext(auth.access);
     return Response.json(await workflowRuntimeCommand({ operation: "knowledge.index", repositoryId: scope.repositoryId, scope,
-      actor: auth.session.login, action }), { headers: noStoreHeaders });
+      actor: auth.session.login, actorId: auth.session.githubId, action }), { headers: noStoreHeaders });
   } catch (error) {
     return knowledgeError(error);
   }

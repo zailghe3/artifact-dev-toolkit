@@ -34,21 +34,27 @@ export function knowledgeChunks(entry: KnowledgeEntry): Chunk[] {
   return [...chunks.values()];
 }
 
+function knowledgeIndexScope(context: RunRepositoryContext) {
+  return agentDigest([context.repositoryId, context.installationId, context.owner.toLowerCase(),
+    context.repository.toLowerCase(), context.branch, context.root]);
+}
+
+type EmbeddingState = { configuration: KnowledgeIndexStatus["configuration"]; enabled: boolean; invalid: boolean };
+
 export class KnowledgeSearchIndex {
   private readonly scope: string;
   private readonly db: PostgresWorkflowDatabase;
   private readonly source: KnowledgeSource;
   private readonly resolveEmbedder: () => Promise<KnowledgeEmbedder | undefined>;
-  private readonly configuration: () => KnowledgeIndexStatus["configuration"];
+  private readonly settings?: () => Promise<EmbeddingState>;
 
   constructor(db: PostgresWorkflowDatabase, context: RunRepositoryContext, source: KnowledgeSource,
-    resolveEmbedder: () => Promise<KnowledgeEmbedder | undefined>, configuration: () => KnowledgeIndexStatus["configuration"] = () => null) {
+    resolveEmbedder: () => Promise<KnowledgeEmbedder | undefined>, settings?: () => Promise<EmbeddingState>) {
     this.db = db;
     this.source = source;
     this.resolveEmbedder = resolveEmbedder;
-    this.configuration = configuration;
-    this.scope = agentDigest([context.repositoryId, context.installationId, context.owner.toLowerCase(),
-      context.repository.toLowerCase(), context.branch, context.root]);
+    this.settings = settings;
+    this.scope = knowledgeIndexScope(context);
   }
 
   async sync(rebuild = false) {
@@ -146,11 +152,12 @@ export class KnowledgeSearchIndex {
     return { state: "usable", initialized: capability.initialized || initialize };
   }
 
-  private async indexBatch(embedder: KnowledgeEmbedder) {
+  private async indexBatch(embedder: KnowledgeEmbedder, rebuild = false) {
     const claim = randomUUID();
     const { results: chunks } = await this.db.transaction(async db => {
-      await db.prepare(`DELETE FROM knowledge_embeddings WHERE repository_scope=? AND embedding_key<>?
-        AND (status<>'indexing' OR next_attempt_at<=now())`).bind(this.scope, embedder.key).run();
+      if (embedder.current && !await embedder.current(db)) return { results: [] };
+      if (rebuild) await db.prepare("DELETE FROM knowledge_embeddings WHERE repository_scope=? AND embedding_key=?")
+        .bind(this.scope, embedder.key).run();
       return db.prepare(`INSERT INTO knowledge_embeddings
         (repository_scope,knowledge_id,content_hash,embedding_key,provider,model,dimensions,chunk_version,status,claim_id,next_attempt_at)
         SELECT c.repository_scope,c.knowledge_id,c.content_hash,?,?,?,?,?,'indexing',?,now()+interval '45 seconds'
@@ -176,10 +183,17 @@ export class KnowledgeSearchIndex {
       stage="embedding";
       const vectors = await embedder.embed(chunks.map(chunk => chunk.content));
       stage="index_write";
-      await this.db.batch(chunks.map((chunk, index) => this.db.prepare(`UPDATE knowledge_embeddings SET
+      await this.db.transaction(async db => {
+        if (embedder.current && !await embedder.current(db)) {
+          await db.prepare("DELETE FROM knowledge_embeddings WHERE repository_scope=? AND claim_id=?")
+            .bind(this.scope, claim).run();
+          return;
+        }
+        await db.batch(chunks.map((chunk, index) => db.prepare(`UPDATE knowledge_embeddings SET
         status='ready',embedding=?::public.vector,claim_id=NULL,updated_at=now()
         WHERE repository_scope=? AND knowledge_id=? AND content_hash=? AND embedding_key=? AND claim_id=?`)
         .bind(JSON.stringify(vectors[index]), this.scope, chunk.knowledge_id, chunk.content_hash, embedder.key, claim)));
+      });
     } catch(error) {
       const failure=classifyKnowledgeFailure(error,stage,stage==="index_write"?"knowledge_index_write_failed":
         stage==="secret_check"?"query_rejected_by_secret_safety":"embedding_request_failed");
@@ -210,14 +224,29 @@ export class KnowledgeSearchIndex {
       retryAt: counts?.retry_at ? new Date(counts.retry_at).toISOString() : null };
   }
 
-  private async semantic(revision: string | null, action: "status" | "refresh" | "rebuild") {
+  private async semantic(revision: string | null, action: "status" | "refresh" | "rebuild"):
+    Promise<{ status: KnowledgeIndexStatus; embedder?: KnowledgeEmbedder }> {
     const indexedRevision = await this.db.prepare("SELECT revision FROM knowledge_search_heads WHERE repository_scope=?")
       .bind(this.scope).first<string>("revision");
     const base = { revision, indexedRevision: indexedRevision ?? null, lexical: "available" as const };
     let configuration: KnowledgeIndexStatus["configuration"] = null;
     let failure: KnowledgeFailure | undefined;
     let vector: Awaited<ReturnType<KnowledgeSearchIndex["vectorState"]>>;
-    try { configuration = this.configuration(); } catch { /* The resolver reports invalid configuration. */ }
+    try {
+      const state = await this.settings?.();
+      if (state) {
+        configuration = state.configuration;
+        if (state.invalid) throw new Error("embedding_configuration_invalid");
+        if (!state.enabled) return { status: {
+          ...base, ...await this.counts(), configuration, semantic: "embedding_disabled" as const,
+        }, embedder: undefined };
+      }
+    } catch (error) {
+      failure = classifyKnowledgeFailure(error, "embedding_configuration", "embedding_configuration_invalid");
+      return { status: {
+        ...base, ...await this.counts(), configuration, semantic: "embedding_unavailable" as const, failure,
+      }, embedder: undefined };
+    }
     try { vector = await this.vectorState(action !== "status"); }
     catch (error) { vector = { state: "pgvector_inaccessible", initialized: false };
      failure=classifyKnowledgeFailure(error,"vector_readiness","knowledge_index_query_failed"); }
@@ -230,8 +259,10 @@ export class KnowledgeSearchIndex {
       if (!(embedder = await this.resolveEmbedder())) mode = "embedding_not_configured";
       else {
         if (configuration) configuration = { ...configuration, provider: embedder.provider };
-        if (action === "rebuild") await this.db.prepare("DELETE FROM knowledge_embeddings WHERE repository_scope=?").bind(this.scope).run();
-        if(action!=="status")failure=await this.indexBatch(embedder);
+        if(action!=="status")failure=await this.indexBatch(embedder, action === "rebuild");
+        if (embedder.current && !await embedder.current(this.db)) {
+          return { status: { ...base, ...await this.counts(), configuration, semantic: "index_incomplete" as const }, embedder: undefined };
+        }
         const counts = await this.counts(vector.initialized ? embedder.key : undefined);
         mode = failure || counts.failed > 0 ? "embedding_unavailable"
           : vector.initialized && revision && revision === indexedRevision && counts.chunks === counts.embedded ? "ready" : "index_incomplete";
@@ -289,7 +320,8 @@ export class KnowledgeSearchIndex {
           assertNoSecrets(text);
           reason = "embedding_request_failed";
           const [embedding] = await indexed.embedder.embed([text]);
-          vector = JSON.stringify(embedding);
+          if (!indexed.embedder.current || await indexed.embedder.current(this.db)) vector = JSON.stringify(embedding);
+          else mode = "index_incomplete";
           reason = undefined;
         } catch(error) {
           mode = "embedding_unavailable";

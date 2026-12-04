@@ -159,23 +159,29 @@ export async function listWorkflowConnectionDescriptors(snapshot:CodexRunnerSnap
 export async function listWorkflowConnectionIdentityDescriptors(access:RepositoryAccessContext){const providers=await getWorkflowProviderConnectionStore(access).then(store=>store.listSafeDescriptors());return assertUniqueConnectionDescriptors([...listConnectionDescriptors(),...providers]);}
 export async function validateCodexRunnerAgentOptions(options:unknown,repositoryId:number){const {validateCodexRunnerOptionsAgainstSnapshot}=await import("./codex-runner-agent-options.ts");return validateCodexRunnerOptionsAgainstSnapshot(options,await readCodexRunnerCatalog(repositoryId))}
 
+export async function hasRepositoryPermission(repositoryId: number, actorId: number,
+ role: import("../adt-runtime/src/tool-permissions-contract.ts").ToolPermission): Promise<boolean> {
+ return (await workflowRuntimeCommand({ operation: "permissions.check", repositoryId, actorId, role })) === true;
+}
+
 export async function getMcpPolicyAuthority(repositoryId:number):Promise<McpPolicyAuthority>{
- const command=<T>(method:Extract<RuntimeControlCommand,{operation:"policy"}>["method"],...args:unknown[])=>
-  workflowRuntimeCommand<T>({operation:"policy",method,repositoryId,arguments:args});
+ const command=<T>(method:Extract<RuntimeControlCommand,{operation:"policy"}>["method"],
+  args: unknown[], auth?: { actorId?: number; requiresPolicy?: boolean }) =>
+  workflowRuntimeCommand<T>({operation:"policy",method,repositoryId,arguments:args,...auth});
  return {
-  attestation:async id=>await command<Awaited<ReturnType<McpPolicyAuthority["attestation"]>>|null>("attestation",id)??undefined,
-  head:async(_repo,id)=>await command<Awaited<ReturnType<McpPolicyAuthority["head"]>>|null>("head",id)??undefined,
-  verify:(_repo,definition)=>command("verify",definition),
-  verifyFrozen:(_repo,item,current)=>command("verifyFrozen",item,current),
-  begin:(_repo,id,head,recover)=>command("begin",id,head??null,recover??false),
-  publish:(_repo,definition,_vault,context,mutationId)=>command("publish",definition,context.actor,mutationId),
-  settle:(_repo,id,mutationId,old,restore)=>command("settle",id,mutationId,old??null,restore),
-  inspect:(_repo,definition)=>command("inspect",definition),
+  attestation:async id=>await command<Awaited<ReturnType<McpPolicyAuthority["attestation"]>>|null>("attestation",[id])??undefined,
+  head:async(_repo,id)=>await command<Awaited<ReturnType<McpPolicyAuthority["head"]>>|null>("head",[id])??undefined,
+  verify:(_repo,definition)=>command("verify",[definition]),
+  verifyFrozen:(_repo,item,current)=>command("verifyFrozen",[item,current]),
+  begin:(_repo,id,head,recover,actorId,requiresPolicy)=>command("begin",[id,head??null,recover??false],{actorId,requiresPolicy}),
+  publish:(_repo,definition,_vault,context,mutationId)=>command("publish",[definition,context.actor,mutationId],{actorId:context.actorId}),
+  settle:(_repo,id,mutationId,old,restore)=>command("settle",[id,mutationId,old??null,restore]),
+  inspect:(_repo,definition)=>command("inspect",[definition]),
  };
 }
-export async function getMcpPolicyContext(actor:string,repositoryId:number):Promise<McpPolicyContext>{
- const env=await getWorkflowEnvironment();
- return {authority:await getMcpPolicyAuthority(repositoryId),actor,environment:env as unknown as Record<string,string|undefined>};
+export async function getMcpPolicyContext(actor:string,repositoryId:number,actorId:number):Promise<McpPolicyContext>{
+ const administrator=await hasRepositoryPermission(repositoryId,actorId,"policy_admin");
+ return {authority:await getMcpPolicyAuthority(repositoryId),actor,actorId,administrator};
 }
 export async function safePolicyMcp(repositoryId:number,value:{definition:import("./tool-definitions.ts").McpServerDefinition;fileSha:string}){
  const {safeVersionedMcp}=await import("./mcp-tool-service.ts");

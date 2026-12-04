@@ -15,12 +15,12 @@ Current deployment invariants:
 - PostgreSQL data and Runtime key material use separate persistent storage.
 - The Runtime key directory is writable only by the Runtime service identity and supports durable atomic filesystem operations.
 - Runtime receives only the service credentials it needs: Worker/Runtime authentication, PostgreSQL access, and Codex Runner service credentials where Runner integration is enabled.
-- Delegated tool-policy roles are configured explicitly; repository access alone does not imply policy-administrator, approver, or reconciliation authority.
+- Delegated permissions are configured in ADT Settings and require current repository access.
 - Private provider/tool/infrastructure services remain reachable from the Runtime/private-service boundary rather than being exposed to the Cloudflare Worker.
 
 For a direct Runner connection, use the existing overlay shared by Runtime and Runner Controller. [Runtime-to-Runner Swarm setup](runtime-runner-swarm.md)
 
-The committed stack examples remain authoritative for exact variable names, secret mounts, storage drivers, healthchecks, network names, and resource settings.
+See the [ADT configuration reference](adt-configuration.md) for deployment settings, default mounts, and the application settings upgrade.
 
 ## Deploy and verify
 
@@ -139,21 +139,10 @@ CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
 
 Deploy Runtime before the Worker. Runtime creates the disposable embedding table on authorised refresh or rebuild. Required database migrations apply on installations with and without pgvector. The signed readiness response and the `runtime_started` log use the same Runtime release number. The log also includes the build SHA.
 
-Configure these optional Runtime settings for the published knowledge index.
+Configure semantic indexing in **Settings → Knowledge indexing**. Use a repository Connection with embedding capability, a verified model and matching dimensions. ADT verifies the selected provider before enabling a changed configuration. Ollama uses the operator-approved endpoint for either the native or OpenAI-compatible embedding protocol.
 
-| Setting | Value |
-| --- | --- |
-| `ADT_RUNTIME_EMBEDDING_CONNECTION` | ID of an authorised OpenAI or Ollama Connection |
-| `ADT_RUNTIME_EMBEDDING_MODEL` | Embedding model on that Connection |
-| `ADT_RUNTIME_EMBEDDING_DIMENSIONS` | Expected model dimensions, from 1 through 4096 |
-| `ADT_RUNTIME_EMBEDDING_BATCH_SIZE` | Chunks per request, from 1 through 8. Defaults to 4 |
-| `ADT_RUNTIME_EMBEDDING_PROTOCOL` | Use `native` for the Ollama embedding endpoint or `openai-compatible` for that same authorised origin's compatible endpoint |
-| `ADT_RUNTIME_EMBEDDING_TIMEOUT_MS` | Provider deadline, from 500 through 10,000 milliseconds. Defaults to 5,000 |
+Open **Diagnostics & maintenance → Knowledge retrieval** or **Advisor → Knowledge** to inspect readiness and progress. Missing extension support, unavailable provider configuration, disabled indexing, and incomplete indexing leave lexical retrieval available.
 
-OpenAI uses the OpenAI embeddings endpoint on the Connection's fixed trusted origin. Ollama uses the existing Runtime allowlist and an embedding-capable model. Runtime uses a separately selected embedding model and the Connection's existing vault authentication. Confirm the configured dimensions with the provider. Queries and chunks use bounded inputs, and ADT labels lexical results when the selected embedding capability is unavailable.
+Knowledge index maintainers can run **Refresh index** to process a bounded batch. **Rebuild index** resets the derived vectors for the current configuration. Settings changes select an independent semantic index identity. The Git documents and lexical index remain available while new vectors are built.
 
-Open **Diagnostics & maintenance → Knowledge retrieval** or **Advisor → Knowledge** to inspect capability and progress. Missing binaries, a disabled extension, inaccessible extension objects, incomplete provider configuration and indexing failures leave ordinary ADT functionality and lexical retrieval available. Ask a database administrator to correct extension schema and access problems. Runtime uses its existing limited database role and can use the public extension types and functions when granted the required privileges.
-
-As a policy administrator, run **Refresh index** until the embedded count matches the current chunk count. Each refresh advances a bounded batch and keeps completed embeddings. The configured Connection, model, dimensions, failure count and retry eligibility appear in the panel. Changing embedding configuration starts a new indexed set. **Rebuild index** replaces the derived vectors and is useful for a deliberate rebuild. Both actions check the current Git branch. Search resolves supersession directly from Git even while semantic indexing is incomplete.
-
-For recovery, keep the Git repository and required Runtime schema. The derived search and embedding tables can be rebuilt from the published knowledge. Restore PostgreSQL with a compatible extension and the matching Runtime key directory. If rolling back across Runtime migration revisions, follow the matched database and key restore procedure above. Removing the embedding settings keeps lexical search available.
+For recovery, restore PostgreSQL with a compatible extension and the matching Runtime key directory. The derived search and embedding data can be rebuilt from the published Git knowledge. [Migration and operator configuration](adt-configuration.md)
