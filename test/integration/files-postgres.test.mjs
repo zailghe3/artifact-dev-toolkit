@@ -67,7 +67,10 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
   const keys = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" },
     publicKeyEncoding: { type: "spki", format: "pem" } });
   const authSecret = "adt-test-files-binary-transport-secret";
-  const env = { ADT_RUNTIME_AUTH_SECRET: authSecret, ADT_RUNTIME_WRAPPING_PUBLIC_KEY: keys.publicKey, WORKFLOW_ENABLE_DETERMINISTIC_TEST_CONNECTION: "true" };
+  const recoveryActorId = 999;
+  const env = { ADT_RUNTIME_AUTH_SECRET: authSecret, ADT_RUNTIME_WRAPPING_PUBLIC_KEY: keys.publicKey,
+    ADT_PERMISSION_RECOVERY_ADMINISTRATORS: `${scope.repositoryId}:${recoveryActorId}`,
+    WORKFLOW_ENABLE_DETERMINISTIC_TEST_CONNECTION: "true" };
   const advisorInputs = [];
   const provider = async (url, init) => {
     assert.equal(new URL(url).pathname, "/v1/chat/completions");
@@ -87,9 +90,11 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
   async function start(configuration = storageConfiguration()) {
     storage = configuration.adapter;
     service = new FileService(pool, configuration);
-    application = createRuntimeApplication({ pool, ...installation, env, files: service, providerFetcher: provider });
+    application = createRuntimeApplication({ pool, ...installation, env, files: service, providerFetcher: provider,
+      permissionFetcher: async () => Response.json({ id: scope.actorId, login: "fixture-user" }) });
     runtime = await createRuntimeServer({ files: service, host: "127.0.0.1", port: 0, authSecret, privateKeyPem: keys.privateKey,
-      revision: "files-integration", providerHttp: { fetcher: provider }, control: application.store, recordManagementNonce: (nonce, time) => recordManagementNonce(pool, nonce, time), logger() {} });
+      revision: "files-integration", canOperateFiles: (repositoryId, actorId) => application.hasPermission(repositoryId, actorId, "operator"),
+      providerHttp: { fetcher: provider }, control: application.store, recordManagementNonce: (nonce, time) => recordManagementNonce(pool, nonce, time), logger() {} });
     await runtime.listen();
     config = { baseUrl: `http://127.0.0.1:${runtime.server.address().port}`, authSecret };
     env.ADT_RUNTIME_BASE_URL = config.baseUrl;
@@ -117,6 +122,10 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
   const checked = async response => { assert.equal(response.status, 200, JSON.stringify(await response.clone().json())); return response.json(); };
 
   assert.equal((await checked(await command({ action: "readiness" }))).state, "bucket_accessible");
+  assert.equal((await command({ action: "validate" })).status, 403);
+  await runtimeControl(config, { operation: "permissions", repositoryId: scope.repositoryId, actorId: recoveryActorId,
+    change: { subject: { login: "fixture-user" }, role: "operator", granted: true } });
+  assert.equal((await command({ action: "reconcile" }, { ...scope, actorId: 111 })).status, 403);
   assert.deepEqual(await checked(await command({ action: "validate" })), { state: "operational" });
   assert.equal((await fetch(config.baseUrl + "/v1/files", { method: "POST" })).status, 401);
 
