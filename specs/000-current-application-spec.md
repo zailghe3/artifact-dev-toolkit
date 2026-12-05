@@ -26,7 +26,7 @@
 
 - Repository permission assignments follow verified GitHub identities and require current repository access.
 - Tool approval, reconciliation, tool policy administration, and knowledge index maintenance are independently assignable. Permission administration does not imply an operational capability.
-- Infrastructure-controlled recovery identities can delegate permission administration. Delegated administrators cannot alter recovery identities or their own permissions.
+- Infrastructure-controlled recovery identities can delegate permission administration and explicitly grant or revoke their own operational capabilities. Delegated administrators cannot alter recovery identities or their own permissions.
 
 ## 3. Artifact Library
 

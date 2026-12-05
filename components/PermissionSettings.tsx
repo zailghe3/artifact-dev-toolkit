@@ -19,18 +19,19 @@ const labels: Record<ToolPermission, string> = {
   permission_admin: "Permission administration",
 };
 
-export function PermissionSettings() {
+export function PermissionSettings({ actor }: { actor: { githubId: number; login: string } }) {
   const [record, setRecord] = useState<z.infer<typeof recordSchema>>();
   const [login, setLogin] = useState("");
   const [role, setRole] = useState<ToolPermission>("approver");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     void apiRequest("/api/settings/permissions", { signal: controller.signal }, undefined, { schema: recordSchema }).then(setRecord)
       .catch(value => { if (!controller.signal.aborted) setError(apiErrorMessage(value, "Permission settings are unavailable.")); });
     return () => controller.abort();
-  }, []);
+  }, [loadAttempt]);
 
   async function edit(change: ToolPermissionEdit) {
     if (pending || !record?.canManage) return;
@@ -51,12 +52,21 @@ export function PermissionSettings() {
     void edit({ subject: { login }, role, granted: true });
   }
 
+  const administrators = new Set(record?.grants.filter(grant => grant.role === "permission_admin").map(grant => grant.githubId));
+
   return <section id="permissions" className="adt-panel scroll-mt-20">
     <h2 className="text-lg font-semibold">Repository permissions</h2>
     {error && <p role="alert" className="mt-2 text-sm">{error}</p>}
+    {!record && error && <button type="button" className={buttonStyles.secondary + " mt-2"} onClick={() => {
+      setError("");
+      setLoadAttempt(attempt => attempt + 1);
+    }}>Retry loading permissions</button>}
     {!record && !error && <p role="status" className="mt-2 text-sm">Loading permissions…</p>}
     {record && !record.canManage && <p className="mt-2 text-sm">A permission administrator can view and change assignments for this repository.</p>}
     {record?.canManage && <div className="mt-3 grid gap-4 text-sm">
+      <p className="text-muted-foreground">{record.recovery
+        ? "Your infrastructure recovery access lets you assign operational capabilities to yourself and delegate permission administration to others."
+        : "You can manage operational capabilities for other users. Your own assignments and those of permission administrators require a recovery administrator."}</p>
       <form onSubmit={grant} className="flex flex-wrap items-end gap-2">
         <label className="grid gap-1">GitHub username
           <input className="rounded border bg-background p-2" value={login} required maxLength={39} onChange={event => setLogin(event.target.value)} />
@@ -68,12 +78,15 @@ export function PermissionSettings() {
               .map(value => <option key={value} value={value}>{labels[value]}</option>)}
           </select>
         </label>
+        {record.recovery && role !== "permission_admin" && <button type="button" className={buttonStyles.secondary}
+          disabled={pending} onClick={() => setLogin(actor.login)}>Use my GitHub username</button>}
         <button type="submit" className={buttonStyles.primary} disabled={pending}>Grant permission</button>
       </form>
       {record.grants.length ? <ul className="grid gap-2">{record.grants.map(grant => <li key={`${grant.githubId}:${grant.role}`}
         className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
         <span><strong>{grant.login}</strong> (GitHub ID {grant.githubId}) · {labels[grant.role]}</span>
-        {(grant.role !== "permission_admin" || record.recovery) && <button type="button" className={buttonStyles.secondary}
+        {(grant.githubId === actor.githubId ? record.recovery && grant.role !== "permission_admin"
+          : record.recovery || !administrators.has(grant.githubId)) && <button type="button" className={buttonStyles.secondary}
           aria-label={`Revoke ${labels[grant.role]} from ${grant.login}`} disabled={pending}
           onClick={() => void edit({ subject: { githubId: grant.githubId }, role: grant.role, granted: false })}>Revoke</button>}
       </li>)}</ul> : <p>No permissions have been assigned.</p>}

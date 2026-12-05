@@ -38,12 +38,14 @@ export class ToolPermissionStore {
   private async resolve(login: string) {
     const url = `https://api.github.com/users/${encodeURIComponent(githubLoginSchema.parse(login))}`;
     const response = await this.fetcher(url, { headers: { accept: "application/vnd.github+json",
-      "user-agent": "artifact-dev-toolkit" }, redirect: "error", signal: AbortSignal.timeout(4_000) });
+      "user-agent": "artifact-dev-toolkit" }, redirect: "error", signal: AbortSignal.timeout(4_000) })
+      .catch(() => { throw new Error("permission_identity_unavailable"); });
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
       throw new Error(response.status === 404 ? "permission_identity_unknown" : "permission_identity_unavailable");
     }
-    const identity = identitySchema.parse(await response.json());
+    const identity = identitySchema.safeParse(await response.json().catch(() => undefined)).data;
+    if (!identity) throw new Error("permission_identity_unavailable");
     if (identity.login.toLowerCase() !== login.toLowerCase()) throw new Error("permission_identity_unknown");
     return identity;
   }
@@ -70,7 +72,8 @@ export class ToolPermissionStore {
       }
     } catch (error) {
       if (await initialized()) return;
-      throw new Error("permission_migration_unavailable", { cause: error });
+      throw new Error(error instanceof Error && error.message === "permission_identity_unknown"
+        ? "permission_migration_identity_unknown" : "permission_migration_unavailable");
     }
     await this.db.transaction(async tx => {
       const created = await tx.prepare(`INSERT INTO tool_permission_initializations (repository_id)
@@ -89,15 +92,12 @@ export class ToolPermissionStore {
     if (!githubId) return false;
     if (role === "permission_admin" && this.recoveryAdmins().includes(githubId)) return true;
     if (!tx) await this.initialize();
-    if (!tx) await this.initialize();
-    return Boolean(await (tx ?? this.db).prepare(`SELECT 1 FROM tool_permission_grants
-      WHERE repository_id=? AND github_id=? AND role=?`).bind(this.repositoryId, githubId, role).first());
+    return this.hasGrant(githubId, role, tx ?? this.db);
   }
 
-  async legacyIdentity(login: string) {
-    await this.initialize();
-    return await this.db.prepare("SELECT github_id FROM tool_permission_legacy_identities WHERE repository_id=? AND login=?")
-      .bind(this.repositoryId, login.toLowerCase()).first<number>("github_id") ?? undefined;
+  private async hasGrant(githubId: number, role: ToolPermission, database = this.db) {
+    return Boolean(await database.prepare(`SELECT 1 FROM tool_permission_grants
+      WHERE repository_id=? AND github_id=? AND role=?`).bind(this.repositoryId, githubId, role).first());
   }
 
   async hasApproved(approval: { decided_by_id?: number | null; decided_by: string | null }, tx?: PostgresWorkflowDatabase) {
@@ -113,10 +113,14 @@ export class ToolPermissionStore {
   }
 
   async inspect(actorId: number) {
-    const canManage = await this.has(actorId, "permission_admin");
-    const recovery = canManage && this.recoveryAdmins().includes(actorId);
-    if (!canManage) return { canManage, recovery, grants: [], audit: [] };
+    const recovery = this.recoveryAdmins().includes(actorId);
     await this.initialize();
+    return this.permissionView(actorId, recovery);
+  }
+
+  private async permissionView(actorId: number, recovery: boolean) {
+    const canManage = recovery || await this.hasGrant(actorId, "permission_admin");
+    if (!canManage) return { canManage, recovery, grants: [], audit: [] };
     const { results: grants } = await this.db.prepare(`SELECT github_id AS "githubId",login,role FROM tool_permission_grants
       WHERE repository_id=? ORDER BY login,github_id,role`).bind(this.repositoryId)
       .all<{ githubId: number; login: string; role: ToolPermission }>();
@@ -140,10 +144,9 @@ export class ToolPermissionStore {
 
   async edit(actorId: number, input: ToolPermissionEdit) {
     const recovery = this.recoveryAdmins().includes(actorId);
-    if ((!recovery && input.role === "permission_admin") || !await this.has(actorId, "permission_admin")) {
-      throw new Error("permission_denied");
-    }
+    if (!recovery && input.role === "permission_admin") throw new Error("permission_denied");
     await this.initialize();
+    if (!recovery && !await this.hasGrant(actorId, "permission_admin")) throw new Error("permission_denied");
     let id: number, login: string;
     if ("login" in input.subject) {
       const identity = await this.resolve(input.subject.login);
@@ -156,10 +159,12 @@ export class ToolPermissionStore {
         WHERE repository_id=? AND github_id=? AND role=?`).bind(this.repositoryId, id, input.role).first<string>("login") ?? String(id);
     }
     await this.db.transaction(async tx => {
-      if (id === actorId || !await this.has(actorId, "permission_admin", tx) ||
-        (!recovery && await this.has(id, "permission_admin", tx))) throw new Error("permission_denied");
+      if ((id === actorId && (!recovery || input.role === "permission_admin")) ||
+        (!recovery && (!await this.hasGrant(actorId, "permission_admin", tx) || await this.has(id, "permission_admin", tx)))) {
+        throw new Error("permission_denied");
+      }
       await this.write(tx, id, login, input.role, input.granted, actorId);
     });
-    return this.inspect(actorId);
+    return this.permissionView(actorId, recovery);
   }
 }

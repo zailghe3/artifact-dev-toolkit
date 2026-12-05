@@ -189,7 +189,7 @@ async function AdvisorConfiguration({ access }: { access: RepositoryAccessContex
 }
 
 export default async function SettingsPage() {
-  const { access } = await requireRepositoryAccess("/settings");
+  const { access, session } = await requireRepositoryAccess("/settings");
   return <>
     <PageHeader title="Settings" description="Application configuration."
       action={<Link className={buttonStyles.secondary} href="/advisor">Back to Advisor</Link>} />
@@ -201,6 +201,6 @@ export default async function SettingsPage() {
       </Suspense>
     </section>
     <KnowledgeSettings />
-    <PermissionSettings />
+    <PermissionSettings actor={{ githubId: session.githubId, login: session.login }} />
   </>;
 }

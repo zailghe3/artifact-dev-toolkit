@@ -40,7 +40,10 @@ test("role ports and container SQLite defaults leave local and integrated Runner
   const integrated = await loadConfiguration({ ...shared, CODEX_RUNNER_CONTAINER: "1" });
   assert.equal(integrated.sqliteHome, undefined);
   assert.equal(integrated.port, 8789);
-  assert.equal((await loadConfiguration({ ...executorEnv, PORT: "9770", CODEX_SQLITE_HOME: "/other/sqlite" })).sqliteHome, "/other/sqlite");
+  const overridden = await loadConfiguration({ ...executorEnv, PORT: "9770", CODEX_SQLITE_HOME: "/other/sqlite" });
+  assert.equal(overridden.port, 9770);
+  assert.equal(overridden.sqliteHome, "/other/sqlite");
+  assert.ok(executorCodexConfigOverrides({ CODEX_SQLITE_HOME: overridden.sqliteHome }).includes('sqlite_home="/other/sqlite"'));
   assert.equal((await loadConfiguration({ ...shared, PORT: "9870" })).port, 9870);
 });
 
