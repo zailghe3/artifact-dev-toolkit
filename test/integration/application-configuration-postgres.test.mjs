@@ -59,10 +59,10 @@ async function permissionBoundary(t, { repositoryId, actorId, env, permissionFet
   const require = installTsxHook();
   const { runtimeControl } = require("../lib/runtime-service-client.ts");
   const control = command => runtimeControl(config, { repositoryId, ...command });
-  const module = require("node:module"), original = module._load;
+  const Module = require("node:module"), original = Module._load;
   const routePath = require.resolve("../app/api/settings/permissions/route.ts");
   const current = { actorId, repositoryId };
-  module._load = function(request, ...args) {
+  Module._load = function(request, ...args) {
     if (request === "@/lib/auth") return {
       requireApiRepositoryAccess: async (_request, options) => {
         assert.equal(options.fresh, true);
@@ -74,7 +74,7 @@ async function permissionBoundary(t, { repositoryId, actorId, env, permissionFet
   };
   let route;
   try { route = require(routePath); }
-  finally { module._load = original; delete require.cache[routePath]; }
+  finally { Module._load = original; delete require.cache[routePath]; }
   const endpoint = "https://adt.example/api/settings/permissions";
   return {
     current, control,
