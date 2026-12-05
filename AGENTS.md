@@ -37,6 +37,15 @@ These instructions apply to Codex and other coding agents working in this reposi
 - Preserve explicit contracts, deterministic behaviour, least privilege, secure defaults, and clear failure modes.
 - Do not weaken tests, linting, type checking, build validation, workflow security, deployment checks, or security controls merely to make a change pass.
 
+## Configuration ownership
+
+- Introduce an environment variable only for a genuine deployment-specific requirement or justified operator override; prefer an internal constant for implementation details.
+- Keep service roles, URLs, transports, database and storage connectivity, infrastructure trust policy, and bootstrap/recovery authority deployment-managed.
+- Provide safe defaults for standard ports, filesystem paths, secret/config mount targets, and technical tuning. Keep recommended Compose files free of redundant defaults; validate supported explicit overrides.
+- Resolve required and optional secrets by standard mount convention where appropriate. Fail closed on missing required or invalid credentials and ambiguous explicit inputs. Preserve component and role isolation.
+- Manage functional and administrative settings through ADT and the appropriate durable store, without unnecessary redeployment. Preserve Git-backed definitions, vault-backed credentials, and independent infrastructure startup and recovery.
+- Maintain one authoritative source per setting. When changing configuration, check existing consumers, migration and recovery behaviour; update the relevant operator reference and deployment examples, and remove superseded declarations safely.
+
 ## Testing
 
 - Prefer tests of observable behaviour, stable contracts, security invariants, and externally meaningful state transitions over tests of implementation text or structure.
