@@ -1,6 +1,8 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { selectedAdvisorWorkflowId } from "@/adt-runtime/src/operational-settings-contract";
+import { KnowledgeSettings } from "@/components/KnowledgeSettings";
+import { PermissionSettings } from "@/components/PermissionSettings";
 import { AdvisorWorkflowSelector } from "@/components/AdvisorWorkflowSelector";
 import { ContentLoading } from "@/components/ContentLoading";
 import { PageHeader, buttonStyles } from "@/components/Ui";
@@ -187,7 +189,7 @@ async function AdvisorConfiguration({ access }: { access: RepositoryAccessContex
 }
 
 export default async function SettingsPage() {
-  const { access } = await requireRepositoryAccess("/settings");
+  const { access, session } = await requireRepositoryAccess("/settings");
   return <>
     <PageHeader title="Settings" description="Application configuration."
       action={<Link className={buttonStyles.secondary} href="/advisor">Back to Advisor</Link>} />
@@ -198,5 +200,7 @@ export default async function SettingsPage() {
         <AdvisorConfiguration access={access} />
       </Suspense>
     </section>
+    <KnowledgeSettings />
+    <PermissionSettings actor={{ githubId: session.githubId, login: session.login }} />
   </>;
 }

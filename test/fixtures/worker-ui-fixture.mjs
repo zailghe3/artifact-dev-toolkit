@@ -150,6 +150,10 @@ export async function createFixture(scriptPath, {
         call.runnerMethod = command.operation === 'runner' ? command.method : undefined;
         call.vaultMethod = command.operation === 'vault' ? command.method : undefined;
         const wire = result => Response.json({ protocolVersion: 'adt-runtime-v1', ok: true, result });
+        if (command.operation === 'permissions.check') {
+          call.permission = { repositoryId: command.repositoryId, actorId: command.actorId, role: command.role };
+          return wire(command.repositoryId === 42 && command.actorId === 123 && command.role === 'operator');
+        }
         if (command.operation === 'runs.list') return wire([]);
         if (command.operation === 'vault' && command.method === 'hasCredential') {
           return wire(advisor.credentialAvailable);

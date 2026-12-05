@@ -25,10 +25,15 @@ test("Worker review, managed publication and continuation, grounded read-only ve
   const pool = runtimePostgresPool({ connectionString: url });
   const directory = await mkdtemp(join(tmpdir(), "adt-advisor-lifecycle-"));
   const authSecret = "advisor-lifecycle-fixture-signing-key".repeat(2);
+  const reviewer = { githubId: 8, login: "reviewer" };
+  const operator = { githubId: 9, login: "operator" };
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048,
     privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
   const env = { ADT_RUNTIME_AUTH_SECRET: authSecret, ADT_RUNTIME_WRAPPING_PUBLIC_KEY: publicKey,
-    ADT_RUNTIME_WORKER_URL: "https://worker-fixture.example", ADT_TOOL_POLICY_ADMINS: "operator", SESSION_SECRET: authSecret,
+    ADT_RUNTIME_WORKER_URL: "https://worker-fixture.example", SESSION_SECRET: authSecret,
+    ADT_PERMISSION_RECOVERY_ADMINISTRATORS: `${context.repositoryId}:${operator.githubId}`,
+    ADT_RUNTIME_EMBEDDING_CONNECTION: "fixture", ADT_RUNTIME_EMBEDDING_MODEL: "text-embedding-3-small",
+    ADT_RUNTIME_EMBEDDING_DIMENSIONS: "1536",
     CODEX_RUNNER_BASE_URL: "https://runner-fixture.example", CODEX_RUNNER_ACCESS_CLIENT_ID: "test-id",
     CODEX_RUNNER_ACCESS_CLIENT_SECRET: "test-secret", CODEX_RUNNER_SHARED_SECRET: authSecret };
   const appEnv = { GITHUB_APP_ID: "1", GITHUB_APP_PRIVATE_KEY: privateKey, GITHUB_APP_CLIENT_ID: "test-client",
@@ -86,13 +91,13 @@ test("Worker review, managed publication and continuation, grounded read-only ve
   let verifierTurns = 0, forge = false, unavailablePull = false, unavailableDefinitions = false, continuation = true;
   const definitionWrites = new Map();
   const expiry = () => new Date(Date.now() + 60_000).toISOString();
-  let login = "reviewer";
+  let actor = reviewer;
   const token = { token: "fixture-token", expiresAt: expiry(), permissions: { contents: "read" } };
-  const access = { ...context, repo: context.repository, githubId: 8, login, ok: true, checkedAt: Date.now(),
+  const access = { ...context, ...reviewer, repo: context.repository, ok: true, checkedAt: Date.now(),
     installationCredentialProvider: async capability => ({ ...token, permissions: { contents: capability === "write" ? "write" : "read" } }) };
   const requireWorker = installTsxHook();
-  t.mock.method(requireWorker("../lib/auth.ts"), "requireApiRepositoryAccess", async () => ({ access: { ...access, login },
-    session: { id: "fixture-session", githubId: access.githubId, login } }));
+  t.mock.method(requireWorker("../lib/auth.ts"), "requireApiRepositoryAccess", async () => ({ access: { ...access, ...actor },
+    session: { id: "fixture-session", ...actor } }));
   const route = requireWorker("../app/api/advisor/improvements/route.ts");
   const indexRoute = requireWorker("../app/api/advisor/knowledge/index/route.ts");
   const resolveRun = requireWorker("../lib/workflow-run-admission.ts").resolveWorkflowRunSnapshot;
@@ -143,6 +148,7 @@ test("Worker review, managed publication and continuation, grounded read-only ve
       assert.fail(`Unexpected Runner operation ${method} ${path}`);
     }
     if (u.host !== "api.github.com") return previousFetch(input, init);
+    if (path === "/users/operator") return json({ id: operator.githubId, login: operator.login });
     if (/^\/app\/installations\/\d+\/access_tokens$/.test(path)) return json({ token: "installation-fixture", permissions: body.permissions, expires_at: expiry() });
     const managed = "/repos/acme/managed-code";
     const library = "/repos/acme/private";
@@ -277,9 +283,12 @@ test("Worker review, managed publication and continuation, grounded read-only ve
   assert.equal((await index()).value.semantic, "pgvector_binaries_missing");
   assert.equal((await index()).value.canMaintain, false);
   assert.equal((await index("refresh")).status, 403);
-  login = "operator";
+  actor = operator;
+  assert.equal((await index("refresh")).status, 403);
+  await command("permissions", { actorId: operator.githubId,
+    change: { subject: { login: operator.login }, role: "knowledge_maintainer", granted: true } });
   assert.equal((await index("refresh")).value.canMaintain, true);
-  login = "reviewer";
+  actor = reviewer;
   assert.equal((await index("rebuild")).status, 403);
 
   const snapshot = await resolveRun(access, { kind: "workflow", id: generator.id }, "Generate approved candidates", crypto.randomUUID());

@@ -29,6 +29,7 @@ container_name="adt-codex-runner-smoke-${GITHUB_RUN_ID:-local}-$$"
 codex_home_volume="${container_name}-codex-home"
 executor_codex_home_volume="${container_name}-executor-codex-home"
 executor_sqlite_home_volume="${container_name}-executor-sqlite-home"
+executor_sqlite_home=/data/codex-sqlite
 runner_state_volume="${container_name}-runner-state"
 repository_workspace_volume="${container_name}-repository-workspace"
 repository_state_volume="${container_name}-repository-state"
@@ -115,8 +116,7 @@ smoke_phase integrated-runner
 docker run -d --name "$container_name" --read-only \
   --cap-drop ALL --tmpfs /tmp:size=268435456,mode=1777 --tmpfs /run:size=16777216,mode=0755 \
   -p 127.0.0.1::8789 \
-  -e CODEX_RUNNER_SHARED_SECRET_FILE=/run/secrets/runner \
-  -v "$secret_file:/run/secrets/runner:ro" \
+  -v "$secret_file:/run/secrets/Codex_Runner_Shared_Secret:ro" \
   -v "$codex_home_volume:/data/codex" \
   -v "$runner_state_volume:/data/runner" "$image" >/dev/null
 
@@ -206,9 +206,11 @@ docker volume create "$executor_sqlite_home_volume" >/dev/null
 # /data itself remains read-only and the mounted SQLite home remains writable.
 docker run --rm -v "$executor_codex_home_volume:/data/codex" "$image" \
   sqlite3 /data/codex/legacy-smoke.sqlite 'CREATE TABLE smoke(value TEXT); INSERT INTO smoke VALUES("legacy");'
+legacy_checksum=$(docker run --rm -v "$executor_codex_home_volume:/data/codex:ro" "$image" \
+  sha256sum /data/codex/legacy-smoke.sqlite)
 openssl genpkey -algorithm ED25519 -out "$signing_key" >/dev/null 2>&1
 openssl pkey -in "$signing_key" -pubout -out "$verifying_key" >/dev/null 2>&1
-chmod 0444 "$verifying_key"
+chmod 0444 "$verifying_key" "$signing_key"
 
 # The third role uses the same read-only/cap-drop image, starts no Codex App
 # Server, owns only the workspace volume, and exposes only its internal health
@@ -217,6 +219,23 @@ cat >"$repository_environments" <<'JSON'
 {"schemaVersion":1,"environments":[{"key":"smoke","name":"Smoke","cwd":"/workspaces/smoke","enabled":true,"sandbox":"workspace-write","repository":{"managed":true,"owner":"example","repo":"smoke","baseBranch":"main"}}]}
 JSON
 chmod 0444 "$repository_environments"
+smoke_phase split-controller
+docker run -d --name "$container_name" --read-only --cap-drop ALL \
+  --tmpfs /tmp:size=16777216,mode=1777 --tmpfs /run:size=16777216,mode=0755 \
+  -p 127.0.0.1::8789 -e CODEX_RUNNER_ROLE=controller \
+  -v "$secret_file:/run/secrets/Codex_Runner_Shared_Secret:ro" \
+  -v "$signing_key:/run/secrets/Codex_Runner_Executor_Signing_Private_Key:ro" \
+  -v "$repository_environments:/run/config/codex-environments.json:ro" \
+  -v "$runner_state_volume:/data/runner" "$image" >/dev/null
+controller_port=$(docker port "$container_name" 8789/tcp | sed -nE 's/^.*:([0-9]+)$/\1/p')
+for _attempt in {1..20}; do
+  if curl --fail --silent --max-time 2 "http://127.0.0.1:$controller_port/health" >/dev/null; then
+    break
+  fi
+  sleep 1
+done
+curl --fail --silent --max-time 2 "http://127.0.0.1:$controller_port/health" >/dev/null
+docker rm -f "$container_name" >/dev/null
 smoke_phase repository-manager
 docker volume create "$repository_workspace_volume" >/dev/null
 docker volume create "$repository_state_volume" >/dev/null
@@ -229,11 +248,8 @@ docker run --rm --read-only --cap-drop ALL \
   sh -c 'test "$(id -un)" = node && mkdir /workspaces/smoke && touch /workspaces/.writable /data/repositories/.writable && rm /workspaces/.writable /data/repositories/.writable'
 docker run -d --name "$container_name" --read-only --cap-drop ALL \
   --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16777216,mode=1777 --tmpfs /run:size=16777216,mode=0755 \
-  -p 127.0.0.1::8791 -e CODEX_RUNNER_ROLE=repository-manager -e PORT=8791 \
-  -e CODEX_RUNNER_EXECUTOR_VERIFYING_PUBLIC_KEY_FILE=/run/config/executor-verifying-public-key.pem \
-  -e CODEX_RUNNER_ENVIRONMENTS_FILE=/run/config/environments.json -e CODEX_RUNNER_WORKSPACE_ROOT=/workspaces \
-  -e CODEX_RUNNER_REPOSITORY_STATE_ROOT=/data/repositories \
-  -v "$verifying_key:/run/config/executor-verifying-public-key.pem:ro" -v "$repository_environments:/run/config/environments.json:ro" \
+  -p 127.0.0.1::8791 -e CODEX_RUNNER_ROLE=repository-manager \
+  -v "$verifying_key:/run/config/executor-verifying-public-key.pem:ro" -v "$repository_environments:/run/config/codex-environments.json:ro" \
   -v "$repository_workspace_volume:/workspaces" -v "$repository_state_volume:/data/repositories" "$image" >/dev/null
 repository_port=$(docker port "$container_name" 8791/tcp | sed -nE 's/^.*:([0-9]+)$/\1/p')
 if [[ -z "$repository_port" ]]; then
@@ -275,13 +291,11 @@ smoke_phase executor
 docker run -d --name "$container_name" --read-only \
   --cap-drop ALL --tmpfs /tmp:size=268435456,mode=1777 --tmpfs /run:size=16777216,mode=0755 \
   -p 127.0.0.1::8790 \
-  -e CODEX_RUNNER_ROLE=executor -e PORT=8790 \
-  -e CODEX_RUNNER_EXECUTOR_VERIFYING_PUBLIC_KEY_FILE=/run/config/executor-verifying-public-key.pem \
-  -e CODEX_RUNNER_WORKSPACE_ROOT=/workspaces -e CODEX_SQLITE_HOME=/data/codex-sqlite \
+  -e CODEX_RUNNER_ROLE=executor \
   -e HTTP_PROXY=http://127.0.0.1:9 -e HTTPS_PROXY=http://127.0.0.1:9 -e ALL_PROXY=http://127.0.0.1:9 \
   -e NO_PROXY=localhost,127.0.0.1,codex-runner-controller,codex-runner-executor \
   -v "$verifying_key:/run/config/executor-verifying-public-key.pem:ro" \
-  -v "$executor_codex_home_volume:/data/codex" -v "$executor_sqlite_home_volume:/data/codex-sqlite" \
+  -v "$executor_codex_home_volume:/data/codex" -v "$executor_sqlite_home_volume:$executor_sqlite_home" \
   -v "$repository_workspace_volume:/workspaces" "$image" >/dev/null
 
 # Executor receives the shared mutable task checkout volume, but never the
@@ -352,18 +366,23 @@ if [[ "$executor_ready" != true ]]; then
   exit 1
 fi
 if ! docker exec "$container_name" sh -c '
-  test "$CODEX_HOME" = /data/codex && test "$CODEX_SQLITE_HOME" = /data/codex-sqlite && test "$CODEX_HOME" != "$CODEX_SQLITE_HOME" &&
-  test -w "$CODEX_SQLITE_HOME" && find "$CODEX_SQLITE_HOME" -maxdepth 1 -type f -name "*.sqlite" -print -quit | grep -q . &&
-  test -f "$CODEX_HOME/legacy-smoke.sqlite" && test -f "$CODEX_SQLITE_HOME/legacy-smoke.sqlite" &&
+  sqlite_home=$1
+  test "$CODEX_HOME" = /data/codex && test "$CODEX_HOME" != "$sqlite_home" &&
+  test -w "$sqlite_home" && test -f "$CODEX_HOME/legacy-smoke.sqlite" && test -f "$sqlite_home/legacy-smoke.sqlite" &&
+  find "$sqlite_home" -maxdepth 1 -type f -name "*.sqlite" ! -name legacy-smoke.sqlite -print -quit | grep -q . &&
   test -s "$CODEX_HOME/installation_id" && test -r "$CODEX_HOME/installation_id" && test -w "$CODEX_HOME/installation_id" && test -w "$CODEX_HOME" &&
   test ! -w / && test ! -w /data && test "$(stat -c %a /tmp)" = 1777 && test "$(stat -c %a /run)" = 755 &&
   test "$(stat -f -c %T /tmp)" = tmpfs && test "$(stat -f -c %T /run)" = tmpfs
-'; then
-  echo "Executor Codex App Server cannot use its writable CODEX_HOME." >&2
+' sh "$executor_sqlite_home"; then
+  echo "Executor Codex home, separate SQLite storage, or filesystem isolation check failed." >&2
   exit 1
 fi
+installation_checksum=$(docker exec "$container_name" sha256sum /data/codex/installation_id)
 
 smoke_phase executor-storage
+storage_response=$(signed_executor_request GET /internal/v1/sqlite-storage)
+jq -e '.status | .separateSqliteHomeConfigured and .sqliteHomeReadable and .sqliteHomeWritable and .retention == 14' \
+  >/dev/null <<< "$storage_response"
 backup_response=$(signed_executor_request POST /internal/v1/sqlite-storage/backups)
 backup_id=$(jq -er '.backup.backupId | select(test("^b-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}$"))' <<< "$backup_response")
 if ! docker exec "$container_name" sh -c "
@@ -378,6 +397,8 @@ if ! docker exec "$container_name" sh -c "
   echo "Executor manual backup did not produce a cold verified backup set." >&2
   exit 1
 fi
+# Change only the bootstrapped copy so the restore must actually recover the backed-up value.
+docker exec "$container_name" sqlite3 "$executor_sqlite_home/legacy-smoke.sqlite" 'UPDATE smoke SET value="after-backup";'
 restore_body=$(jq -cn --arg backupId "$backup_id" '{backupId:$backupId}')
 restore_response=$(signed_executor_request POST /internal/v1/sqlite-storage/restore "$restore_body")
 if ! jq -e --arg id "$backup_id" '.backupId == $id and .rollbackOccurred == false' >/dev/null <<< "$restore_response"; then
@@ -386,10 +407,16 @@ if ! jq -e --arg id "$backup_id" '.backupId == $id and .rollbackOccurred == fals
 fi
 post_restore_status=$(signed_executor_request GET /internal/v1/status)
 if ! jq -e '.healthy == true' >/dev/null <<< "$post_restore_status" || ! docker exec "$container_name" sh -c '
-  test -f "$CODEX_HOME/legacy-smoke.sqlite" && test -f "$CODEX_SQLITE_HOME/legacy-smoke.sqlite" &&
-  ! find "$CODEX_SQLITE_HOME" -mindepth 1 -maxdepth 1 -type d -name ".adt-*" -print -quit | grep -q .
-'; then
-  echo "Executor restore did not recover readiness or clean local staging." >&2
+  sqlite_home=$1
+  test "$(sqlite3 -readonly "$sqlite_home/legacy-smoke.sqlite" "SELECT value FROM smoke;")" = legacy &&
+  ! find "$sqlite_home" -mindepth 1 -maxdepth 1 -type d -name ".adt-*" -print -quit | grep -q .
+' sh "$executor_sqlite_home"; then
+  echo "Executor restore did not recover readiness, restore the database, or clean local staging." >&2
+  exit 1
+fi
+if [[ $(docker exec "$container_name" sha256sum /data/codex/legacy-smoke.sqlite) != "$legacy_checksum" ||
+      $(docker exec "$container_name" sha256sum /data/codex/installation_id) != "$installation_checksum" ]]; then
+  echo "Executor storage operations changed the legacy source or its Codex installation identity." >&2
   exit 1
 fi
 smoke_phase complete

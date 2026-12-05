@@ -40,14 +40,15 @@ import {acquireAdrianExecutionLease,AdrianExecutionLeaseUnavailableError,AdrianS
 import {ADRIAN_TEST_LOGIN_TIMEOUT_MS,ADRIAN_TEST_TOTAL_TIMEOUT_MS,probeAdrianControlChannel,type AdrianCommissioningResult} from "./adrian-commissioning.js";
 import {RUNTIME_RELEASE} from "./release.js";
 import {AdrianLocalLifecycleError,withAdrianLocalLog} from "./adrian-local-log.js";
-import {REDEPLOY_CAPABILITY,REDEPLOY_PATH,redeployAvailable,requestRedeploy,type RedeployConfiguration} from "./redeploy.js";
+import { optionalSecretValue, SecretConfigurationError } from "./deployment-secrets.js";
+import {REDEPLOY_CAPABILITY,REDEPLOY_PATH,redeployAvailable,requestRedeploy,validRedeployUrl,type RedeployConfiguration} from "./redeploy.js";
 
 export const RUNTIME_INBOUND_REQUEST_TIMEOUT_MS=60_000,RUNTIME_HEADERS_TIMEOUT_MS=10_000,RUNTIME_EXECUTION_RESPONSE_TIMEOUT_MS=150_000;
 type Logger=(event:Record<string,unknown>)=>void;
 export type AdrianRuntimeLifecycle=Pick<typeof adrian,"init"|"shutdown"|"getHandler"|"getWebSocketClient">;
-type RuntimeApplication={store(command:RuntimeControlCommand,requestId?:string):Promise<unknown>;start():void;stop():Promise<void>};
+type RuntimeApplication={hasPermission(repositoryId:number,actorId:number,role:"operator"):Promise<boolean>;store(command:RuntimeControlCommand,requestId?:string):Promise<unknown>;start():void;stop():Promise<void>};
 type ApplicationFactory=(options:{pool:Pool;files:FileService;rootKey:RuntimeRootKey;activeKeyVersion:number;env:Record<string,string|undefined>;onError(stage:string,evidence?:{runId?:string;cause?:string}):void})=>RuntimeApplication;
-type Options={files?:FileService;responseStreams?:ResponseStreams;control?:RuntimeApplication["store"];recordManagementNonce?:(nonce:string,timestamp:number)=>Promise<boolean>;operateSettings?:(command:OperationalSettingsCommand)=>Promise<unknown>;operationalDatabaseReady?:()=>Promise<boolean>;ollamaAllowedBaseUrls?:string;host:string;port:number;authSecret:string;privateKeyPem:string;revision:string;factories?:Partial<Factories>;providerHttp?:ProviderHttpDependencies;mcpFetcher?:NetworkFetch;mcpResolver?:McpNetworkDependencies["resolve"];redeployFetcher?:typeof fetch;redeploy?:RedeployConfiguration;now?:()=>number;logger?:Logger;adrianRuntime?:AdrianRuntimeLifecycle;adrianProbe?:typeof probeAdrianControlChannel};
+type Options={files?:FileService;canOperateFiles?:(repositoryId:number,actorId:number)=>Promise<boolean>;responseStreams?:ResponseStreams;control?:RuntimeApplication["store"];recordManagementNonce?:(nonce:string,timestamp:number)=>Promise<boolean>;operateSettings?:(command:OperationalSettingsCommand)=>Promise<unknown>;operationalDatabaseReady?:()=>Promise<boolean>;ollamaAllowedBaseUrls?:string;host:string;port:number;authSecret:string;privateKeyPem:string;revision:string;factories?:Partial<Factories>;providerHttp?:ProviderHttpDependencies;mcpFetcher?:NetworkFetch;mcpResolver?:McpNetworkDependencies["resolve"];redeployFetcher?:typeof fetch;redeploy?:RedeployConfiguration;now?:()=>number;logger?:Logger;adrianRuntime?:AdrianRuntimeLifecycle;adrianProbe?:typeof probeAdrianControlChannel};
 type ErrorCode="runtime_authentication_failed"|"invalid_request"|"credential_invalid"|"unsupported_operation"|"protocol_incompatible"|"capability_unavailable"|"runtime_unavailable"|"execution_failed"|"adrian_initialization_failed"|"adrian_policy_unavailable";
 const safe=(res:ServerResponse,status:number,value:unknown)=>{const body=JSON.stringify(value);res.writeHead(status,{"content-type":"application/json","content-length":Buffer.byteLength(body),"cache-control":"no-store"});res.end(body)};
 const error=(res:ServerResponse,status:number,code:ErrorCode,category:string,message:string,providerExecutionEntered=false,orchestration?:unknown,evidence?:ExecutionFailureEvidence)=>safe(res,status,{protocolVersion:PROTOCOL_VERSION,ok:false,error:{code,category,safeMessage:message,retryable:false,providerExecutionEntered,...(orchestration?{orchestration}:{}),...(evidence?{evidence}:{})}});
@@ -77,7 +78,7 @@ export async function createRuntimeServer(options:Options){
   }
   if(isFileRoute(path)){
    if(shuttingDown)return safe(res,503,{code:"storage_operation_unconfirmed"});
-   return handleFileRequest(req,res,path,{service:options.files,secret:options.authSecret,replays,now:options.now,recordNonce:options.recordManagementNonce});
+   return handleFileRequest(req,res,path,{service:options.files,secret:options.authSecret,replays,now:options.now,recordNonce:options.recordManagementNonce,canOperate:options.canOperateFiles});
   }
   if(path===RUNTIME_CONTROL_PATH){
    const nonce=req.headers["x-adt-nonce"];
@@ -328,8 +329,8 @@ async function main() {
  let privateKeyPem: string;
  try {
   authSecret = secretValue("ADT_RUNTIME_AUTH_SECRET");
- } catch {
-  startup("runtime_startup_failed", "auth_secret_missing");
+ } catch (error) {
+  startup("runtime_startup_failed", error instanceof SecretConfigurationError && error.reason === "missing" ? "auth_secret_missing" : "auth_secret_invalid");
   process.exitCode = 1;
   return;
  }
@@ -340,21 +341,27 @@ async function main() {
  }
 
 
- const optional = (name: string) => {
-  try { return secretValue(name); } catch { return undefined; }
+ const optional = (name: string, validate?: (value: string) => boolean) => {
+  try {
+   const value = optionalSecretValue(name);
+   if (value !== undefined && validate && !validate(value)) throw new Error();
+   return value;
+  } catch {
+   startup("runtime_capability_configuration_invalid", name.toLowerCase());
+   return "";
+  }
  };
  const runnerAccess = (name: string) =>
-  process.env.CODEX_RUNNER_TRANSPORT === "swarm-internal" ? undefined
-   : optional(name) ?? (process.env[name] !== undefined || process.env[`${name}_FILE`] !== undefined ? "" : undefined);
+  process.env.CODEX_RUNNER_TRANSPORT?.trim() === "swarm-internal" ? undefined : optional(name);
  const redeploy: RedeployConfiguration = {
-  runtime: optional("ADT_RUNTIME_REDEPLOY_WEBHOOK"),
-  controller: optional("CODEX_RUNNER_CONTROLLER_REDEPLOY_WEBHOOK"),
-  executor: optional("CODEX_RUNNER_EXECUTOR_REDEPLOY_WEBHOOK"),
-  "repository-manager": optional("CODEX_RUNNER_REPOSITORY_MANAGER_REDEPLOY_WEBHOOK"),
+  runtime: optional("ADT_RUNTIME_REDEPLOY_WEBHOOK", validRedeployUrl),
+  controller: optional("CODEX_RUNNER_CONTROLLER_REDEPLOY_WEBHOOK", validRedeployUrl),
+  executor: optional("CODEX_RUNNER_EXECUTOR_REDEPLOY_WEBHOOK", validRedeployUrl),
+  "repository-manager": optional("CODEX_RUNNER_REPOSITORY_MANAGER_REDEPLOY_WEBHOOK", validRedeployUrl),
  };
  const host = process.env.ADT_RUNTIME_HOST ?? "0.0.0.0";
  const port = Number(process.env.ADT_RUNTIME_PORT ?? 8080);
- if (!Number.isInteger(port) || port < 1 || port > 65535 || host.length > 255) {
+ if (!Number.isInteger(port) || port < 1 || port > 65535 || !host.trim() || host.length > 255) {
   startup("runtime_startup_failed", "listen_configuration_invalid");
   process.exitCode = 1;
   return;
@@ -404,6 +411,7 @@ async function main() {
    ollamaAllowedBaseUrls: process.env.ADT_RUNTIME_OLLAMA_ALLOWED_BASE_URLS,
    control:application.store,
    files,
+   canOperateFiles: (repositoryId, actorId) => application.hasPermission(repositoryId, actorId, "operator"),
    responseStreams:streams,
    operateSettings: operationalSettings(pool),
    recordManagementNonce: (nonce, timestamp) => recordManagementNonce(pool, nonce, timestamp),

@@ -10,12 +10,12 @@ export async function GET(request:Request,{params}:{params:Promise<{runId:string
   if(auth instanceof Response)return auth;
   try{
     const {runId}=await params;
-    const result=await workflowRuntimeCommand({operation:"runs.tools",runId,repositoryId:auth.access.repositoryId,actor:auth.session.login});
+    const result=await workflowRuntimeCommand({operation:"runs.tools",runId,repositoryId:auth.access.repositoryId,actor:auth.session.login,actorId:auth.session.githubId});
     return Response.json(result,{headers:noStoreHeaders});
   }catch(error){return workflowError(error)}
 }
 export async function POST(request:Request,{params}:{params:Promise<{runId:string}>}) {
-  const auth=await requireApiRepositoryAccess(request);
+  const auth=await requireApiRepositoryAccess(request,{fresh:true});
   if(auth instanceof Response)return auth;
   let decision;
   try{decision=toolDecisionSchema.parse(await readBoundedJson(request,140000));}
@@ -25,7 +25,7 @@ export async function POST(request:Request,{params}:{params:Promise<{runId:strin
   }
   try{
     const {runId}=await params;
-    const result=await workflowRuntimeCommand({operation:"runs.tools",runId,repositoryId:auth.access.repositoryId,actor:auth.session.login,decision});
+    const result=await workflowRuntimeCommand({operation:"runs.tools",runId,repositoryId:auth.access.repositoryId,actor:auth.session.login,actorId:auth.session.githubId,decision});
     return Response.json(result,{headers:noStoreHeaders});
   }catch(error){return workflowError(error)}
 }

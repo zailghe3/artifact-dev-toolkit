@@ -73,6 +73,8 @@ The Runner has no Docker API access; Docker/Portainer remains the source of trut
 
 ## Environment contracts
 
+The [configuration reference](../docs/adt-configuration.md) lists role-specific port, secret and config defaults and supported overrides. Apply the [split Swarm stack](docker-stack.split.example.yml) or [integrated Compose example](docker-compose.example.yml).
+
 ### Ordinary workspaces
 
 An ordinary Runner environment is an operator-provisioned private workspace.

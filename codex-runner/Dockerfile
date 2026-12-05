@@ -33,7 +33,7 @@ FROM node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad
 ARG CODEX_RUNNER_VERSION=development
 LABEL org.opencontainers.image.source="https://github.com/zailghe3/artifact-dev-toolkit" \
       org.opencontainers.image.revision="$CODEX_RUNNER_VERSION"
-ENV NODE_ENV=production CODEX_HOME=/data/codex PORT=8789 CODEX_RUNNER_VERSION=$CODEX_RUNNER_VERSION
+ENV NODE_ENV=production CODEX_HOME=/data/codex CODEX_RUNNER_CONTAINER=1 CODEX_RUNNER_VERSION=$CODEX_RUNNER_VERSION
 COPY --from=codex-gnu-build /out/codex-package /opt/codex
 COPY --from=build /build/release.json /tmp/release.json
 COPY gai.conf /tmp/gai.conf
@@ -97,5 +97,5 @@ COPY --from=build --chown=node:node /build/dist ./dist
 COPY --from=build --chown=node:node /build/release.json ./release.json
 ENV CODEX_DEVICE_AUTH_COMPATIBLE=1 CODEX_RUNNER_ADDRESS_POLICY=ipv4_preferred
 USER node
-EXPOSE 8789
+EXPOSE 8789 8790 8791
 CMD ["node","dist/server.js"]

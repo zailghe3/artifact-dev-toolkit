@@ -82,20 +82,28 @@ try {
   management.resolve();
   await readThrough('Management API readiness');
   await readThrough('Workflow storage readiness');
-  while (!(await reader.read()).done) { /* Drain the response before inspecting observations. */ }
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    html += decoder.decode(value, { stream: true });
+  }
+  html += decoder.decode();
 
   assert.equal(fixture.calls.filter(call => call.pathname.endsWith('/access_tokens')).length, 2);
   assert.equal(fixture.calls.filter(call => call.pathname === '/v1/readiness').length, 1);
   assert.equal(fixture.calls.filter(call => call.runnerMethod === 'capabilities').length, 1);
   assert.equal(fixture.calls.filter(call => call.operation === 'runs.diagnose').length, 1);
   assert.equal(fixture.calls.filter(call => call.operation === 'runs.list').length, 1);
+  assert.deepEqual(fixture.calls.filter(call => call.operation === 'permissions.check').map(call => call.permission),
+    [{ repositoryId: 42, actorId: 123, role: 'operator' }]);
+  assert.match(html, /Validate write, read and delete/);
   assert.equal(fixture.calls.filter(call => call.pathname.includes('/git/trees/')).length, 1);
   const revisionRequests = fixture.calls.filter(call => call.pathname.endsWith('/git/ref/heads/main')).length;
   assert.ok(revisionRequests >= 1 && revisionRequests <= 3, 'Branch observation stays within the bounded GitHub read attempts');
   assert.match(html, /Catalogue refreshed automatically/);
   assert.match(html, /Workflow storage readiness/);
   assert.ok(fixture.calls.every(call => call.method === 'GET' || call.pathname.endsWith('/access_tokens') ||
-    call.pathname === '/v1/readiness' || ['runs.diagnose', 'runs.list', 'runner'].includes(call.operation)));
+    call.pathname === '/v1/readiness' || ['runs.diagnose', 'runs.list', 'runner', 'permissions.check'].includes(call.operation)));
   assert.ok(fixture.calls.filter(call => call.operation === 'runner').every(call =>
     ['capabilities', 'authStatus', 'controlStatus', 'environments'].includes(call.runnerMethod)));
   assert.doesNotMatch(html, /mock-installation-token|mock-client-credential|BEGIN PRIVATE KEY/);
@@ -250,7 +258,7 @@ try {
 
   const staleAuthority = await observe(fixture.staleSession);
   assert.match(staleAuthority.html, /Repository authorization required/);
-  assert.ok(staleAuthority.calls.every(call => !['runs.diagnose', 'runs.list'].includes(call.operation)),
+  assert.ok(staleAuthority.calls.every(call => !['runs.diagnose', 'runs.list', 'permissions.check'].includes(call.operation)),
     'A Diagnostics session with stale repository authority must not start execution-path checks');
   const legacy = await request('/advisor/settings', fixture.session);
   assert.ok(legacy.headers.get('location')?.includes('/settings#advisor') || (await legacy.text()).includes('/settings#advisor'));
@@ -349,6 +357,10 @@ try {
   assert.equal((await post(`${runnerOperations}/test`, fixture.session, 'https://other.example.test', {})).status, 403);
   assert.equal((await post('/api/workflow-connections/adt-runtime/execution-path', undefined, fixture.origin, {})).status, 401);
   assert.equal((await request('/api/diagnostics/repository/validation', fixture.deniedSession)).status, 403);
+  for (const route of ['/api/settings/permissions', '/api/settings/knowledge']) {
+    assert.equal((await request(route)).status, 401);
+    assert.equal((await request(route, fixture.deniedSession)).status, 403);
+  }
   assert.equal((await request(advisorTargetsPath)).status, 401);
   assert.equal((await request(advisorTargetsPath, fixture.deniedSession)).status, 403);
   assert.equal((await mutate('PUT', '/api/advisor/settings', undefined, fixture.origin, { workflowId: 'advisor', revision: 1 })).status, 401);

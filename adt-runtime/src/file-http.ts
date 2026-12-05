@@ -21,6 +21,7 @@ function disposition(filename: string, inline: boolean) {
 
 export async function handleFileRequest(req: IncomingMessage, res: ServerResponse, path: string, options: {
   service?: FileService; secret: string; replays: ReplayCache; now?: () => number;
+  canOperate?: (repositoryId: number, actorId: number) => Promise<boolean>;
   recordNonce?: (nonce: string, timestamp: number) => Promise<boolean>;
 }) {
   const { service, secret, replays, now, recordNonce } = options;
@@ -49,7 +50,10 @@ export async function handleFileRequest(req: IncomingMessage, res: ServerRespons
       try { value = JSON.parse(body.toString("utf8")); } catch { return reject("invalid_request"); }
       const parsed = fileWire.safeParse(value);
       if (!parsed.success) return reject("invalid_request");
-      return json(res, 200, await service.command(parsed.data, parsed.data.command));
+      const { repositoryId, actorId, command } = parsed.data;
+      if ((command.action === "validate" || command.action === "reconcile") &&
+        !await options.canOperate?.(repositoryId, actorId)) return reject("forbidden");
+      return json(res, 200, await service.command(parsed.data, command));
     }
     const match = transferRoute.exec(path);
     if (!match) return reject("invalid_request");

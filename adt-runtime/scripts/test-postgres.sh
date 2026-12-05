@@ -51,6 +51,8 @@ docker exec "$vector_container" psql -U adt_bootstrap -d adt -v ON_ERROR_STOP=1 
 docker exec "$vector_container" createdb -U adt_bootstrap -O adt_runtime adt_vector_disabled
 docker exec "$vector_container" createdb -U adt_bootstrap -O adt_runtime adt_vector_private
 docker exec "$vector_container" createdb -U adt_bootstrap -O adt_runtime adt_vector_lifecycle
+docker exec "$vector_container" createdb -U adt_bootstrap -O adt_runtime adt_configuration
+docker exec "$vector_container" psql -U adt_bootstrap -d adt_configuration -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION vector'
 docker exec "$vector_container" psql -U adt_bootstrap -d adt_vector_lifecycle -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION vector'
 docker exec "$vector_container" psql -U adt_bootstrap -d adt_vector_private -v ON_ERROR_STOP=1 \
   -c 'CREATE SCHEMA private_vector' -c 'CREATE EXTENSION vector WITH SCHEMA private_vector'
@@ -59,6 +61,7 @@ endpoint=$(docker port "$container" 5432/tcp)
 cd "$repo"
 ADT_TEST_ADVISOR_POSTGRES_URL="postgresql://adt_runtime:disposable-app-test-password@$endpoint/adt_advisor" \
 ADT_TEST_ADVISOR_LIFECYCLE_URL="postgresql://adt_runtime:disposable-app-test-password@$endpoint/adt_advisor_lifecycle" \
+ADT_TEST_CONFIGURATION_POSTGRES_URL="postgresql://adt_runtime:disposable-app-test-password@$vector_endpoint/adt_configuration" \
 ADT_TEST_ADVISOR_PGVECTOR_URL="postgresql://adt_runtime:disposable-app-test-password@$vector_endpoint/adt" \
 ADT_TEST_ADVISOR_PGVECTOR_DISABLED_URL="postgresql://adt_runtime:disposable-app-test-password@$vector_endpoint/adt_vector_disabled" \
 ADT_TEST_ADVISOR_PGVECTOR_PRIVATE_URL="postgresql://adt_runtime:disposable-app-test-password@$vector_endpoint/adt_vector_private" \
@@ -68,7 +71,7 @@ ADT_TEST_POSTGRES_URL="postgresql://adt_runtime:disposable-app-test-password@$en
 ADT_TEST_POSTGRES_RESTORE_URL="postgresql://adt_runtime:disposable-app-test-password@$endpoint/adt_restore" \
   node --test test/integration/postgres-runtime-integration.test.mjs test/integration/conversation-postgres.test.mjs \
     test/integration/workflow-interactions-postgres.test.mjs test/integration/advisor-improvement-postgres.test.mjs \
-    test/integration/advisor-lifecycle-postgres.test.mjs
+    test/integration/advisor-lifecycle-postgres.test.mjs test/integration/application-configuration-postgres.test.mjs
 
 ADT_TEST_FILES_POSTGRES_URL="postgresql://adt_runtime:disposable-app-test-password@$endpoint/adt_files" \
   adt-runtime/scripts/test-files.sh

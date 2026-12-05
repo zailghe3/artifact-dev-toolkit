@@ -11,7 +11,8 @@ const splitStack = read('codex-runner/docker-stack.split.example.yml');
 const invocation = /codex-runner\/scripts\/smoke-image\.sh adt-codex-runner:(?:pr|validated)/g;
 
 test('split Controller keeps its local emergency webhook mount while reusing the operator Executor secret', () => {
-  assert.match(splitStack, /CODEX_RUNNER_EXECUTOR_REDEPLOY_WEBHOOK_FILE: \/run\/secrets\/executor_redeploy_webhook/);
+  assert.match(splitStack, /source: executor_redeploy_webhook\s+target: Codex_Runner_Executor_Redeploy_Webhook/);
+  assert.doesNotMatch(splitStack, /CODEX_RUNNER_EXECUTOR_REDEPLOY_WEBHOOK_FILE/);
   assert.match(splitStack, /executor_redeploy_webhook: \{external: true, name: Codex_Runner_Executor_Redeploy_Webhook\}/);
 });
 
@@ -77,7 +78,7 @@ test('shared smoke waits independently for HTTP and Codex readiness', () => {
   assert.match(smoke, /keys == \["codexVersion","protocolVersion","runnerRevision"\]/);
   assert.doesNotMatch(smoke, /expected_(?:codex_version|runner_revision)=/);
   assert.match(smoke, /node dist\/validate-device-auth-schema\.js codex/);
-  assert.match(smoke, /CODEX_RUNNER_SHARED_SECRET_FILE=\/run\/secrets\/runner/);
+  assert.match(smoke, /\/run\/secrets\/Codex_Runner_Shared_Secret:ro/);
   assert.match(smoke, /--read-only/);
   assert.match(smoke, /--cap-drop ALL/);
   assert.match(smoke, /codex_home_volume/);
@@ -103,7 +104,7 @@ test('shared smoke never initiates authentication', () => {
 
 test('shared smoke proves signed executor-role App Server readiness without weakening isolation', () => {
   assert.match(smoke, /CODEX_RUNNER_ROLE=executor/);
-  assert.match(smoke, /CODEX_RUNNER_EXECUTOR_VERIFYING_PUBLIC_KEY_FILE/);
+  assert.match(smoke, /\/run\/config\/executor-verifying-public-key\.pem:ro/);
   assert.match(smoke, /openssl genpkey -algorithm ED25519/);
   assert.match(smoke, /adt-executor-v1\\nGET\\n\/internal\/v1\/status/);
   assert.match(smoke, /openssl pkeyutl -sign -rawin -in "\$canonical_request" -inkey "\$signing_key"/);
@@ -111,6 +112,8 @@ test('shared smoke proves signed executor-role App Server readiness without weak
   assert.match(smoke, /\.healthy == true[\s\S]*\.boundary == "container"/);
   assert.match(smoke, /HTTP_PROXY=http:\/\/127\.0\.0\.1:9/);
   assert.doesNotMatch(smoke, /--privileged|--cap-add|SYS_ADMIN|--network host|docker\.sock|seccomp=unconfined|apparmor=unconfined/);
-  const executorRun = smoke.slice(smoke.indexOf('docker run -d --name "$container_name" --read-only', smoke.indexOf('CODEX_RUNNER_ROLE=executor') - 500));
+  const executorRole = smoke.indexOf('CODEX_RUNNER_ROLE=executor');
+  const executorRun = smoke.slice(smoke.lastIndexOf('docker run -d --name "$container_name" --read-only', executorRole),
+    smoke.indexOf('"$image" >/dev/null', executorRole));
   assert.doesNotMatch(executorRun, /CODEX_RUNNER_SHARED_SECRET|signing-key\.pem:|\/data\/runner|runner_state_volume/);
 });

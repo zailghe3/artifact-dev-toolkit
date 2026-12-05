@@ -2,7 +2,8 @@ import { fileSelections } from "./file-contract.ts";
 import { executionFailureEvidenceSchema, repositoryBrokerCauseSchema } from "./provider-execution.ts";
 import { implementationRequestSchema, proposalOperationSchema, verificationAdmissionSchema } from "./advisor-proposal-contract.ts";
 import { z } from "zod";
-import { knowledgeQuerySchema } from "./knowledge-search-contract.ts";
+import { toolPermission, toolPermissionEditSchema, githubUserIdSchema } from "./tool-permissions-contract.ts";
+import { knowledgeQuerySchema, knowledgeSettingsInputSchema } from "./knowledge-search-contract.ts";
 import { conversationCursorSchema, conversationFiltersSchema, conversationForkSchema, conversationIdSchema,
   conversationPreferencesSchema, conversationSubmissionSchema, conversationTargetSchema,
   conversationTitleSchema, workflowActionIdSchema } from "./conversation-contract.ts";
@@ -96,6 +97,13 @@ export type RuntimeManagementDiagnostic = z.infer<typeof runtimeManagementDiagno
 // These statuses and messages describe operation failures. A dependency's
 // authentication failure does not establish the browser user's permissions.
 const runtimeControlOperationErrors = {
+  permission_migration_invalid: { status: 503, error: "A Runtime legacy role list contains an invalid GitHub username. Correct the list and retry." },
+  permission_migration_identity_unknown: { status: 503, error: "GitHub could not find an account in the Runtime legacy role lists. Verify the usernames, correct the lists, and retry." },
+  permission_migration_unavailable: { status: 503, error: "GitHub identity verification is temporarily unavailable. Retry loading repository permissions to resume the import." },
+  permission_migration_scope_required: { status: 503, error: "Configure a Runtime recovery administrator for this repository before importing legacy roles." },
+  permission_recovery_configuration_invalid: { status: 503, error: "Set the Runtime recovery administrators to a comma-separated list of numeric repository and GitHub user ID pairs in the format repositoryId:githubUserId." },
+  permission_identity_unknown: { status: 422, error: "GitHub could not verify that user identity. Check the username and retry." },
+  permission_identity_unavailable: { status: 503, error: "GitHub identity verification is temporarily unavailable. Retry the permission change." },
   conversation_runtime_unavailable: { status: 503, error: "Conversation operations are unavailable. Verify that ADT Runtime supports Conversations." },
   conversation_not_found: { status: 404, error: "Conversation not found." },
   conversation_target_fixed: { status: 409, error: "A conversation keeps its original Agent or Workflow." },
@@ -188,7 +196,7 @@ export function runtimeControlOperationErrorResponse(code: string) {
 // are classified at the boundary, without sending upstream exception messages.
 export const runtimeControlErrorCodeSchema = z.enum([
   "runtime_unavailable", "runtime_authentication_failed", "protocol_incompatible", "invalid_request",
-  "permission_denied", "run_not_found", "github_broker_unavailable", "legacy_run_read_only",
+  "permission_denied", "knowledge_settings_conflict", "embedding_settings_invalid", "run_not_found", "github_broker_unavailable", "legacy_run_read_only",
   "invalid_run_snapshot", "invalid_retry", "invalid_cancellation", "invalid_launch_state", "invalid_step_claim",
   "invalid_attempt_state", "invalid_run_state", "invalid_graph_activation", "invalid_conversation_source",
   "workflow_generation_conflict", "workflow_idempotency_conflict", "workflow_instance_conflict",
@@ -390,8 +398,8 @@ export const runtimeControlSchema = z.discriminatedUnion("operation", [
     before: runActivityCursorSchema.optional() }).strict(),
   z.object({ operation: z.literal("runs.display"), repositoryId, scope: repositoryContextSchema, runId,
     activationId: z.string().min(1).max(256) }).strict(),
-  z.object({ operation: z.literal("runs.inspection"), repositoryId, runId, actor }).strict(),
-  z.object({ operation: z.literal("runs.tools"), repositoryId, runId, actor, decision: toolDecisionSchema.optional() }).strict(),
+  z.object({ operation: z.literal("runs.inspection"), repositoryId, runId, actor, actorId: githubUserIdSchema.optional() }).strict(),
+  z.object({ operation: z.literal("runs.tools"), repositoryId, runId, actor, actorId: githubUserIdSchema.optional(), decision: toolDecisionSchema.optional() }).strict(),
   publicationInput.extend({ operation: z.literal("runs.publish"), repositoryId }).strict(),
   z.object({ operation: z.literal("broker.claim"), nonce: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/),
     timestamp: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict(),
@@ -401,7 +409,7 @@ export const runtimeControlSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("provider"), repositoryId, request: providerManagementSchema }).strict(),
   z.object({ operation: z.literal("mcp.discover"), repositoryId, definition: z.unknown() }).strict(),
   z.object({ operation: z.literal("security.test"), repositoryId, definition: z.unknown() }).strict(),
-  z.object({ operation: z.literal("policy"), repositoryId, method: z.enum(policyOperations),
+  z.object({ operation: z.literal("policy"), repositoryId, method: z.enum(policyOperations), actorId: githubUserIdSchema.optional(), requiresPolicy: z.boolean().optional(),
     arguments: z.array(z.unknown()).max(4) }).strict(),
   z.object({ operation: z.literal("work-iq"), repositoryId, method: z.enum(workIqOperations),
     arguments: z.array(z.unknown()).max(2) }).strict(),
@@ -410,7 +418,14 @@ export const runtimeControlSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("knowledge.search"), repositoryId, scope: repositoryContextSchema,
     query: knowledgeQuerySchema }).strict(),
   z.object({ operation: z.literal("knowledge.index"), repositoryId, scope: repositoryContextSchema,
-    action: z.enum(["status","refresh","rebuild"]), actor }).strict(),
+    action: z.enum(["status","refresh","rebuild"]), actor, actorId: githubUserIdSchema.optional() }).strict(),
+  z.object({ operation: z.literal("knowledge.settings"), repositoryId, scope: repositoryContextSchema,
+    actorId: githubUserIdSchema, change: z.object({
+      revision: z.number().int().positive().max(2_147_483_646), input: knowledgeSettingsInputSchema,
+    }).strict().optional() }).strict(),
+  z.object({ operation: z.literal("permissions.check"), repositoryId, actorId: githubUserIdSchema, role: toolPermission }).strict(),
+  z.object({ operation: z.literal("permissions"), repositoryId, actorId: githubUserIdSchema,
+    change: toolPermissionEditSchema.optional() }).strict(),
   z.object({ operation: z.literal("knowledge"), repositoryId, scope: repositoryContextSchema,
     actor: z.object({ githubId: repositoryId, login: actor, sessionId: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
     method: z.enum(knowledgeOperations), arguments: z.array(z.unknown()).max(4) }).strict(),

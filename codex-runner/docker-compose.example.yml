@@ -3,12 +3,10 @@ services:
     image: poulti/adt-codex-runner:latest
     restart: unless-stopped
     environment:
-      CODEX_HOME: /data/codex
-      CODEX_RUNNER_SHARED_SECRET_FILE: /run/secrets/codex_runner_shared_secret
-      CODEX_RUNNER_ENVIRONMENTS_FILE: /run/config/codex-environments.json
-      CODEX_RUNNER_STATE_DIR: /data/runner
+      TZ: Europe/London
     secrets:
-      - codex_runner_shared_secret
+      - source: codex_runner_shared_secret
+        target: Codex_Runner_Shared_Secret
     volumes:
       - codex_home:/data/codex
       - runner_state:/data/runner

@@ -20,7 +20,7 @@ printf '%s' 'disposable-image-smoke-password' > "$tmp/db"
 chmod 0444 "$tmp/auth" "$tmp/db"
 docker network create "$network" >/dev/null
 docker volume create "$keys" >/dev/null
-docker run --rm --user root --mount "type=volume,src=$keys,dst=/keys" "$image" sh -c 'chown 1000:1000 /keys && chmod 0700 /keys'
+docker run --rm --user root --mount "type=volume,src=$keys,dst=/runtime-keys" "$image" sh -c 'chown 1000:1000 /runtime-keys && chmod 0700 /runtime-keys'
 docker run -d --name "$database" --network "$network" \
   -e POSTGRES_DB=adt -e POSTGRES_USER=adt_smoke -e POSTGRES_PASSWORD_FILE=/run/secrets/db \
   --mount "type=bind,src=$tmp/db,dst=/run/secrets/db,readonly" \
@@ -32,16 +32,14 @@ until docker exec "$database" pg_isready -h 127.0.0.1 -U adt_smoke -d adt >/dev/
   sleep 1
 done
 docker run -d --name "$container" --network "$network" -p 127.0.0.1::8080 \
-  -e ADT_RUNTIME_AUTH_SECRET_FILE=/run/secrets/auth -e ADT_RUNTIME_DB_PASSWORD_FILE=/run/secrets/db \
   -e ADT_RUNTIME_DB_HOST="$database" -e ADT_RUNTIME_DB_NAME=adt -e ADT_RUNTIME_DB_USER=adt_smoke \
-  -e ADT_RUNTIME_ROOT_KEY_FILE=/keys/root.json \
-  --mount "type=bind,src=$tmp/auth,dst=/run/secrets/auth,readonly" \
-  --mount "type=bind,src=$tmp/db,dst=/run/secrets/db,readonly" \
-  --mount "type=volume,src=$keys,dst=/keys" "$image" >/dev/null
+  --mount "type=bind,src=$tmp/auth,dst=/run/secrets/ADT_Runtime_Auth_Secret,readonly" \
+  --mount "type=bind,src=$tmp/db,dst=/run/secrets/ADT_Runtime_Postgres_Password,readonly" \
+  --mount "type=volume,src=$keys,dst=/runtime-keys" "$image" >/dev/null
 port=$(docker port "$container" 8080/tcp | sed 's/.*://'); i=0; until curl -fsS "http://127.0.0.1:$port/healthz" >/dev/null; do i=$((i+1)); [ "$i" -lt 30 ] || { docker logs "$container"; exit 1; }; sleep 1; done
 docker exec -i -e EXPECTED_REVISION="$expected_revision" -e EXPECTED_RELEASE_REVISION="$expected_release_revision" "$container" node --input-type=module <<'NODE'
 import {createHash,createHmac,randomBytes} from 'node:crypto';import {readFileSync} from 'node:fs';
-const protocol='adt-runtime-v1',secret=readFileSync('/run/secrets/auth','utf8').trim();
+const protocol='adt-runtime-v1',secret=readFileSync('/run/secrets/ADT_Runtime_Auth_Secret','utf8').trim();
 async function request(method,path,body=''){
   const timestamp=String(Date.now()),nonce=randomBytes(24).toString('base64url'),
     digest=createHash('sha256').update(body).digest('base64url'),
@@ -60,6 +58,10 @@ if(!runs.ok||!Array.isArray(runs.result)||runs.result.length!==0)process.exit(1)
 const settings=operation=>request('POST','/v1/management/settings',JSON.stringify({operation,repositoryId:1}));
 const advisor=await settings('advisor.get');
 if(!advisor.ok||advisor.result?.revision!==0||advisor.result.settings?.workflowId!==null||advisor.result.settings.override!==null)process.exit(1);
+const permissions=await request('POST','/v1/management/control',JSON.stringify({
+  operation:'permissions.check',repositoryId:1,actorId:1,role:'operator',
+}));
+if(!permissions.ok||permissions.result!==false)process.exit(1);
 const codex=await settings('codex.list');
 if(!codex.ok||!Array.isArray(codex.result)||codex.result.length!==0)process.exit(1);
 NODE

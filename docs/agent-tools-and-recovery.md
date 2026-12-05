@@ -23,9 +23,9 @@ ADT owns tool authority. Models may propose calls, but only ADT can admit and ex
 
 Tool-policy administration, human approval, and uncertainty reconciliation are separate operator-delegated roles. Current repository access is required in addition to the relevant role.
 
-- `ADT_TOOL_POLICY_ADMINS` authorises trusted policy changes.
-- `ADT_TOOL_APPROVERS` authorises approval/rejection of eligible exact calls.
-- `ADT_TOOL_OPERATORS` authorises reconciliation of uncertain admitted work.
+- Assign trusted policy administration, approval and rejection, and uncertain-work reconciliation separately in **Settings → Repository permissions**.
+- GitHub identities and grants are current at the point of admission. Revoking approval authority prevents new admissions based on that user's past approvals.
+- Permission administration and knowledge index maintenance are separate capabilities. [Permission bootstrap and recovery](adt-configuration.md#repository-permissions-and-recovery)
 - One role never implies another, and per-tool reviewer restrictions may only narrow eligible approvers.
 - Ordinary Git authorship or repository write access is not proof of policy-administrator authority.
 

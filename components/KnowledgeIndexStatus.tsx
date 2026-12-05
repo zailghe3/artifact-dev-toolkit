@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { knowledgeIndexStatusSchema, type KnowledgeIndexStatus } from "../adt-runtime/src/knowledge-search-contract";
 import {failureCauseLabel} from "@/lib/failure-cause-label";
@@ -19,11 +20,12 @@ const guidance: Record<KnowledgeIndexStatus["semantic"], { title: string; detail
   pgvector_inaccessible: { title: "Runtime cannot use the installed pgvector extension",
     detail: "Ask a database administrator to check the public schema, the Runtime role’s access and the installed extension version." },
   embedding_not_configured: { title: "Configure an embedding Connection and model",
-    detail: "Set the Runtime embedding Connection, model and vector dimensions, then refresh the index." },
+    detail: "Choose an embedding Connection, model and dimensions in Settings, then refresh the index." },
+  embedding_disabled: { title: "Semantic indexing is disabled", detail: "A knowledge index maintainer can enable it in Settings." },
   embedding_unavailable: { title: "Embedding provider is unavailable or incompatible",
     detail: "Check the Connection, model and vector dimensions. Retry timed-out or failed chunks with Refresh index." },
   index_incomplete: { title: "Semantic indexing is incomplete",
-    detail: "Each refresh processes a bounded batch. Run Refresh index again to continue from completed chunks." },
+    detail: "Refresh the index to build embeddings for the current configuration. Each refresh processes a bounded batch." },
   ready: { title: "Semantic search ready", detail: "Search can combine lexical matches with embeddings for the indexed Git revision." },
 };
 
@@ -101,6 +103,7 @@ export function KnowledgeIndexStatusPanel({ diagnostics = false }: { diagnostics
   const main = status && message && <div id="knowledge-index-readiness" tabIndex={-1} className="grid gap-1">
     <p className="font-semibold">{message.title}</p>
     <p>{message.detail}</p>
+    {status.canMaintain && <Link className="underline" href="/settings#knowledge">Knowledge settings</Link>}
     <p>PostgreSQL is operational. Ordinary ADT functionality and lexical knowledge search are available.</p>
     {status.semantic === "pgvector_disabled" && <code className="block wrap-anywhere">CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;</code>}
   </div>;
@@ -142,7 +145,7 @@ export function KnowledgeIndexStatusPanel({ diagnostics = false }: { diagnostics
 
   const state = pending ? status ? "refreshing" : "pending"
     : failure || !status ? status ? "stale" : "unknown" : status.semantic === "ready" ? "healthy" : "degraded";
-  const setup = status?.semantic === "pgvector_binaries_missing" || status?.semantic === "embedding_not_configured";
+  const setup = status?.semantic === "pgvector_binaries_missing" || status?.semantic === "embedding_not_configured" || status?.semantic === "embedding_disabled";
   return <DiagnosticSection id="knowledge-index" state={state}
     note={state === "degraded" && message ? `Lexical search available. ${setup ? "Semantic search needs setup." : `${message.title}.`}` : undefined}
     attention={state === "degraded" && !setup && message ? { message: `${message.title}.`, target: "knowledge-index-readiness" } : undefined}
