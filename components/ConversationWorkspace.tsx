@@ -24,7 +24,7 @@ import { buttonStyles } from "@/components/Ui";
 import { WorkflowApprovalAction, WorkflowRunActions } from "@/components/WorkflowRunControls";
 import { WorkflowStatusBadge } from "@/components/WorkflowStatusBadge";
 import { WorkflowRunContentView } from "@/components/WorkflowRunContent";
-import { WorkflowResponseStream } from "./WorkflowResponseStream";
+import { useWorkflowProvisionalResponse } from "./WorkflowResponseStream";
 import { WorkflowRunActivity } from "@/components/WorkflowRunActivity";
 import { Markdown, WorkflowResponse, safeResponseHref } from "@/components/WorkflowResponse";
 import { apiErrorMessage } from "@/lib/api-request";
@@ -273,11 +273,13 @@ function Turn({ turn, selected, onSelect, showSelection, onChanged, onEvidenceAd
   alternative?: Omit<AlternativeProps, "turn">; children?: ReactNode;
 }) {
   const external = turn.externalUrl && safeResponseHref(turn.externalUrl);
+  const provisionalResponse = useWorkflowProvisionalResponse({
+    runId: turn.runId, status: turn.status, generation: turn.generation, onAdvanced: onEvidenceAdvanced,
+    committed: turn.content?.items.flatMap(item => item.kind === "display" ? [item.section.id] : []),
+  });
   const response = (conversationActions?: ReactNode) => <WorkflowRunContentView runId={turn.runId} page={turn.content} sections={turn.sections}
     focusSection={sectionId} references={references} onChanged={onChanged} onEvidenceAdvanced={onEvidenceAdvanced} conversationActions={conversationActions}
-    provisionalResponse={turn.status !== "succeeded" && <WorkflowResponseStream key={turn.generation} runId={turn.runId} status={turn.status}
-      generation={turn.generation} committed={turn.content?.items.flatMap(item => item.kind === "display" ? [item.section.id] : [])}
-      onAdvanced={onEvidenceAdvanced} />} />;
+    provisionalResponse={provisionalResponse} />;
   return <article className="min-w-0 space-y-4" id={`turn-${turn.id}`} aria-label={`Turn ${turn.ordinal}`}>
     <div className="ml-auto w-fit max-w-[92%] space-y-1 sm:max-w-[78%]">
       <h3 className="px-1 text-right text-xs font-medium text-muted-foreground">You</h3>

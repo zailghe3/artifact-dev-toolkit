@@ -98,30 +98,28 @@ export function WorkflowRunContentView({ runId, page, sections, onChanged, onEvi
     return completeResponseText(runId, committed);
   }
 
-  const hasPage = Boolean(page || window);
+  if (!page && !window) return <WorkflowResponse runId={runId} sections={sections} references={references}
+    conversationActions={conversationActions} afterSections={provisionalResponse} />;
   const outputs = ordered.filter(item => item.section);
-  const copyWithSection = outputs.length === 1 && !window?.before;
-  const copyWithGroup = hasPage && !copyWithSection && (outputs.length > 0 || Boolean(window?.before));
-  const groupActions = hasPage
-    ? !(copyWithSection && ordered.at(-1)?.section && !provisionalResponse)
-    : Boolean(provisionalResponse);
+  const singleOutput = outputs.length === 1 && !window?.before;
+  const copyWithSection = singleOutput && !provisionalResponse;
+  const copyWithGroup = !copyWithSection && (outputs.length > 0 || Boolean(window?.before));
+  const groupActions = !(copyWithSection && ordered.at(-1)?.section);
   if (!ordered.length && !error && !provisionalResponse && !conversationActions && !copyWithGroup) return null;
 
   return <div className="min-w-0 space-y-3">
-    {hasPage ? <>
-      {window?.before && <button type="button" className={buttonStyles.subtle} disabled={pending} onClick={loadEarlier}>
-        {pending ? "Loading…" : "Load earlier Run content"}
-      </button>}
-      {error && <p className="text-sm text-destructive" role="alert">{error}
-        <button type="button" className={buttonStyles.subtle} onClick={() => refresh()}>Refresh content</button></p>}
-      {ordered.map(item => item.entry
-        ? <div key={item.id} id={`section-${runId}-${item.id}`}><InteractionEntry runId={runId} entry={item.entry} onChanged={onChanged}
-            references={references} focused={focusSection === item.id} active={window?.head.active?.id === item.id ? window.head.active : undefined} /></div>
-        : item.section && <WorkflowResponse key={item.id} runId={runId} sections={[item.section]} copyLabel="section"
-            copyAll={copyWithSection ? copyOutputs : undefined} references={references}
-            conversationActions={groupActions ? undefined : conversationActions} />)}
-    </> : <WorkflowResponse runId={runId} sections={sections} references={references}
-      conversationActions={groupActions ? undefined : conversationActions} />}
+    {window?.before && <button type="button" className={buttonStyles.subtle} disabled={pending} onClick={loadEarlier}>
+      {pending ? "Loading…" : "Load earlier Run content"}
+    </button>}
+    {error && <p className="text-sm text-destructive" role="alert">{error}
+      <button type="button" className={buttonStyles.subtle} onClick={() => refresh()}>Refresh content</button></p>}
+    {ordered.map(item => item.entry
+      ? <div key={item.id} id={`section-${runId}-${item.id}`}><InteractionEntry runId={runId} entry={item.entry} onChanged={onChanged}
+          references={references} focused={focusSection === item.id} active={window?.head.active?.id === item.id ? window.head.active : undefined} /></div>
+      : item.section && <WorkflowResponse key={item.id} runId={runId} sections={[item.section]}
+          copyLabel={singleOutput && !copyWithSection ? false : "section"}
+          copyAll={copyWithSection ? copyOutputs : undefined} references={references}
+          conversationActions={groupActions ? undefined : conversationActions} />)}
     {provisionalResponse}
     {(copyWithGroup || groupActions && conversationActions) &&
       <ResponseActions label={copyWithGroup ? "Workflow output actions" : "Conversation actions"}>

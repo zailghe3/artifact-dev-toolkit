@@ -156,7 +156,7 @@ export function ResponseActions({ children, label }: { children: ReactNode; labe
 }
 
 function ResponseSectionView({ runId, section, copyLabel, copyAll, preview, references, conversationActions }: {
-  runId: string; section: ResponseSection; copyLabel: string; copyAll?: () => Promise<string>;
+  runId: string; section: ResponseSection; copyLabel: string | false; copyAll?: () => Promise<string>;
   preview: (id: string) => Promise<void>; references?: ReferenceContext; conversationActions?: ReactNode;
 }) {
   const [raw, setRaw] = useState(false);
@@ -225,7 +225,7 @@ function ResponseSectionView({ runId, section, copyLabel, copyAll, preview, refe
     {error && <p className="mt-2 text-sm text-destructive" role="alert">{error}</p>}
     <ResponseActions label={section.label ? `Actions for ${section.label}` : "Response actions"}>
       {copyAll ? <CopyButton text={copyAll} label="all Workflow outputs" showLabel compact />
-        : markdown !== "" && <CopyButton text={markdown ?? (() => loadResponseSection(runId, section))} label={copyLabel} compact />}
+        : copyLabel && markdown !== "" && <CopyButton text={markdown ?? (() => loadResponseSection(runId, section))} label={copyLabel} compact />}
       <button type="button" className={buttonStyles.subtle} aria-pressed={raw} onClick={() => setRaw(value => !value)}>
         {raw ? <FileText aria-hidden="true" className="size-4" /> : <FileCode2 aria-hidden="true" className="size-4" />}
         {raw ? "Show rendered" : "Show raw Markdown"}
@@ -238,9 +238,9 @@ function ResponseSectionView({ runId, section, copyLabel, copyAll, preview, refe
   </div>;
 }
 
-export function WorkflowResponse({ runId, sections, copyLabel = "complete response", references, conversationActions, copyAll }: {
-  runId: string; sections: ResponseSection[]; copyLabel?: string; references?: ReferenceContext;
-  conversationActions?: ReactNode; copyAll?: () => Promise<string>;
+export function WorkflowResponse({ runId, sections, copyLabel = "complete response", references, conversationActions, copyAll, afterSections }: {
+  runId: string; sections: ResponseSection[]; copyLabel?: string | false; references?: ReferenceContext;
+  conversationActions?: ReactNode; copyAll?: () => Promise<string>; afterSections?: ReactNode;
 }) {
   const [previews, setPreviews] = useState(() => new Map<string, Pick<ResponseSection, "markdown" | "evidence">>());
   const visible = sections.map(section => section.markdown === undefined ? { ...section, ...previews.get(section.id) } : section);
@@ -251,14 +251,19 @@ export function WorkflowResponse({ runId, sections, copyLabel = "complete respon
       await conversationRequest<Pick<ResponseSection, "markdown" | "evidence">>(outputUrl(runId, section));
     setPreviews(previous => new Map(previous).set(id, content));
   }
-  if (!visible.length) return conversationActions ? <ResponseActions label="Conversation actions">{conversationActions}</ResponseActions> : null;
+  if (!visible.length) return <>
+    {afterSections}
+    {conversationActions && <ResponseActions label="Conversation actions">{conversationActions}</ResponseActions>}
+  </>;
   const single = visible.length === 1;
+  const groupActions = !single || Boolean(afterSections);
   return <div className="min-w-0">
     {visible.map(section => <ResponseSectionView key={section.id} runId={runId} section={section}
-      copyLabel={single ? copyLabel : "section"} copyAll={single ? copyAll : undefined}
-      preview={preview} references={references} conversationActions={single ? conversationActions : undefined} />)}
-    {!single && <ResponseActions label="Workflow output actions">
-      <CopyButton text={copyAll ?? (() => completeResponseText(runId, visible))} label={copyLabel} showLabel compact />
+      copyLabel={single ? !groupActions && copyLabel : "section"} copyAll={groupActions ? undefined : copyAll}
+      preview={preview} references={references} conversationActions={groupActions ? undefined : conversationActions} />)}
+    {afterSections}
+    {groupActions && (copyLabel || conversationActions) && <ResponseActions label="Workflow output actions">
+      {copyLabel && <CopyButton text={copyAll ?? (() => completeResponseText(runId, visible))} label={copyLabel} showLabel compact />}
       {conversationActions}
     </ResponseActions>}
   </div>;
