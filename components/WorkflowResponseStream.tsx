@@ -6,26 +6,41 @@ import { apiErrorMessage, apiRequest } from "@/lib/api-request";
 import type { RunStatus } from "@/lib/workflow-storage";
 import { isTerminalTurn } from "@/lib/conversation-types";
 
-export function WorkflowResponseStream({ runId, generation, status, onAdvanced, committed }: {
-  runId: string; generation: number; status: RunStatus; onAdvanced?: () => void; committed?: string[];
-}) {
-  const presentation = useRef({ revision: 0, entries: {} as Record<string, ResponseStream> });
-  const [{ revision, entries }, setPresentation] = useState({ revision: 0, entries: {} as Record<string, ResponseStream> });
-  const [failure, setFailure] = useState("");
+type StreamProps = { runId: string; generation: number; status: RunStatus; onAdvanced?: () => void; committed?: string[] };
+const emptyResponse = { revision: 0, entries: {} as Record<string, ResponseStream> };
+type StreamPresentation = { runId: string; generation: number; response: typeof emptyResponse; failure: string };
+
+export function WorkflowResponseStream(props: StreamProps) {
+  return useWorkflowProvisionalResponse(props);
+}
+
+export function useWorkflowProvisionalResponse({ runId, generation, status, onAdvanced, committed }: StreamProps) {
+  const cursor = useRef<StreamPresentation>(undefined);
+  const [presentation, setPresentation] = useState<StreamPresentation>();
   const terminal = isTerminalTurn(status);
 
   useEffect(() => {
     if (status === "succeeded" || status === "queued") return;
     const controller = new AbortController();
+    const previous = cursor.current;
+    const stream = previous?.runId === runId && previous.generation === generation
+      ? previous : { runId, generation, response: emptyResponse, failure: "" };
+    cursor.current = stream;
     let source: EventSource | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let polling = false;
-    const url = () => `/api/workflow-runs/${runId}/response-stream?after=${presentation.current.revision}`;
+    const url = () => `/api/workflow-runs/${runId}/response-stream?after=${stream.response.revision}`;
     function accept(batch: ResponseStreamBatch) {
       if (controller.signal.aborted) return;
-      setFailure("");
-      const next = reconcileResponseStreams(presentation.current, batch, generation);
-      if (next !== presentation.current) { presentation.current = next; setPresentation(next); }
+      const next = reconcileResponseStreams(stream.response, batch, generation);
+      if (next !== stream.response || stream.failure) {
+        stream.response = next;
+        publish("");
+      }
+    }
+    function publish(failure: string) {
+      stream.failure = failure;
+      setPresentation({ ...stream });
     }
     async function poll() {
       timer = undefined;
@@ -37,11 +52,11 @@ export function WorkflowResponseStream({ runId, generation, status, onAdvanced, 
         accept(batch);
         return true;
       }, error => {
-        if (!controller.signal.aborted) setFailure(apiErrorMessage(error, "Response updates are unavailable."));
+        if (!controller.signal.aborted) publish(apiErrorMessage(error, "Response updates are unavailable."));
         return false;
       });
       polling = false;
-      const hasText = Object.values(presentation.current.entries).some(entry => entry.text);
+      const hasText = Object.values(stream.response.entries).some(entry => entry.text);
       if (!controller.signal.aborted && (!terminal || hasText || !received))
         timer = setTimeout(() => void poll(), terminal && received ? 60_000 : 900);
     }
@@ -61,7 +76,7 @@ export function WorkflowResponseStream({ runId, generation, status, onAdvanced, 
     function fallback(message: string) {
       if (controller.signal.aborted) return;
       source?.close();
-      setFailure(message);
+      publish(message);
       void poll();
     }
     const visibility = () => {
@@ -73,6 +88,9 @@ export function WorkflowResponseStream({ runId, generation, status, onAdvanced, 
     return () => { controller.abort(); source?.close(); clearTimeout(timer); document.removeEventListener("visibilitychange", visibility); };
   }, [runId, generation, status, terminal]);
 
+  const current = presentation?.runId === runId && presentation.generation === generation ? presentation : undefined;
+  const { revision, entries } = current?.response ?? emptyResponse;
+  const failure = current?.failure;
   useEffect(() => { if (revision) onAdvanced?.(); }, [revision, onAdvanced]);
 
   if (status === "succeeded" || status === "queued") return null;
@@ -83,5 +101,7 @@ export function WorkflowResponseStream({ runId, generation, status, onAdvanced, 
         ? "Interrupted response" : failure ? "Response updates unavailable" : entry.state === "settled" ? "Awaiting committed output" : "Response in progress"}</h4>
       <p className="whitespace-pre-wrap wrap-anywhere">{entry.text}</p>
     </section>);
-  return <>{sections}{failure && (!terminal || sections.length>0) && <p role="status" className="text-xs text-muted-foreground">{failure}</p>}</>;
+  const showFailure = failure && (!terminal || sections.length > 0);
+  if (!sections.length && !showFailure) return null;
+  return <>{sections}{showFailure && <p role="status" className="text-xs text-muted-foreground">{failure}</p>}</>;
 }

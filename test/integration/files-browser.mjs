@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chromium } from "playwright";
 import { createFixture } from "../fixtures/worker-ui-fixture.mjs";
+import { checkConversationSpace } from "./conversation-space-browser.mjs";
 
 function paste(box, { plain = "", html = "", files = [] }) {
   return box.evaluate((node, { plain, html, files }) => {
@@ -98,7 +99,9 @@ export async function testFilesBrowser(workerScript, fileRuntime) {
     assert.equal(await page.getByText(/^Execution settings/).isVisible(), false);
     await checkComposerLayout(page, box);
 
-    await page.getByRole("button", { name: "Browse Files" }).click();
+    const attach = page.getByRole("button", { name: "Attach files" });
+    await attach.click();
+    await page.getByRole("menuitem", { name: "Browse Files" }).click();
     const search = page.getByRole("textbox", { name: "Search files" });
     await search.waitFor();
     await search.press("Escape");
@@ -196,7 +199,11 @@ export async function testFilesBrowser(workerScript, fileRuntime) {
       }
       await route.continue();
     });
-    await paste(box, { files: [{ name: "Retry evidence.txt", type: "text/plain", contents: "Recovered evidence" }] });
+    await box.evaluate(node => {
+      const data = new DataTransfer();
+      data.items.add(new File(["Recovered evidence"], "Retry evidence.txt", { type: "text/plain" }));
+      node.dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
+    });
     await page.getByRole("alert").filter({ hasText: /Storage temporarily unavailable/ }).waitFor();
     assert.equal(await send.isDisabled(), true);
     await page.getByRole("button", { name: "Retry Retry evidence.txt", exact: true }).click();
@@ -205,7 +212,12 @@ export async function testFilesBrowser(workerScript, fileRuntime) {
     assert.equal(retries[0], retries[1], "A file retry keeps the original upload identity");
 
     const passage = "BROWSER SELECTED EXCERPT NEAR THE END";
-    await page.getByLabel("Upload attachments").setInputFiles({ name: "Browser passage.txt", mimeType: "text/plain",
+    await attach.click();
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      page.getByRole("menuitem", { name: "Upload files" }).click(),
+    ]);
+    await chooser.setFiles({ name: "Browser passage.txt", mimeType: "text/plain",
       buffer: Buffer.from("unused evidence ".repeat(7000) + "\n" + passage) });
     const consent = page.getByRole("checkbox", { name: "Send with shortened document content" });
     await consent.waitFor();
@@ -238,6 +250,11 @@ export async function testFilesBrowser(workerScript, fileRuntime) {
     assert.equal(saved.status(), 200);
     const run = (await saved.json()).turns.find(item => item.id === turnId);
     assert.ok(run?.runId, "The submitted turn has a persisted Run");
+
+    const workspacePage = await browserContext.newPage();
+    try {
+      await checkConversationSpace(workspacePage, fixture.origin);
+    } finally { await workspacePage.close(); }
     return run.runId;
   } finally {
     await browser?.close();

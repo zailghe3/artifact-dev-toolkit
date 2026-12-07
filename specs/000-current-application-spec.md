@@ -118,7 +118,9 @@
 ## 9. Conversations
 
 - Authorised repository users can start, rename, reopen, and continue Conversations.
-- The compact composer stays accessible while the message timeline scrolls. Long drafts scroll within the editor and can be expanded. History can be collapsed, with search and saved conversations available on narrow and wide screens.
+- The timeline and bottom-anchored composer share the conversation panel's width. Prose keeps a readable line length, and tables and code can use the wider panel. Long drafts scroll within the editor and can be expanded.
+- Desktop history can be resized by dragging its edge or using the keyboard, and collapses to a rail with access to history, new conversations and section shortcuts. The browser remembers the width and expanded state. On narrow screens, history opens from a touch-friendly control.
+- Run history is accessible from Conversations history. The Knowledge library and Configure Advisor links are accessible from Advisor history. Shortcuts remain available when history is collapsed.
 - Execution settings, reference selection and formatting are available through composer options. Closing the options preserves the draft and selections.
 - History searches titles, messages, committed responses, displayed results, recorded interactions, and writing drafts. Results open the matching exchange or section.
 - Pins, archived status, categories, and execution preferences are personal within a repository. History shows active or waiting Runs and supports filtering.
@@ -134,9 +136,9 @@
 - Notifications persist from durable execution transitions and link to authorised Runs and review requests.
 - Display Output sections appear when their activations complete. Follow-up context can include displayed results and human responses from successful or rejected Runs. Structured answers retain their issued field semantics and accepted typed values. Runtime keeps recent and requested exact exchanges within its budget and carries forward a bounded summary. The timeline flags shortened or omitted history.
 - Users can quote passages from authorised interaction content, including individually identified options, fields, and answers. Ordinary follow-up context excludes unselected decision options and hidden input context.
-- Each turn shows execution status, definition changes, and a link to the underlying Run. Expand Workflow activity to see actual activations, selected routes, waits, and retries.
-- Loaded output and activity history stay accessible as a Run advances. Copying all Workflow outputs uses the committed response sections at the time of the request.
-- Responses support safe rendered Markdown, raw viewing, and copying the complete response, a section, or a code block.
+- Each turn shows execution status and definition changes. Its Workflow activity header links to the underlying Run whether activity is expanded or collapsed. Expanding activity reveals activations, selected routes, waits and retries.
+- Response actions follow the content. They support copying, viewing raw Markdown, and quoting exact passages. The post-response actions also offer Conversation alternatives when eligible.
+- Multi-section Workflows scope Markdown and quoting to each section. The Workflow output group can be copied in full from its committed sections at the time of the request. Code blocks can be copied independently. Loaded output and activity history stay accessible as a Run advances.
 - Knowledge Proposal actions appear after a successful Run when the source is verified. Repeated visits to a block can produce distinct actions. Optional response actions do not resume suspended execution.
 - Standalone Runs remain available in Workflow history and through their original URLs.
 - See [Using Conversations](../docs/conversations.md).
@@ -172,7 +174,7 @@
 - Files is the repository-scoped workspace for persistent uploads, downloads, categorisation, previews and version history.
 - Content replacement creates an immutable version. File owners can recover, retry or discard an unpublished upload. They can archive and restore files or confirm permanent deletion of unreferenced files. Recovery claims are exclusive and expired workers cannot change a newer attempt or a published version.
 - Conversations and Advisor share a Markdown composer that preserves supported formatting from pasted content. Pasted images, clipboard files and large plain-text pastes become attachments without submitting the message. Short text pastes stay in the message.
-- The composer supports local uploads, drag and drop and selection of existing Files. Attachment progress, failures and review requirements remain visible with the composer options closed.
+- The attachment menu offers uploads from the device and selection from the Files library in both the ordinary and edit-message composers. Drag and drop is also supported. Attachment progress, failures and review requirements remain visible with the composer options closed.
 - Attachment-only messages require a compatible target. Run admission records the exact versions and authorised consumers. Editing and regenerating a turn preserve its attachments unless the author removes or replaces them.
 - Agents receive extracted text or supported native images through their authorised Connections. Workflow authors opt individual Agents into attached content. The Advisor starter opts its read-only analysis Agent in. The composer explains known target, provider and model constraints before submission.
 - Attached documents share a 96 KiB execution budget. The composer distinguishes original bytes, extracted text and covered text. When automatic coverage is incomplete, the user approves the shortened input or selects a passage. Run provenance records the exact text range, extraction revision and applicable budget.

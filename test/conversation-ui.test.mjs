@@ -34,6 +34,8 @@ test('rendered Markdown uses semantic tables and omits executable content and ge
   assert.match(html, /<ul><li>/);
   assert.match(html, /<th scope="col">Region<\/th>/);
   assert.match(html, /<td>OK<\/td>/);
+  assert.ok(html.indexOf('Review &amp; save to knowledge') < html.indexOf('aria-label="Copy complete response"'));
+  assert.ok(html.indexOf('aria-label="Copy complete response"') < html.indexOf('Show raw Markdown'));
   assert.match(html, /href="https:\/\/example.com\/"[^>]*rel="noopener noreferrer"/);
   assert.doesNotMatch(html, /javascript:|<script|<img|dangerous_source|trigger\(\)/i);
   assert.doesNotMatch(html, /<button[^>]*>Review &amp; save to knowledge/);
@@ -286,6 +288,159 @@ test('Run content reconciles a burst across moving pages and copies the committe
   }
 });
 
+const committed = index => {
+  const item = displayItem(index);
+  return { ...item, section: { ...item.section, markdown: `Committed output ${index}` } };
+};
+const streamEntry = (revision, text, state = 'provisional', activationId = 'streaming-agent') => ({
+  revision, text, state, activationId, nodeId: 'agent', generation: 1, iteration: 1, attempt: 1, turn: 1,
+});
+const batch = (revision, ...entries) => ({ revision, snapshot: true, entries });
+
+async function withConversationRun(t, { status, items, sections = [], poll = async () => batch(1) }, check) {
+  const id = crypto.randomUUID(), turnId = crypto.randomUUID(), runId = crypto.randomUUID();
+  const conversation = { id, title: 'Response actions fixture', target: { kind: 'workflow', id: 'advisor' } };
+  let turn = { id: turnId, runId, status, ordinal: 1, generation: 1, message: 'Run the Workflow', targetName: 'Advisor',
+    sections, ...(items && { content: { items, before: null, revision: '1' } }) };
+  const intervals = new Map();
+  t.mock.method(globalThis, 'setInterval', (callback, ms) => {
+    const timer = {};
+    intervals.set(timer, { callback, ms });
+    return timer;
+  });
+  t.mock.method(globalThis, 'clearInterval', timer => intervals.delete(timer));
+  const oldDocument = globalThis.document, oldEventSource = globalThis.EventSource;
+  const connections = [];
+  globalThis.document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} };
+  globalThis.EventSource = class {
+    constructor(url) { this.url = url; connections.push(this); }
+    close() { this.closed = true; }
+  };
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.startsWith('/api/conversations?')) return Response.json({ items: [], next: null });
+    if (url === `/api/conversations/${id}`) return Response.json({ conversation, turns: [turn], head: { id: turnId }, earlier: null });
+    if (url.includes('/response-stream?')) return Response.json(await poll());
+    if (url.endsWith('/evidence?view=activity')) return Response.json({ entries: [], before: null, revision: '1' });
+    throw new Error(`Unexpected request ${url}`);
+  });
+  let view;
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+  try {
+    await act(async () => {
+      view = create(wrap(React.createElement(ConversationWorkspace, { view: '/advisor', id, preselected: conversation.target, draftScope: 'fixture' })));
+    });
+    await act(tick);
+    await check({
+      order: () => responseOrder(view.toJSON()),
+      connections,
+      publish: value => act(async () => connections.at(-1).onmessage({ data: JSON.stringify(value) })),
+      reload: async content => {
+        turn = { ...turn, ...content };
+        await act(async () => {
+          for (const { callback, ms } of [...intervals.values()]) if (ms === 2000) callback();
+          await tick();
+        });
+      },
+    });
+  } finally {
+    if (view) await act(async () => view.unmount());
+    if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
+    if (oldEventSource === undefined) delete globalThis.EventSource; else globalThis.EventSource = oldEventSource;
+  }
+}
+
+const textOf = node => typeof node === 'string' ? node : (node.children ?? []).map(textOf).join('');
+function responseOrder(tree) {
+  if (!tree || typeof tree === 'string') return [];
+  if (Array.isArray(tree)) return tree.flatMap(responseOrder);
+  if (tree.type === 'p' && /^(Committed output \d+|Partial response)/.test(textOf(tree))) return [textOf(tree)];
+  const label = tree.props['aria-label'];
+  if (tree.props.role === 'group' && /^(Actions for |Response actions|Workflow output actions|Conversation actions)/.test(label)) {
+    return [[label, ...tree.children.filter(node => node.type === 'button').map(node => node.props['aria-label'] ?? textOf(node))]];
+  }
+  return (tree.children ?? []).flatMap(responseOrder);
+}
+const sectionActions = ['Show raw Markdown', 'Quote response passage'];
+const copyAll = 'Copy all Workflow outputs';
+const alternatives = 'Conversation alternatives';
+
+test('a successful Run with one committed output groups all actions after the content', t =>
+  withConversationRun(t, { status: 'succeeded', items: [committed(1)] }, async ({ order }) => {
+    assert.deepEqual(order(), ['Committed output 1', ['Actions for Display 1', copyAll, ...sectionActions, alternatives]]);
+  }));
+
+test('a rejected Run with no visible stream keeps alternatives with its committed output actions', t =>
+  withConversationRun(t, {
+    status: 'rejected', items: [committed(1)],
+    poll: async () => batch(2, streamEntry(1, 'Partial response already committed', 'interrupted', outputId(1)),
+      streamEntry(2, 'Partial response discarded', 'discarded')),
+  }, async ({ order }) => {
+    assert.deepEqual(order(), ['Committed output 1', ['Actions for Display 1', copyAll, ...sectionActions, alternatives]]);
+  }));
+
+test('a rejected Run places its whole-Workflow footer after an interrupted response', async t => {
+  const pending = Promise.withResolvers();
+  await withConversationRun(t, { status: 'rejected', items: [committed(1)], poll: () => pending.promise }, async ({ order }) => {
+    assert.deepEqual(order(), ['Committed output 1', ['Actions for Display 1', copyAll, ...sectionActions, alternatives]]);
+    await act(async () => { pending.resolve(batch(1, streamEntry(1, 'Partial response interrupted', 'interrupted'))); });
+    assert.deepEqual(order(), [
+      'Committed output 1', ['Actions for Display 1', ...sectionActions],
+      'Partial response interrupted', ['Workflow output actions', copyAll, alternatives],
+    ]);
+  });
+});
+
+test('an active Run keeps its stream connection and visible output as committed evidence arrives', t =>
+  withConversationRun(t, { status: 'running' }, async ({ order, publish, reload, connections }) => {
+    await publish(batch(1, streamEntry(1, 'Partial response')));
+    assert.deepEqual(order(), ['Partial response']);
+    await reload({ content: { items: [committed(1)], before: null, revision: '2' } });
+    assert.deepEqual(order(), [
+      'Committed output 1', ['Actions for Display 1', ...sectionActions], 'Partial response', ['Workflow output actions', copyAll],
+    ]);
+    await publish(batch(2, streamEntry(2, 'Partial response continues')));
+    assert.deepEqual(order(), [
+      'Committed output 1', ['Actions for Display 1', ...sectionActions], 'Partial response continues', ['Workflow output actions', copyAll],
+    ]);
+    assert.equal(connections.length, 1);
+    assert.equal(connections[0].closed, undefined);
+
+    await reload({ generation: 2 });
+    assert.deepEqual(order(), ['Committed output 1', ['Actions for Display 1', copyAll, ...sectionActions]]);
+    assert.equal(connections.length, 2);
+    assert.equal(connections[0].closed, true);
+    assert.equal(new URL(connections[1].url, 'https://fixture.example').searchParams.get('after'), '0');
+    await publish(batch(1, { ...streamEntry(1, 'Partial response from the retry'), generation: 2 }));
+    assert.deepEqual(order(), [
+      'Committed output 1', ['Actions for Display 1', ...sectionActions],
+      'Partial response from the retry', ['Workflow output actions', copyAll],
+    ]);
+  }));
+
+test('multiple outputs keep section actions and a single whole-Workflow footer', t =>
+  withConversationRun(t, {
+    status: 'rejected', items: [committed(1), committed(2)],
+    poll: async () => batch(1, streamEntry(1, 'Partial response interrupted', 'interrupted')),
+  }, async ({ order }) => {
+    assert.deepEqual(order(), [
+      'Committed output 1', ['Actions for Display 1', 'Copy section', ...sectionActions],
+      'Committed output 2', ['Actions for Display 2', 'Copy section', ...sectionActions],
+      'Partial response interrupted', ['Workflow output actions', copyAll, alternatives],
+    ]);
+  }));
+
+for (const status of ['failed', 'cancelled']) {
+  test(`a ${status} Run with historical output keeps copy after interrupted text`, t =>
+    withConversationRun(t, { status, sections: [{ id: 'legacy', markdown: 'Committed output 1' }],
+      poll: async () => batch(1, streamEntry(1, 'Partial response interrupted', 'interrupted')),
+    }, async ({ order }) => {
+      assert.deepEqual(order(), [
+        'Committed output 1', ['Response actions', ...sectionActions],
+        'Partial response interrupted', ['Workflow output actions', 'Copy complete response'],
+      ]);
+    }));
+}
+
 test('activity refresh preserves loaded visits and reconciles their final states during retries and cancellation', async t => {
   const epoch = Date.parse('2026-11-28T12:00:00.000Z');
   const entry = (n, state = 'completed') => ({
@@ -306,10 +461,15 @@ test('activity refresh preserves loaded visits and reconciles their final states
   const oldDocument = globalThis.document;
   globalThis.document = { visibilityState: 'visible' };
   let view;
-  const render = status => wrap(React.createElement(WorkflowRunActivity, { runId: 'run', status }));
+  const render = status => wrap(React.createElement(WorkflowRunActivity, { runId: 'run', status, showRunLink: true }));
   const rows = () => view.root.findAllByType('li').map(node => node.findAllByType('p').map(p => p.children.join('')));
   try {
     await act(async () => { view = create(render('running')); });
+    const activityToggle = () => view.root.findAllByType('button').find(button => button.props['aria-controls']);
+    const runLink = () => view.root.findByType('a');
+    assert.equal(activityToggle().props['aria-expanded'], true);
+    assert.equal(runLink().props.href, '/workflows/runs/run');
+    assert.equal(runLink().parent.parent, activityToggle().parent);
     await act(async () => { await buttonNamed(view, 'Load earlier activity').props.onClick(); });
     assert.equal(rows().length, 21);
     assert.deepEqual(rows().at(-3), ['Step 3', 'Running']);
@@ -331,6 +491,8 @@ test('activity refresh preserves loaded visits and reconciles their final states
     await act(async () => { view.update(render('cancelled')); });
     assert.equal(rows().length, 55);
     assert.deepEqual(rows().filter(row => row[0] === 'Step 6').map(row => row[1]), ['Cancelled · Attempt 2', 'Failed']);
+    assert.equal(activityToggle().props['aria-expanded'], false);
+    assert.equal(runLink().props.href, '/workflows/runs/run');
   } finally {
     if (view) await act(async () => view.unmount());
     if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
@@ -381,7 +543,8 @@ test('complete response copies every authorised section in order without eager l
     const preview = view.root.findAllByType('button').filter(button => button.children.join('') === 'View output');
     assert.equal(preview.length, 2);
     await act(async () => { preview[0].props.onClick(); });
-    await act(async () => { await view.root.findByProps({ 'aria-label': 'Copy section' }).props.onClick(); });
+    const firstSection = view.root.findAllByProps({ role: 'group', 'aria-label': 'Actions for Finding' })[0];
+    await act(async () => { await firstSection.findByProps({ 'aria-label': 'Copy section' }).props.onClick(); });
     await act(async () => { await view.root.findByProps({ 'aria-label': 'Copy complete response' }).props.onClick(); });
     assert.deepEqual(requestIds, ['first-visit', 'second-visit']);
     assert.deepEqual(writes, [first, [first, second, final].join('\n\n')]);
@@ -412,6 +575,8 @@ test('the shared composer applies a Workflow template and retries an uncertain s
     return Response.json({ items: [], next: null });
   });
   let view, opened;
+  const previousDocument = globalThis.document;
+  globalThis.document = { addEventListener() {}, removeEventListener() {} };
   try {
     await act(async () => {
       view = create(wrap(React.createElement(ConversationWorkspace, { view: '/advisor', preselected: target, draftScope: 'fixture' }),
@@ -451,7 +616,10 @@ test('the shared composer applies a Workflow template and retries an uncertain s
     assert.equal(requests.length, 2);
     assert.deepEqual(requests[0], requests[1]);
     assert.equal(opened, `/advisor?conversation=${requests[0].conversationId}`);
-  } finally { if (view) await act(async () => view.unmount()); }
+  } finally {
+    if (view) await act(async () => view.unmount());
+    if (previousDocument === undefined) delete globalThis.document; else globalThis.document = previousDocument;
+  }
 });
 
 test("structured responses render a sortable table and keep the exact raw source", async () => {

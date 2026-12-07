@@ -1,7 +1,9 @@
 "use client";
 
+import * as Dialog from "@radix-ui/react-dialog";
+import { Quote, X } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-request";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type SyntheticEvent } from "react";
 import { conversationReferenceSchema, MAX_CONVERSATION_REFERENCES, referenceKinds, type ConversationReference,
   type ReferenceOption, type ReferencePart } from "../adt-runtime/src/conversation-reference-contract";
 import { conversationRequest } from "@/lib/conversation-client";
@@ -30,8 +32,9 @@ function exactSelection(text: string, start: number, end: number) {
   return text.slice(start, end);
 }
 
-export function QuotePassage({ label, getText, sourceText, onQuote }: { label: string; onQuote: (quote: string) => void } &
+export function QuotePassage({ label, getText, sourceText, onQuote, dialog }: { label: string; onQuote: (quote: string) => void; dialog?: boolean } &
   ({ getText: () => Promise<string> | string; sourceText?: never } | { sourceText: string; getText?: never })) {
+  const [open, setOpen] = useState(false);
   const [loaded, setLoaded] = useState<string>();
   const text = sourceText ?? loaded;
   const [selected, setSelected] = useState("");
@@ -40,20 +43,27 @@ export function QuotePassage({ label, getText, sourceText, onQuote }: { label: s
   async function load() {
     if (!getText || loading || text !== undefined) return;
     setLoading(true);
+    setError("");
     try { setLoaded(await getText()); }
     catch (failure) { setError(apiErrorMessage(failure, "This passage is unavailable.")); }
     finally { setLoading(false); }
   }
   function add(quote: string) {
     if (!quote.trim() || new TextEncoder().encode(quote).length > 4096) { setError("Select up to 4 KiB of exact text."); return; }
-    try { onQuote(quote); setError(""); }
+    try { onQuote(quote); setError(""); setOpen(false); }
     catch (failure) { setError(apiErrorMessage(failure, "The quote could not be added.")); }
+  }
+  function select(event: SyntheticEvent<HTMLTextAreaElement>) {
+    if (text !== undefined) {
+      const { selectionStart, selectionEnd } = event.currentTarget;
+      setSelected(exactSelection(text, selectionStart, selectionEnd));
+    }
   }
   const editor = <>
     {loading && <p role="status">Loading text…</p>}
     {text !== undefined && <div className="mt-1 space-y-1">
       <label>Select a passage<textarea aria-label={`Select passage from ${label}`} readOnly value={text} rows={4} className="adt-field font-mono"
-        onSelect={event => setSelected(exactSelection(text, event.currentTarget.selectionStart, event.currentTarget.selectionEnd))} /></label>
+        onSelect={select} onKeyUp={select} onPointerUp={select} /></label>
       <div className="flex flex-wrap gap-1">
         <button type="button" className={buttonStyles.subtle} disabled={!selected.trim()} onClick={() => add(selected)}>Add selected quote</button>
         {text.trim() && new TextEncoder().encode(text).length <= 4096 && <button type="button" className={buttonStyles.subtle}
@@ -62,6 +72,21 @@ export function QuotePassage({ label, getText, sourceText, onQuote }: { label: s
     </div>}
     {error && <p role="alert" className="text-destructive">{error}</p>}
   </>;
+  if (dialog) return <Dialog.Root open={open} onOpenChange={value => { setOpen(value); if (value) void load(); }}>
+    <Dialog.Trigger className={buttonStyles.subtle} type="button">
+      <Quote className="size-4" aria-hidden="true" />Quote {label}
+    </Dialog.Trigger>
+    <Dialog.Portal>
+      <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50" />
+      <Dialog.Content className="adt-conversation-dialog" aria-describedby={undefined}>
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <Dialog.Title className="text-base font-semibold">Quote {label}</Dialog.Title>
+          <Dialog.Close className={`${buttonStyles.subtle} size-9 px-0`} aria-label="Close quote picker"><X size={16} aria-hidden="true" /></Dialog.Close>
+        </div>
+        {editor}
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>;
   return sourceText !== undefined ? <div className="min-w-0 text-xs">{editor}</div> :
     <details className="mt-2 min-w-0 text-xs" onToggle={event => { if (event.currentTarget.open) void load(); }}>
       <summary className="cursor-pointer text-muted-foreground">Quote {label}</summary>

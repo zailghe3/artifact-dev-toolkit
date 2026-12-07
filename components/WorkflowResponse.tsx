@@ -151,9 +151,15 @@ function Recommendations({ value, evidence, quote }: {
   </div>;
 }
 
-function ResponseSectionView({ runId, section, raw, preview, references }: {
-  runId: string; section: ResponseSection; raw: boolean; preview: (id: string) => Promise<void>; references?: ReferenceContext;
+export function ResponseActions({ children, label }: { children: ReactNode; label: string }) {
+  return <div role="group" aria-label={label} className="adt-response-actions">{children}</div>;
+}
+
+function ResponseSectionView({ runId, section, copyLabel, copyAll, preview, references, conversationActions }: {
+  runId: string; section: ResponseSection; copyLabel: string | false; copyAll?: () => Promise<string>;
+  preview: (id: string) => Promise<void>; references?: ReferenceContext; conversationActions?: ReactNode;
 }) {
+  const [raw, setRaw] = useState(false);
   const router = useRouter();
   const [pending, setPending] = useState<string>();
   const [error, setError] = useState("");
@@ -202,9 +208,6 @@ function ResponseSectionView({ runId, section, raw, preview, references }: {
       <button type="button" className={buttonStyles.secondary} disabled={Boolean(pending)}
         onClick={() => void invoke(section.id, false)}>{pending ? "Loading…" : "View full output"}</button>
     </div>}
-    {references && <QuotePassage label="response passage" getText={() => loadResponseSection(runId, section)}
-      onQuote={quote => referenceQuote(references, section.id, section.contentSource === "display" ? "display" : "assistant",
-        section.label ?? "Assistant response", quote)} />}
     {section.writingBlockId && <WritingBlockView id={section.writingBlockId} raw={raw} render={text => <Markdown text={text} />}
       onQuote={references ? (revision, quote) => references.add({
         reference: { kind: "writing", id: section.writingBlockId!, revision: revision.revision, quote }, label: revision.title,
@@ -212,7 +215,6 @@ function ResponseSectionView({ runId, section, raw, preview, references }: {
     {section.actions?.length ? <div className="mt-3 flex flex-wrap items-center gap-2">
       {markdown === undefined && section.actions[0].kind === "knowledge-proposal" && <button type="button" className={buttonStyles.secondary} disabled={Boolean(pending)}
         onClick={() => void invoke(section.actions![0].id, false)}>{pending === "preview" ? "Loading output…" : "View output"}</button>}
-      {section.label && markdown !== undefined && <CopyButton text={markdown} label="section" compact />}
       {section.actions.map(action => action.kind === "knowledge-proposal" ? <button key={action.id} type="button"
         className={buttonStyles.secondary} disabled={Boolean(pending)} onClick={() => void invoke(action.id, true)}>
         <BookOpen className="size-4" aria-hidden="true" />{pending === action.id ? "Opening proposal…" : "Review & save to knowledge"}
@@ -221,13 +223,25 @@ function ResponseSectionView({ runId, section, raw, preview, references }: {
       </a>)}
     </div> : null}
     {error && <p className="mt-2 text-sm text-destructive" role="alert">{error}</p>}
+    <ResponseActions label={section.label ? `Actions for ${section.label}` : "Response actions"}>
+      {copyAll ? <CopyButton text={copyAll} label="all Workflow outputs" showLabel compact />
+        : copyLabel && markdown !== "" && <CopyButton text={markdown ?? (() => loadResponseSection(runId, section))} label={copyLabel} compact />}
+      <button type="button" className={buttonStyles.subtle} aria-pressed={raw} onClick={() => setRaw(value => !value)}>
+        {raw ? <FileText aria-hidden="true" className="size-4" /> : <FileCode2 aria-hidden="true" className="size-4" />}
+        {raw ? "Show rendered" : "Show raw Markdown"}
+      </button>
+      {references && <QuotePassage dialog label="response passage" getText={() => loadResponseSection(runId, section)}
+        onQuote={quote => referenceQuote(references, section.id, section.contentSource === "display" ? "display" : "assistant",
+          section.label ?? "Assistant response", quote)} />}
+      {conversationActions}
+    </ResponseActions>
   </div>;
 }
 
-export function WorkflowResponse({ runId, sections, copyLabel = "complete response", references }: {
-  runId: string; sections: ResponseSection[]; copyLabel?: string; references?: ReferenceContext;
+export function WorkflowResponse({ runId, sections, copyLabel = "complete response", references, conversationActions, copyAll, afterSections }: {
+  runId: string; sections: ResponseSection[]; copyLabel?: string | false; references?: ReferenceContext;
+  conversationActions?: ReactNode; copyAll?: () => Promise<string>; afterSections?: ReactNode;
 }) {
-  const [raw, setRaw] = useState(false);
   const [previews, setPreviews] = useState(() => new Map<string, Pick<ResponseSection, "markdown" | "evidence">>());
   const visible = sections.map(section => section.markdown === undefined ? { ...section, ...previews.get(section.id) } : section);
   async function preview(id: string) {
@@ -237,17 +251,20 @@ export function WorkflowResponse({ runId, sections, copyLabel = "complete respon
       await conversationRequest<Pick<ResponseSection, "markdown" | "evidence">>(outputUrl(runId, section));
     setPreviews(previous => new Map(previous).set(id, content));
   }
-  if (!visible.length) return null;
-  const response = visible.every(section => section.markdown !== undefined)
-    ? visible.map(section => section.markdown).filter(Boolean).join("\n\n") : () => completeResponseText(runId, visible);
+  if (!visible.length) return <>
+    {afterSections}
+    {conversationActions && <ResponseActions label="Conversation actions">{conversationActions}</ResponseActions>}
+  </>;
+  const single = visible.length === 1;
+  const groupActions = !single || Boolean(afterSections);
   return <div className="min-w-0">
-    <div className="mb-3 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
-      {response && <CopyButton text={response} label={copyLabel} compact />}
-      <button type="button" className={buttonStyles.subtle} aria-pressed={raw} onClick={() => setRaw(value => !value)}>
-        {raw ? <FileText aria-hidden="true" className="size-4" /> : <FileCode2 aria-hidden="true" className="size-4" />}
-        {raw ? "Show rendered" : "Show raw Markdown"}
-      </button>
-    </div>
-    {visible.map(section => <ResponseSectionView key={section.id} runId={runId} section={section} raw={raw} preview={preview} references={references} />)}
+    {visible.map(section => <ResponseSectionView key={section.id} runId={runId} section={section}
+      copyLabel={single ? !groupActions && copyLabel : "section"} copyAll={groupActions ? undefined : copyAll}
+      preview={preview} references={references} conversationActions={groupActions ? undefined : conversationActions} />)}
+    {afterSections}
+    {groupActions && (copyLabel || conversationActions) && <ResponseActions label="Workflow output actions">
+      {copyLabel && <CopyButton text={copyAll ?? (() => completeResponseText(runId, visible))} label={copyLabel} showLabel compact />}
+      {conversationActions}
+    </ResponseActions>}
   </div>;
 }
