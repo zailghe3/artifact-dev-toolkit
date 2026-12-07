@@ -1,55 +1,72 @@
 "use client";
 
 import Link from "next/link";
-import { FilePlus2, Paperclip, X } from "lucide-react";
-import { useRef, useState, type DragEvent } from "react";
-import { MAX_IMAGE_BYTES, MAX_TURN_FILES, MAX_TURN_FILE_BYTES, MAX_TURN_IMAGE_BYTES, type FilePage, type FileReservation, type FileVersion } from "../adt-runtime/src/file-contract.ts";
+import { FolderOpen, Paperclip, X } from "lucide-react";
+import { useId, useRef, useState, type DragEvent } from "react";
+import { MAX_FILE_BYTES, MAX_IMAGE_BYTES, MAX_TURN_FILES, MAX_TURN_FILE_BYTES, MAX_TURN_IMAGE_BYTES, type FilePage, type FileReservation, type FileVersion } from "../adt-runtime/src/file-contract.ts";
 import { fileHref, fileRequest, formatFileSize, selectVersion, uploadLibraryFile, type SelectedFile } from "@/lib/file-client";
 import { buttonStyles } from "./Ui";
 
-type UploadJob = { file: File; id: string; progress: number; error?: string; done?: boolean; reservation?: FileReservation };
+type UploadJob = { file: File; id: string; progress?: number; error?: string; reservation?: FileReservation };
 export function useFileUploads(source: "library" | "conversation", complete: (version: FileVersion) => void, fileId?: string) {
   const [jobs, setJobs] = useState<UploadJob[]>([]);
+  const queue = useRef<UploadJob[]>([]);
   const running = useRef(false);
   function update(id: string, change: Partial<UploadJob>) {
     setJobs(previous => previous.map(job => job.id === id ? { ...job, ...change } : job));
   }
-  async function upload(items: UploadJob[]) {
-    if (running.current || !items.length) return;
+  async function upload() {
+    if (running.current) return;
     running.current = true;
     try {
-      for (const job of items) {
-        update(job.id, { error: undefined, progress: 0 });
+      while (queue.current.length) {
+        const job = queue.current.shift()!;
+        update(job.id, { progress: 0 });
         try {
           const version = await uploadLibraryFile(job.file, job.id, source, progress => update(job.id, { progress }), fileId, reservation => update(job.id, { reservation }));
-          update(job.id, { done: true, progress: 100 });
+          setJobs(previous => previous.filter(item => item.id !== job.id));
           complete(version);
         } catch (error) { update(job.id, { error: error instanceof Error ? error.message : "The upload failed." }); }
       }
     } finally { running.current = false; }
   }
   function add(files: File[]) {
-    if (running.current || !files.length) return;
-    const items = files.map(file => ({ file, id: crypto.randomUUID(), progress: 0 }));
-    setJobs(previous => [...previous.filter(job => !job.done), ...items]);
-    void upload(items);
+    if (!files.length) return;
+    const items = files.map(file => ({ file, id: crypto.randomUUID() }));
+    setJobs(previous => [...previous, ...items]);
+    queue.current.push(...items);
+    void upload();
   }
-  return { jobs: jobs.filter(job => !job.done), add, retry: (job: UploadJob) => { void upload([job]); },
-    discard: (job: UploadJob) => setJobs(previous => previous.filter(item => item !== job)),
-    busy: jobs.some(job => !job.error && !job.done) };
+  function retry(job: UploadJob) {
+    if (running.current) return;
+    update(job.id, { error: undefined });
+    queue.current.push(job);
+    void upload();
+  }
+  function discard(job: UploadJob) {
+    if (!job.error && !queue.current.some(item => item.id === job.id)) return;
+    queue.current = queue.current.filter(item => item.id !== job.id);
+    setJobs(previous => previous.filter(item => item.id !== job.id));
+  }
+  return { jobs, add, retry, discard, busy: jobs.some(job => !job.error) };
 }
 
-export function FileUploadJobs({ uploads }: { uploads: ReturnType<typeof useFileUploads> }) {
+export function FileUploadJobs({ uploads, compact = false }: { uploads: ReturnType<typeof useFileUploads>; compact?: boolean }) {
   if (!uploads.jobs.length) return null;
-  return <ul className="grid gap-1 text-sm" aria-label="File uploads">{uploads.jobs.map(job => <li key={job.id} className="flex flex-wrap items-center gap-2">
-    <span>{job.file.name}</span>
-    {job.error ? <><span role="alert" className="text-destructive">{job.error}</span>
-      <button type="button" className={buttonStyles.subtle} disabled={uploads.busy} onClick={() => uploads.retry(job)}>Retry</button>
-      <button type="button" className={buttonStyles.subtle} onClick={() => uploads.discard(job)}>Remove</button>
+  return <ul className={compact ? "flex flex-wrap gap-1.5 text-xs" : "grid gap-1 text-sm"} aria-label="File uploads">{uploads.jobs.map(job =>
+    <li key={job.id} className={`flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 ${compact ? "rounded-md border border-border px-2 py-1" : ""}`}>
+    <span className="min-w-0 wrap-anywhere">{job.file.name}</span>
+    {job.error ? <><span role="alert" className="text-destructive">{job.error}
+      {job.file.size > MAX_FILE_BYTES && " Split this file into smaller parts to attach it."}</span>
+      {job.file.size <= MAX_FILE_BYTES && <button type="button" className={buttonStyles.subtle} disabled={uploads.busy}
+        aria-label={`Retry ${job.file.name}`} onClick={() => uploads.retry(job)}>Retry</button>}
       {job.reservation && <Link href={`/files?file=${job.reservation.id}`} target="_blank" rel="noreferrer"
         className={buttonStyles.subtle}>Open upload in Files</Link>}</> :
-      <><progress aria-label={`Uploading ${job.file.name}`} max={100} value={job.progress} />
-        <span>{job.progress === 100 ? "Verifying and extracting…" : `${job.progress}%`}</span></>}
+      job.progress === undefined ? <span className="text-muted-foreground">Queued</span> :
+      <><progress className={compact ? "w-12" : undefined} aria-label={`Uploading ${job.file.name}`} max={100} value={job.progress} />
+        <span className="text-muted-foreground">{job.progress === 100 ? "Verifying and extracting…" : `${job.progress}%`}</span></>}
+    {(job.error || job.progress === undefined) && <button type="button" className={buttonStyles.subtle}
+      aria-label={`Remove ${job.file.name}`} onClick={() => uploads.discard(job)}>Remove</button>}
   </li>)}</ul>;
 }
 
@@ -59,7 +76,8 @@ export function selectFileError(files: SelectedFile[]) {
   const images = files.filter(file => file.image);
   if (images.some(file => file.size > MAX_IMAGE_BYTES) || images.reduce((sum, file) => sum + file.size, 0) > MAX_TURN_IMAGE_BYTES)
     return "Images can be up to 4 MiB each and 12 MiB in total.";
-  if (files.some(file => !file.image && !file.extracted)) return "Remove the files without supported images or extracted text before sending.";
+  const unavailable = files.filter(file => !file.image && !file.extracted);
+  if (unavailable.length) return `No supported image or extracted text is available for ${unavailable.map(file => file.filename).join(", ")}. The originals are in Files. Remove these attachments before sending.`;
   return "";
 }
 export function fileDrop(event: DragEvent, add: (files: File[]) => void) {
@@ -83,8 +101,10 @@ export function SelectedFiles({ files, remove, disabled }: { files: SelectedFile
   </ul>;
 }
 
-export function FilePicker({ files, select, remove, uploads, disabled }: { files: SelectedFile[]; select: (file: SelectedFile) => void;
-  remove: (id: string) => void; uploads: ReturnType<typeof useFileUploads>; disabled?: boolean }) {
+export function FilePicker({ files, select, uploads, disabled }: { files: SelectedFile[]; select: (file: SelectedFile) => void;
+  uploads: ReturnType<typeof useFileUploads>; disabled?: boolean }) {
+  const panelId = useId();
+  const browse = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [page, setPage] = useState<FilePage>();
@@ -98,32 +118,38 @@ export function FilePicker({ files, select, remove, uploads, disabled }: { files
     } catch (error) { setError(error instanceof Error ? error.message : "Files could not be loaded."); }
     finally { setBusy(false); }
   }
-  return <div className="grid gap-1.5">
-    <SelectedFiles files={files} remove={remove} disabled={disabled} />
-    <FileUploadJobs uploads={uploads} />
-    <div className="flex flex-wrap gap-1.5">
-      <label className={`${buttonStyles.subtle} cursor-pointer focus-within:ring-2 focus-within:ring-ring`}>
-        <input type="file" className="sr-only" multiple disabled={disabled || uploads.busy} aria-label="Upload attachments"
-          onChange={event => { uploads.add(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
-        <FilePlus2 size={16} aria-hidden="true" /> Upload files
-      </label>
-      <button type="button" className={buttonStyles.subtle} disabled={disabled} aria-expanded={open}
-        onClick={() => { setOpen(!open); if (!open) void search(query); }}>Browse Files</button>
+  function close() {
+    setOpen(false);
+    browse.current?.focus();
+  }
+  return <>
+    <label className={`${buttonStyles.subtle} cursor-pointer focus-within:ring-2 focus-within:ring-ring has-disabled:pointer-events-none has-disabled:opacity-50`}>
+      <input type="file" className="sr-only" multiple disabled={disabled} aria-label="Upload attachments"
+        onChange={event => { uploads.add(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
+      <Paperclip size={16} aria-hidden="true" /> Attach
+    </label>
+    <button ref={browse} type="button" title="Browse Files" aria-label="Browse Files" className={buttonStyles.subtle}
+      disabled={disabled} aria-expanded={open && !disabled} aria-controls={panelId}
+      onClick={() => { setOpen(!open); if (!open) void search(query); }}>
+      <FolderOpen size={16} aria-hidden="true" /><span className="hidden md:inline">Browse Files</span>
+    </button>
+    <div id={panelId} hidden={!open || disabled} className="adt-composer-popover z-20"
+      onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); close(); } }}>
+      <div className="grid gap-2">
+        <div className="flex gap-2"><input className="adt-field min-w-0" placeholder="Search files" aria-label="Search files" value={query}
+          onChange={event => setQuery(event.target.value)} onKeyDown={event => {
+            if (event.key === "Enter") { event.preventDefault(); void search(query); }
+          }} /><button type="button" className={buttonStyles.secondary} disabled={busy} onClick={() => void search(query)}>Search</button></div>
+        {error && <p role="alert" className="text-destructive">{error}</p>}
+        {busy && <p role="status">Loading files…</p>}
+        {page && !busy && <ul className="text-sm">{page.files.filter(file => file.current).map(file =>
+          <li key={file.id}><button type="button" className={`${buttonStyles.subtle} w-full justify-start`}
+            disabled={disabled || files.some(item => item.id === file.id)} onClick={() => { select(selectVersion(file.current!)); close(); }}>
+            <span className="min-w-0 truncate">{file.name}</span> <span className="shrink-0 text-muted-foreground">{formatFileSize(file.current!.size)}</span>
+          </button></li>)}</ul>}
+        {page?.nextOffset != null && <button type="button" className={buttonStyles.subtle} disabled={busy}
+          onClick={() => void search(query, page.nextOffset!)}>Next page</button>}
+      </div>
     </div>
-    {open && <div className="grid gap-2 rounded-md border border-border p-2">
-      <div className="flex gap-2"><input className="adt-field" placeholder="Search files" aria-label="Search files" value={query}
-        onChange={event => setQuery(event.target.value)} onKeyDown={event => {
-          if (event.key === "Enter") { event.preventDefault(); void search(query); }
-        }} /><button type="button" className={buttonStyles.secondary} disabled={busy} onClick={() => void search(query)}>Search</button></div>
-      {error && <p role="alert" className="text-destructive">{error}</p>}
-      {busy && <p role="status">Loading files…</p>}
-      {page && !busy && <ul className="max-h-44 overflow-y-auto text-sm">{page.files.filter(file => file.current).map(file =>
-        <li key={file.id}><button type="button" className={`${buttonStyles.subtle} w-full justify-start`}
-          disabled={disabled || files.some(item => item.id === file.id)} onClick={() => { select(selectVersion(file.current!)); setOpen(false); }}>
-          {file.name} <span className="text-muted-foreground">{formatFileSize(file.current!.size)}</span>
-        </button></li>)}</ul>}
-      {page?.nextOffset != null && <button type="button" className={buttonStyles.subtle} disabled={busy}
-        onClick={() => void search(query, page.nextOffset!)}>Next page</button>}
-    </div>}
-  </div>;
+  </>;
 }

@@ -118,7 +118,8 @@
 ## 9. Conversations
 
 - Authorised repository users can start, rename, reopen, and continue Conversations.
-- The composer stays accessible while history and the message timeline scroll. Saved conversations remain accessible on narrow screens.
+- The compact composer stays accessible while the message timeline scrolls. Long drafts scroll within the editor and can be expanded. History can be collapsed, with search and saved conversations available on narrow and wide screens.
+- Execution settings, reference selection and formatting are available through composer options. Closing the options preserves the draft and selections.
 - History searches titles, messages, committed responses, displayed results, recorded interactions, and writing drafts. Results open the matching exchange or section.
 - Pins, archived status, categories, and execution preferences are personal within a repository. History shows active or waiting Runs and supports filtering.
 - A conversation creator can confirm soft deletion after active execution ends. Legacy Conversations without a recorded creator can be archived. Run evidence and existing branches remain available.
@@ -170,7 +171,8 @@
 
 - Files is the repository-scoped workspace for persistent uploads, downloads, categorisation, previews and version history.
 - Content replacement creates an immutable version. File owners can recover, retry or discard an unpublished upload. They can archive and restore files or confirm permanent deletion of unreferenced files. Recovery claims are exclusive and expired workers cannot change a newer attempt or a published version.
-- Conversations and Advisor use a rich text composer with canonical Markdown, clipboard and local uploads, and selection of existing Files.
+- Conversations and Advisor share a Markdown composer that preserves supported formatting from pasted content. Pasted images, clipboard files and large plain-text pastes become attachments without submitting the message. Short text pastes stay in the message.
+- The composer supports local uploads, drag and drop and selection of existing Files. Attachment progress, failures and review requirements remain visible with the composer options closed.
 - Attachment-only messages require a compatible target. Run admission records the exact versions and authorised consumers. Editing and regenerating a turn preserve its attachments unless the author removes or replaces them.
 - Agents receive extracted text or supported native images through their authorised Connections. Workflow authors opt individual Agents into attached content. The Advisor starter opts its read-only analysis Agent in. The composer explains known target, provider and model constraints before submission.
 - Attached documents share a 96 KiB execution budget. The composer distinguishes original bytes, extracted text and covered text. When automatic coverage is incomplete, the user approves the shortened input or selects a passage. Run provenance records the exact text range, extraction revision and applicable budget.

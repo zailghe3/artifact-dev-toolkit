@@ -323,13 +323,40 @@ select:focus-visible {
     container-type: size;
   }
 
-  .adt-composer-options {
-    max-height: min(13rem, 34cqh);
-    scrollbar-gutter: stable;
+  .adt-composer-card {
+    @apply relative min-w-0 rounded-xl border border-border bg-card p-1.5 focus-within:border-ring;
+    --composer-input-height: max(3.25rem, min(9rem, 24cqh));
+  }
+
+  .adt-composer-card[data-expanded="true"] {
+    --composer-input-height: max(4.5rem, min(19rem, 43cqh));
   }
 
   .adt-composer-input {
-    max-height: max(3rem, min(12rem, 25cqh));
+    @apply overflow-y-auto overscroll-contain wrap-anywhere px-2 py-1 text-base leading-6 sm:text-sm;
+    field-sizing: content;
+    min-height: 3.25rem;
+    max-height: var(--composer-input-height);
+  }
+
+  [data-expanded="true"] > .adt-composer-input,
+  [data-expanded="true"] .adt-rich-input {
+    min-height: var(--composer-input-height);
+  }
+
+  .adt-composer-placeholder {
+    @apply pointer-events-none absolute px-2 py-1 text-base leading-6 text-muted-foreground sm:text-sm;
+  }
+
+  .adt-composer-popover {
+    @apply absolute inset-x-0 bottom-full mb-1 overflow-y-auto overscroll-contain rounded-lg border border-border bg-card p-3 shadow-lg sm:max-w-md;
+    max-height: min(19rem, 38cqh);
+  }
+
+  .adt-composer-attachments,
+  .adt-submission-detail {
+    @apply overflow-y-auto overscroll-contain;
+    max-height: max(2.75rem, min(7.5rem, 22cqh));
   }
 
   @media (max-width: 63.999rem) {

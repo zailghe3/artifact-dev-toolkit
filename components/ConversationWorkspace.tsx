@@ -2,14 +2,14 @@
 
 import { attachmentSelection, MAX_TURN_FILES, type FileDetail, type AttachmentSelection, type FileExcerpt, type FileSelection } from "../adt-runtime/src/file-contract.ts";
 import { fileRequest, selectVersion, type SelectedFile } from "@/lib/file-client";
-import { FilePicker, SelectedFiles, fileDrop, selectFileError, useFileUploads } from "./FilePicker";
+import { FilePicker, FileUploadJobs, SelectedFiles, fileDrop, selectFileError, useFileUploads } from "./FilePicker";
 import { AttachmentReview, useAttachmentReview } from "./AttachmentReview";
 import { MarkdownComposer } from "./MarkdownComposer";
 import { ArrowUp, GitBranch, History, MessageSquarePlus, Pencil, Pin, Search, Settings } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { conversationSubmissionSchema, MAX_EXACT_TURNS,
+import { conversationSubmissionSchema, MAX_CONVERSATION_INPUT_BYTES, MAX_EXACT_TURNS,
   type ConversationCursor, type ConversationFilters, type ConversationFork, type ConversationPreferences,
   type ConversationSubmission, type ConversationTarget } from "../adt-runtime/src/conversation-contract";
 import { AgentToolInspector } from "@/components/AgentToolInspector";
@@ -72,8 +72,11 @@ const detailUrl = (id: string, before?: number, focus?: Focus) => {
 const targetKey = (target: ConversationTarget) => `${target.kind}:${target.id}`;
 const textError = (error: unknown, fallback: string) => apiErrorMessage(error, fallback);
 const activeItem = "bg-accent text-accent-foreground font-medium";
+const exceedsMessageLimit = (value: string) => new TextEncoder().encode(value).length > MAX_CONVERSATION_INPUT_BYTES;
 
-function ConversationHistory({ view, id, refresh }: { view: ConversationView; id?: string; refresh: number }) {
+function ConversationHistory({ view, id, refresh, desktopOpen, toggleHistory }: {
+  view: ConversationView; id?: string; refresh: number; desktopOpen: boolean; toggleHistory: () => void;
+}) {
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState<HistoryFilters>({});
   const [targets, setTargets] = useState<ConversationTargetOption[]>([]);
@@ -126,16 +129,19 @@ function ConversationHistory({ view, id, refresh }: { view: ConversationView; id
     } finally { setMore(false); }
   }
 
-  return <aside aria-label="Conversation history" className="relative flex min-h-0 min-w-0 flex-col border-b border-border bg-muted/30 lg:border-r lg:border-b-0">
+  return <aside aria-label="Conversation history" className={`relative flex min-h-0 min-w-0 flex-col border-b border-border bg-muted/30 ${desktopOpen ? "lg:border-r lg:border-b-0" : ""}`}>
     <div className="flex shrink-0 items-center justify-between gap-2 px-3 py-1.5">
       <button type="button" className={`${buttonStyles.subtle} lg:hidden`} aria-expanded={mobileOpen} aria-controls="conversation-history"
         onClick={() => setMobileOpen(value => !value)}><History className="size-4" aria-hidden="true" />History</button>
-      <h2 className="hidden text-sm font-semibold lg:block">History</h2>
+      <button type="button" className={`${buttonStyles.subtle} hidden px-2 lg:inline-flex`} aria-label="History" title="History"
+        aria-expanded={desktopOpen} aria-controls="conversation-history" onClick={toggleHistory}>
+        <History className="size-4" aria-hidden="true" /><span className="hidden xl:inline">History</span>
+      </button>
       <Link className={buttonStyles.secondary} href={view} onClick={() => setMobileOpen(false)}>
         <MessageSquarePlus className="size-4" aria-hidden="true" />New conversation
       </Link>
     </div>
-    <div id="conversation-history" className={`${mobileOpen ? "flex" : "hidden"} adt-conversation-history min-h-0 flex-1 flex-col px-3 pb-3 lg:flex`}>
+    <div id="conversation-history" className={`${mobileOpen ? "flex" : "hidden"} adt-conversation-history min-h-0 flex-1 flex-col px-3 pb-3 ${desktopOpen ? "lg:flex" : "lg:hidden"}`}>
       <label className="relative block">
         <span className="sr-only">Search conversations</span>
         <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
@@ -343,15 +349,18 @@ function AlternativeActions({ conversation, view, turn, earlierTurns, alternativ
     {edit !== undefined && <div className="my-2 grid gap-2" onDragOver={event => {
       if (!pending && event.dataTransfer.types.includes("Files")) event.preventDefault();
     }} onDrop={event => fileDrop(event, files => { if (!pending) editUploads.add(files); })}>
-      <MarkdownComposer value={edit} change={setEdit} label="Revised message" disabled={pending} addFiles={editUploads.add}
-        onSend={() => void create("edit")} />
-      <FilePicker files={selectedFiles} select={pickForEdit} uploads={editUploads} disabled={pending} remove={fileId => {
+      <SelectedFiles files={selectedFiles} disabled={pending} remove={fileId => {
         if (addedFiles.some(file => file.id === fileId)) setAddedFiles(previous => previous.filter(file => file.id !== fileId));
         else setRemovedFiles(previous => [...previous, fileId]);
       }} />
+      <FileUploadJobs uploads={editUploads} compact />
       <AttachmentReview review={editReview} disabled={pending}
         change={(fileId, excerpt) => setAddedFiles(previous => updatePassage(previous, fileId, excerpt))} />
       {editFileError && <p role="alert" className="text-destructive">{editFileError}</p>}
+      <MarkdownComposer value={edit} change={setEdit} label="Revised message" disabled={pending} addFiles={editUploads.add}
+        attachmentNames={selectedFiles.map(file => file.filename)}
+        attachmentControls={<FilePicker files={selectedFiles} select={pickForEdit} uploads={editUploads} disabled={pending} />}
+        onSend={() => void create("edit")} />
       <ConversationReferences disabled={pending} options={selectedReferences.map(item => item.option)} add={option => {
         if (selectedReferences.length >= MAX_CONVERSATION_REFERENCES || selectedReferences.some(item =>
           JSON.stringify(item.option.reference) === JSON.stringify(option.reference))) return;
@@ -417,6 +426,7 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
   const [sending, setSending] = useState(false);
   const [accepted, setAccepted] = useState<string>();
   const [error, setError] = useState("");
+  const [submissionError, setSubmissionError] = useState<{ message: string; details: string }>();
   const [rename, setRename] = useState<string>();
   const [renaming, setRenaming] = useState(false);
   const [organisationBusy, setOrganisationBusy] = useState(false);
@@ -529,6 +539,12 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
   }, []);
   useEffect(scrollToEndIfPinned, [scrollToEndIfPinned, newest?.id, data?.approval?.requestId]);
   useEffect(() => {
+    if (!pane.current || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(scrollToEndIfPinned);
+    observer.observe(pane.current);
+    return () => observer.disconnect();
+  }, [scrollToEndIfPinned]);
+  useEffect(() => {
     if (!focus || didFocus.current) return;
     const turn = data?.turns.find(item => item.id === focus.turnId);
     if (!turn) return;
@@ -569,8 +585,11 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
   const availableTarget = data?.conversation.target ?? selectedTarget;
   const waitingForLaunch = Boolean(accepted && (!id || data?.head?.id !== accepted));
   const review = useAttachmentReview(files, availableTarget, settings ?? data?.conversation.preferences?.settings);
-  const canSend = !active && !waitingForLaunch && !sending && (Boolean(pending) ||
-    (Boolean(availableTarget) && (Boolean(message.trim()) || files.length > 0) && !fileIssue && !review.blocked && !uploads.jobs.length && !seedLoading && (!id || Boolean(data))));
+  const composerDisabled = Boolean(pending || sending || active || waitingForLaunch);
+  const executionSettings = settings ?? data?.conversation.preferences?.settings ?? [];
+  const canSend = !active && !waitingForLaunch && !sending && (Boolean(pending) || (
+    Boolean(availableTarget) && (Boolean(message.trim()) || files.length > 0) && !exceedsMessageLimit(message) &&
+    !fileIssue && !review.blocked && !uploads.jobs.length && !seedLoading && (!id || Boolean(data))));
   async function send(event: FormEvent) {
     event.preventDefault();
     if (sendingRef.current || !canSend) return;
@@ -586,6 +605,7 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
     sendingRef.current = true;
     setSending(true);
     setError("");
+    setSubmissionError(undefined);
     remember(candidate);
     try {
       const result = await submitConversationTurn(candidate, undefined, advisor && !id ? "/advisor" : "/conversations");
@@ -605,8 +625,11 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
         (!pending || failure.code === "advisor_selection_changed" ||
           failure.diagnostic?.operation === "conversations.prepare" && failure.code === "conversation_head_changed");
       if (rejected) { remember(); if (id) void reload(); }
-      setError(apiErrorMessage(failure, "Submission could not be confirmed. Retry this submission to check its status.",
-        "Retry this submission to check its status."));
+      const summary = failure instanceof ConversationRequestError && failure.message.length <= 140 ? failure.message : "The submission was rejected.";
+      setSubmissionError({
+        message: summary,
+        details: apiErrorMessage(failure, "", "Retry this submission to check its status."),
+      });
     } finally {
       sendingRef.current = false;
       setSending(false);
@@ -764,11 +787,11 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
     </div>
     {(!id || data) && <form ref={form} onSubmit={send} onDragOver={event => {
       if (event.dataTransfer.types.includes("Files")) event.preventDefault();
-    }} onDrop={event => fileDrop(event, incoming => { if (!pending && !active && !waitingForLaunch) uploads.add(incoming); })} className="shrink-0 border-t border-border bg-background px-3 py-2 sm:px-6">
+    }} onDrop={event => fileDrop(event, incoming => { if (!composerDisabled) uploads.add(incoming); })} className="shrink-0 border-t border-border bg-background px-2 py-2 sm:px-6">
       <div className="mx-auto flex max-w-3xl flex-col gap-2">
-        <div className="adt-composer-options relative grid gap-1.5 overflow-y-auto overscroll-contain">
-        {!id && !advisor && <label className="max-w-md text-sm font-medium">Agent or Workflow
-          <select className="adt-field" value={target} disabled={Boolean(pending) || !targets}
+        {!id && !advisor && <label className="flex max-w-md flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium">
+          <span>Agent or Workflow</span>
+          <select className="adt-field w-auto min-w-36 flex-1" value={target} disabled={composerDisabled || !targets}
             onChange={event => { setSettings(undefined); setTarget(event.target.value); }}>
             <option value="">{targets ? "Select a target" : "Loading targets…"}</option>
             {(["agent", "workflow"] as const).map(kind => <optgroup key={kind} label={kind === "agent" ? "Agents" : "Workflows"}>
@@ -776,31 +799,46 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
             </optgroup>)}
           </select>
         </label>}
-        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        {pending && !sending && <p className="text-sm text-muted-foreground">Retry uses the same submission so any accepted Run can be recovered.</p>}
-        {availableTarget && <ConversationExecutionSettings key={targetKey(availableTarget)} target={{ kind: availableTarget.kind, id: availableTarget.id }}
-          values={settings ?? data?.conversation.preferences?.settings ?? []} persist={saveSettings} disabled={Boolean(pending)} />}
-        <ConversationReferences options={references} add={addReference} remove={index => setReferences(previous => previous.filter((_, i) => i !== index))}
-          disabled={Boolean(pending) || sending} />
-        <FilePicker files={files} select={file => setFiles(previous => pick(previous, file))}
-          remove={fileId => setFiles(previous => previous.filter(file => file.id !== fileId))} uploads={uploads}
-          disabled={Boolean(pending || sending || active || waitingForLaunch)} />
-        <AttachmentReview review={review} disabled={Boolean(pending || sending || active || waitingForLaunch)}
+        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+        {!sending && (pending || submissionError) && <div className="flex flex-wrap items-baseline gap-x-2 rounded-md border border-destructive/30 px-2 py-1 text-xs">
+          <p role="alert" className="text-destructive">{pending
+            ? "Submission unconfirmed. Retry to recover the original Run."
+            : submissionError?.message}</p>
+          {submissionError?.details && (pending || submissionError.details !== submissionError.message) && <details className="max-w-full">
+            <summary className="cursor-pointer text-muted-foreground">Submission details</summary>
+            <p className="adt-submission-detail mt-1 wrap-anywhere">{submissionError.details}</p>
+          </details>}
+        </div>}
+        {(files.length > 0 || uploads.jobs.length > 0 || seedLoading) && <div className="adt-composer-attachments grid gap-1.5">
+          <SelectedFiles files={files} disabled={composerDisabled} remove={fileId => setFiles(previous => previous.filter(file => file.id !== fileId))} />
+          <FileUploadJobs uploads={uploads} compact />
+          {seedLoading && <p role="status" className="text-xs">Loading the selected file…</p>}
+        </div>}
+        <AttachmentReview review={review} disabled={composerDisabled}
           change={(fileId, excerpt) => setFiles(previous => updatePassage(previous, fileId, excerpt))} />
-        {fileIssue && <p role="alert" className="text-xs text-destructive">{fileIssue}</p>}
-        {seedLoading && <p role="status" className="text-xs">Loading the selected file…</p>}
-        {exactTurns.length > 0 && <p className="text-xs text-muted-foreground">{exactTurns.length} exact {exactTurns.length === 1 ? "exchange" : "exchanges"} selected for the next message.</p>}
-        </div>
-        <div className="flex min-w-0 items-end gap-2 rounded-xl border border-border bg-card px-2 py-1.5 focus-within:ring-2 focus-within:ring-ring">
-          <MarkdownComposer label={id ? "Follow-up message" : "Message"} value={pending?.message ?? message} change={setDraft}
-            disabled={Boolean(pending) || waitingForLaunch || Boolean(active)}
-            placeholder={active ? "Current turn in progress" : id ? "Ask a follow-up…" : "Enter a message…"}
-            addFiles={uploads.add} onSend={() => form.current?.requestSubmit()} />
-          <button type="submit" className={buttonStyles.primary} aria-label={pending ? "Retry submission" : "Send message"}
-            aria-busy={sending} disabled={!canSend}>
+        {fileIssue && <p role="alert" className="adt-submission-detail text-xs text-destructive">{fileIssue}</p>}
+        {(exactTurns.length > 0 || references.length > 0 || executionSettings.length > 0) && <p className="text-xs text-muted-foreground">
+          {[
+            exactTurns.length && `${exactTurns.length} exact ${exactTurns.length === 1 ? "exchange" : "exchanges"}`,
+            references.length && `${references.length} ${references.length === 1 ? "reference" : "references"}`,
+            executionSettings.length && `${executionSettings.length} execution ${executionSettings.length === 1 ? "override" : "overrides"}`,
+          ].filter(Boolean).join(" · ")}
+        </p>}
+        <MarkdownComposer label={id ? "Follow-up message" : "Message"} value={pending?.message ?? message} change={setDraft}
+          disabled={composerDisabled} placeholder={active ? "Current turn in progress" : id ? "Ask a follow-up…" : "Enter a message…"}
+          addFiles={uploads.add} attachmentNames={[...files.map(file => file.filename), ...uploads.jobs.map(job => job.file.name)]}
+          attachmentControls={<FilePicker files={files} select={file => setFiles(previous => pick(previous, file))} uploads={uploads} disabled={composerDisabled} />}
+          advanced={<>
+            {availableTarget && <ConversationExecutionSettings key={targetKey(availableTarget)} target={{ kind: availableTarget.kind, id: availableTarget.id }}
+              values={executionSettings} persist={saveSettings} disabled={Boolean(pending) || sending} />}
+            <ConversationReferences options={references} add={addReference}
+              remove={index => setReferences(previous => previous.filter((_, i) => i !== index))} disabled={Boolean(pending) || sending} />
+          </>}
+          onSend={() => form.current?.requestSubmit()}
+          submit={<button type="submit" className={buttonStyles.primary} aria-label={pending ? "Retry submission" : "Send message"}
+            aria-keyshortcuts={pending ? undefined : "Control+Enter Meta+Enter"} aria-busy={sending} disabled={!canSend}>
             <ArrowUp aria-hidden="true" className="size-4" />{sending ? "Sending…" : pending ? "Retry submission" : "Send"}
-          </button>
-        </div>
+          </button>} />
         {active && <p className="text-xs text-muted-foreground">{newest?.content?.active?.actionable
           ? "Respond to the Workflow above to continue this Run." : "You can send a follow-up when this turn finishes."}</p>}
       </div>
@@ -812,6 +850,7 @@ export function ConversationWorkspace({ view, id, preselected, draftScope, focus
   view: ConversationView; id?: string; preselected?: ConversationTarget; draftScope: string; focus?: Focus; seedFile?: FileSelection;
 }) {
   const [refresh, setRefresh] = useState(0);
+  const [desktopOpen, setDesktopOpen] = useState(true);
   const refreshHistory = useCallback(() => setRefresh(value => value + 1), []);
   const advisor = view === "/advisor";
   return <div className="mx-auto flex min-h-0 w-full max-w-[90rem] flex-1 flex-col">
@@ -822,8 +861,8 @@ export function ConversationWorkspace({ view, id, preselected, draftScope, focus
         {advisor && <Link className={buttonStyles.subtle} href="/settings#advisor"><Settings className="size-4" aria-hidden="true" />Configure Advisor</Link>}
       </div>
     </header>
-    <div className="adt-conversation-workspace grid min-h-0 min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)] rounded-xl border border-border bg-background lg:grid-cols-[16rem_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] xl:grid-cols-[18rem_minmax(0,1fr)]">
-      <ConversationHistory view={view} id={id} refresh={refresh} />
+    <div className={`adt-conversation-workspace grid min-h-0 min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)] rounded-xl border border-border bg-background ${desktopOpen ? "lg:grid-cols-[16rem_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] xl:grid-cols-[18rem_minmax(0,1fr)]" : ""}`}>
+      <ConversationHistory view={view} id={id} refresh={refresh} desktopOpen={desktopOpen} toggleHistory={() => setDesktopOpen(open => !open)} />
       <ConversationThread key={id ? `${id}:${focus?.turnId ?? ""}:${focus?.sectionId ?? ""}` : (preselected ? targetKey(preselected) : "new")}
         view={view} id={id} preselected={preselected} focus={focus} seedFile={seedFile} draftScope={draftScope} onChanged={refreshHistory} />
     </div>
