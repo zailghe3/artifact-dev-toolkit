@@ -1,8 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { FolderOpen, Paperclip, X } from "lucide-react";
-import { useId, useRef, useState, type DragEvent } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
+import * as Menu from "@radix-ui/react-dropdown-menu";
+import { FolderOpen, Paperclip, Upload, X } from "lucide-react";
+import { useRef, useState, type DragEvent } from "react";
 import { MAX_FILE_BYTES, MAX_IMAGE_BYTES, MAX_TURN_FILES, MAX_TURN_FILE_BYTES, MAX_TURN_IMAGE_BYTES, type FilePage, type FileReservation, type FileVersion } from "../adt-runtime/src/file-contract.ts";
 import { fileHref, fileRequest, formatFileSize, selectVersion, uploadLibraryFile, type SelectedFile } from "@/lib/file-client";
 import { buttonStyles } from "./Ui";
@@ -103,53 +105,87 @@ export function SelectedFiles({ files, remove, disabled }: { files: SelectedFile
 
 export function FilePicker({ files, select, uploads, disabled }: { files: SelectedFile[]; select: (file: SelectedFile) => void;
   uploads: ReturnType<typeof useFileUploads>; disabled?: boolean }) {
-  const panelId = useId();
-  const browse = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const upload = useRef<HTMLInputElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const openingBrowser = useRef(false);
+  const request = useRef<AbortController>(null);
+  const [browsing, setBrowsing] = useState(false);
   const [query, setQuery] = useState("");
   const [page, setPage] = useState<FilePage>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   async function search(value: string, offset = 0) {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
     setBusy(true);
     setError("");
     try {
-      setPage(await fileRequest<FilePage>(`?q=${encodeURIComponent(value)}&offset=${offset}`));
-    } catch (error) { setError(error instanceof Error ? error.message : "Files could not be loaded."); }
-    finally { setBusy(false); }
+      const result = await fileRequest<FilePage>(`?q=${encodeURIComponent(value)}&offset=${offset}`, undefined, controller.signal);
+      if (!controller.signal.aborted) setPage(result);
+    } catch (error) {
+      if (!controller.signal.aborted) setError(error instanceof Error ? error.message : "Files could not be loaded.");
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
   }
-  function close() {
-    setOpen(false);
-    browse.current?.focus();
+  function closeBrowser() {
+    request.current?.abort();
+    setBrowsing(false);
   }
   return <>
-    <label className={`${buttonStyles.subtle} cursor-pointer focus-within:ring-2 focus-within:ring-ring has-disabled:pointer-events-none has-disabled:opacity-50`}>
-      <input type="file" className="sr-only" multiple disabled={disabled} aria-label="Upload attachments"
-        onChange={event => { uploads.add(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
-      <Paperclip size={16} aria-hidden="true" /> Attach
-    </label>
-    <button ref={browse} type="button" title="Browse Files" aria-label="Browse Files" className={buttonStyles.subtle}
-      disabled={disabled} aria-expanded={open && !disabled} aria-controls={panelId}
-      onClick={() => { setOpen(!open); if (!open) void search(query); }}>
-      <FolderOpen size={16} aria-hidden="true" /><span className="hidden md:inline">Browse Files</span>
-    </button>
-    <div id={panelId} hidden={!open || disabled} className="adt-composer-popover z-20"
-      onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); close(); } }}>
-      <div className="grid gap-2">
-        <div className="flex gap-2"><input className="adt-field min-w-0" placeholder="Search files" aria-label="Search files" value={query}
-          onChange={event => setQuery(event.target.value)} onKeyDown={event => {
-            if (event.key === "Enter") { event.preventDefault(); void search(query); }
-          }} /><button type="button" className={buttonStyles.secondary} disabled={busy} onClick={() => void search(query)}>Search</button></div>
-        {error && <p role="alert" className="text-destructive">{error}</p>}
-        {busy && <p role="status">Loading files…</p>}
-        {page && !busy && <ul className="text-sm">{page.files.filter(file => file.current).map(file =>
-          <li key={file.id}><button type="button" className={`${buttonStyles.subtle} w-full justify-start`}
-            disabled={disabled || files.some(item => item.id === file.id)} onClick={() => { select(selectVersion(file.current!)); close(); }}>
-            <span className="min-w-0 truncate">{file.name}</span> <span className="shrink-0 text-muted-foreground">{formatFileSize(file.current!.size)}</span>
-          </button></li>)}</ul>}
-        {page?.nextOffset != null && <button type="button" className={buttonStyles.subtle} disabled={busy}
-          onClick={() => void search(query, page.nextOffset!)}>Next page</button>}
-      </div>
-    </div>
+    <input ref={upload} type="file" hidden multiple disabled={disabled} aria-label="Upload attachments"
+      onChange={event => { uploads.add(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
+    <Menu.Root modal={false}>
+      <Menu.Trigger ref={trigger} type="button" aria-label="Attach files" title="Attach files"
+        className={buttonStyles.subtle} disabled={disabled}>
+        <Paperclip size={16} aria-hidden="true" />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Content align="start" side="top" sideOffset={6} collisionPadding={8} className="adt-conversation-menu"
+          onCloseAutoFocus={event => {
+            if (openingBrowser.current) {
+              openingBrowser.current = false;
+              event.preventDefault();
+            }
+          }}>
+          <Menu.Item className="adt-menu-item" onSelect={() => upload.current?.click()}><Upload aria-hidden="true" />Upload files</Menu.Item>
+          <Menu.Item className="adt-menu-item" onSelect={() => {
+            openingBrowser.current = true;
+            setBrowsing(true);
+            void search(query);
+          }}><FolderOpen aria-hidden="true" />Browse Files</Menu.Item>
+        </Menu.Content>
+      </Menu.Portal>
+    </Menu.Root>
+    <Dialog.Root open={browsing && !disabled} onOpenChange={open => { if (!open) closeBrowser(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50" />
+        <Dialog.Content className="adt-conversation-dialog" aria-describedby={undefined}
+          onOpenAutoFocus={event => { event.preventDefault(); searchInput.current?.focus(); }}
+          onCloseAutoFocus={event => { event.preventDefault(); trigger.current?.focus(); }}>
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <Dialog.Title className="text-base font-semibold">Browse Files</Dialog.Title>
+            <Dialog.Close className={`${buttonStyles.subtle} size-9 px-0`} aria-label="Close Files browser"><X size={16} aria-hidden="true" /></Dialog.Close>
+          </div>
+          <div className="grid gap-2">
+            <div className="flex gap-2"><input ref={searchInput} className="adt-field" placeholder="Search files" aria-label="Search files" value={query}
+              onChange={event => setQuery(event.target.value)} onKeyDown={event => {
+                if (event.key === "Enter") { event.preventDefault(); if (!busy) void search(query); }
+              }} /><button type="button" className={buttonStyles.secondary} disabled={busy} onClick={() => void search(query)}>Search</button></div>
+            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+            {busy && <p role="status" className="text-sm">Loading files…</p>}
+            {page && !busy && <ul className="text-sm">{page.files.filter(file => file.current).map(file =>
+              <li key={file.id}><button type="button" className={`${buttonStyles.subtle} w-full justify-start`}
+                disabled={disabled || files.some(item => item.id === file.id)} onClick={() => { select(selectVersion(file.current!)); closeBrowser(); }}>
+                <span className="min-w-0 truncate">{file.name}</span> <span className="shrink-0 text-muted-foreground">{formatFileSize(file.current!.size)}</span>
+              </button></li>)}</ul>}
+            {page?.nextOffset != null && <button type="button" className={buttonStyles.subtle} disabled={busy}
+              onClick={() => void search(query, page.nextOffset!)}>Next page</button>}
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   </>;
 }

@@ -311,7 +311,7 @@ select:focus-visible {
 
   .adt-shell-conversation .adt-page {
     @apply flex min-h-0 flex-col;
-    padding-block: .5rem;
+    padding: .5rem max(.5rem, env(safe-area-inset-right)) .5rem max(.5rem, env(safe-area-inset-left));
   }
 
   .adt-shell-conversation .adt-deployment-footer {
@@ -321,6 +321,78 @@ select:focus-visible {
   .adt-conversation-workspace,
   .adt-conversation-thread {
     container-type: size;
+  }
+
+  .adt-conversation-workspace {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .adt-conversation-inset {
+    padding-inline: clamp(.75rem, 2vw, 1.25rem);
+  }
+
+  .adt-history-sidebar {
+    border-start-start-radius: inherit;
+    border-start-end-radius: inherit;
+  }
+
+  .adt-history-resize {
+    display: none;
+  }
+
+  @media (min-width: 64rem) {
+    .adt-conversation-workspace {
+      grid-template-columns: var(--history-width) minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+    }
+
+    .adt-conversation-workspace[data-history-expanded="false"] {
+      grid-template-columns: 3.125rem minmax(0, 1fr);
+    }
+
+    .adt-history-sidebar {
+      border-start-end-radius: 0;
+      border-end-start-radius: inherit;
+    }
+
+    .adt-history-sidebar[data-expanded="false"] .adt-history-controls {
+      flex-direction: column;
+    }
+
+    .adt-history-resize {
+      @apply absolute inset-y-0 -right-1.5 z-10 block w-3 cursor-col-resize touch-none select-none outline-none;
+    }
+
+    .adt-history-resize::after {
+      @apply absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 bg-ring opacity-0 content-[''];
+    }
+
+    .adt-history-resize:is(:hover, :focus-visible, [data-resizing="true"])::after {
+      opacity: 1;
+    }
+  }
+
+  .adt-conversation-menu {
+    @apply z-60 min-w-44 overflow-y-auto overscroll-contain rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md;
+    max-width: var(--radix-dropdown-menu-content-available-width);
+    max-height: var(--radix-dropdown-menu-content-available-height);
+  }
+
+  .adt-conversation-dialog {
+    @apply fixed top-1/2 left-1/2 z-60 w-[calc(100%_-_1.5rem)] max-w-lg -translate-1/2 overflow-y-auto overscroll-contain rounded-xl border border-border bg-card p-4 text-foreground shadow-xl;
+    max-height: calc(100dvh - 1.5rem);
+  }
+
+  .adt-response-actions {
+    @apply mt-1 flex flex-wrap items-center gap-0.5;
+  }
+
+  .adt-response-actions .adt-button {
+    @apply gap-1.5 px-2 text-xs;
+  }
+
+  .adt-conversation-thread .adt-response-markdown :where(p, ul, ol, blockquote, h3, h4, h5, h6) {
+    max-inline-size: 78ch;
   }
 
   .adt-composer-card {
@@ -351,6 +423,11 @@ select:focus-visible {
   .adt-composer-popover {
     @apply absolute inset-x-0 bottom-full mb-1 overflow-y-auto overscroll-contain rounded-lg border border-border bg-card p-3 shadow-lg sm:max-w-md;
     max-height: min(19rem, 38cqh);
+  }
+
+  .adt-composer-feedback {
+    @apply overflow-y-auto overscroll-contain;
+    max-height: max(2.75rem, 26cqh);
   }
 
   .adt-composer-attachments,

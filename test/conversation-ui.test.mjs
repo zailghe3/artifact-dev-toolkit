@@ -34,6 +34,8 @@ test('rendered Markdown uses semantic tables and omits executable content and ge
   assert.match(html, /<ul><li>/);
   assert.match(html, /<th scope="col">Region<\/th>/);
   assert.match(html, /<td>OK<\/td>/);
+  assert.ok(html.indexOf('Review &amp; save to knowledge') < html.indexOf('aria-label="Copy complete response"'));
+  assert.ok(html.indexOf('aria-label="Copy complete response"') < html.indexOf('Show raw Markdown'));
   assert.match(html, /href="https:\/\/example.com\/"[^>]*rel="noopener noreferrer"/);
   assert.doesNotMatch(html, /javascript:|<script|<img|dangerous_source|trigger\(\)/i);
   assert.doesNotMatch(html, /<button[^>]*>Review &amp; save to knowledge/);
@@ -286,6 +288,24 @@ test('Run content reconciles a burst across moving pages and copies the committe
   }
 });
 
+test('provisional response stays mounted when committed evidence first arrives', async () => {
+  let mounts = 0;
+  function Stream() {
+    React.useEffect(() => { mounts++; }, []);
+    return React.createElement('p', null, 'Provisional response');
+  }
+  const render = page => wrap(React.createElement(WorkflowRunContentView, {
+    runId: 'run', sections: [], page, provisionalResponse: React.createElement(Stream),
+  }));
+  let view;
+  try {
+    await act(async () => { view = create(render()); });
+    await act(async () => { view.update(render({ items: [displayItem(1)], before: null, revision: '1' })); });
+    assert.equal(mounts, 1);
+    assert.equal(view.root.findByType(Stream).children[0].children[0], 'Provisional response');
+  } finally { if (view) await act(async () => view.unmount()); }
+});
+
 test('activity refresh preserves loaded visits and reconciles their final states during retries and cancellation', async t => {
   const epoch = Date.parse('2026-11-28T12:00:00.000Z');
   const entry = (n, state = 'completed') => ({
@@ -306,10 +326,15 @@ test('activity refresh preserves loaded visits and reconciles their final states
   const oldDocument = globalThis.document;
   globalThis.document = { visibilityState: 'visible' };
   let view;
-  const render = status => wrap(React.createElement(WorkflowRunActivity, { runId: 'run', status }));
+  const render = status => wrap(React.createElement(WorkflowRunActivity, { runId: 'run', status, showRunLink: true }));
   const rows = () => view.root.findAllByType('li').map(node => node.findAllByType('p').map(p => p.children.join('')));
   try {
     await act(async () => { view = create(render('running')); });
+    const activityToggle = () => view.root.findAllByType('button').find(button => button.props['aria-controls']);
+    const runLink = () => view.root.findByType('a');
+    assert.equal(activityToggle().props['aria-expanded'], true);
+    assert.equal(runLink().props.href, '/workflows/runs/run');
+    assert.equal(runLink().parent.parent, activityToggle().parent);
     await act(async () => { await buttonNamed(view, 'Load earlier activity').props.onClick(); });
     assert.equal(rows().length, 21);
     assert.deepEqual(rows().at(-3), ['Step 3', 'Running']);
@@ -331,6 +356,8 @@ test('activity refresh preserves loaded visits and reconciles their final states
     await act(async () => { view.update(render('cancelled')); });
     assert.equal(rows().length, 55);
     assert.deepEqual(rows().filter(row => row[0] === 'Step 6').map(row => row[1]), ['Cancelled · Attempt 2', 'Failed']);
+    assert.equal(activityToggle().props['aria-expanded'], false);
+    assert.equal(runLink().props.href, '/workflows/runs/run');
   } finally {
     if (view) await act(async () => view.unmount());
     if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument;
@@ -381,7 +408,8 @@ test('complete response copies every authorised section in order without eager l
     const preview = view.root.findAllByType('button').filter(button => button.children.join('') === 'View output');
     assert.equal(preview.length, 2);
     await act(async () => { preview[0].props.onClick(); });
-    await act(async () => { await view.root.findByProps({ 'aria-label': 'Copy section' }).props.onClick(); });
+    const firstSection = view.root.findAllByProps({ role: 'group', 'aria-label': 'Actions for Finding' })[0];
+    await act(async () => { await firstSection.findByProps({ 'aria-label': 'Copy section' }).props.onClick(); });
     await act(async () => { await view.root.findByProps({ 'aria-label': 'Copy complete response' }).props.onClick(); });
     assert.deepEqual(requestIds, ['first-visit', 'second-visit']);
     assert.deepEqual(writes, [first, [first, second, final].join('\n\n')]);
@@ -412,6 +440,8 @@ test('the shared composer applies a Workflow template and retries an uncertain s
     return Response.json({ items: [], next: null });
   });
   let view, opened;
+  const previousDocument = globalThis.document;
+  globalThis.document = { addEventListener() {}, removeEventListener() {} };
   try {
     await act(async () => {
       view = create(wrap(React.createElement(ConversationWorkspace, { view: '/advisor', preselected: target, draftScope: 'fixture' }),
@@ -451,7 +481,10 @@ test('the shared composer applies a Workflow template and retries an uncertain s
     assert.equal(requests.length, 2);
     assert.deepEqual(requests[0], requests[1]);
     assert.equal(opened, `/advisor?conversation=${requests[0].conversationId}`);
-  } finally { if (view) await act(async () => view.unmount()); }
+  } finally {
+    if (view) await act(async () => view.unmount());
+    if (previousDocument === undefined) delete globalThis.document; else globalThis.document = previousDocument;
+  }
 });
 
 test("structured responses render a sortable table and keep the exact raw source", async () => {

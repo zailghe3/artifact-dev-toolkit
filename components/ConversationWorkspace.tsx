@@ -5,10 +5,12 @@ import { fileRequest, selectVersion, type SelectedFile } from "@/lib/file-client
 import { FilePicker, FileUploadJobs, SelectedFiles, fileDrop, selectFileError, useFileUploads } from "./FilePicker";
 import { AttachmentReview, useAttachmentReview } from "./AttachmentReview";
 import { MarkdownComposer } from "./MarkdownComposer";
-import { ArrowUp, GitBranch, History, MessageSquarePlus, Pencil, Pin, Search, Settings } from "lucide-react";
+import * as Menu from "@radix-ui/react-dropdown-menu";
+import { ArrowUp, BookOpen, CirclePlay, GitBranch, History, MessageSquarePlus, MoreHorizontal,
+  PanelLeftClose, PanelLeftOpen, Pencil, Pin, Search, Settings } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { conversationSubmissionSchema, MAX_CONVERSATION_INPUT_BYTES, MAX_EXACT_TURNS,
   type ConversationCursor, type ConversationFilters, type ConversationFork, type ConversationPreferences,
   type ConversationSubmission, type ConversationTarget } from "../adt-runtime/src/conversation-contract";
@@ -74,8 +76,41 @@ const textError = (error: unknown, fallback: string) => apiErrorMessage(error, f
 const activeItem = "bg-accent text-accent-foreground font-medium";
 const exceedsMessageLimit = (value: string) => new TextEncoder().encode(value).length > MAX_CONVERSATION_INPUT_BYTES;
 
-function ConversationHistory({ view, id, refresh, desktopOpen, toggleHistory }: {
+const defaultHistoryWidth = 272;
+const minHistoryWidth = 224;
+const maxHistoryWidth = 448;
+const historyWidth = (width: number) => Math.min(maxHistoryWidth, Math.max(minHistoryWidth, Math.round(width)));
+const historyPreference = "adt:conversation-history";
+const defaultHistory = { width: defaultHistoryWidth, open: true };
+
+function readHistoryPreference() {
+  try { return window.localStorage.getItem(historyPreference); }
+  catch { return null; }
+}
+function subscribeToHistoryPreference(update: () => void) {
+  globalThis.window?.addEventListener("storage", update);
+  return () => globalThis.window?.removeEventListener("storage", update);
+}
+function parseHistoryPreference(stored: string | null) {
+  if (!stored) return defaultHistory;
+  try {
+    const value = JSON.parse(stored);
+    return {
+      width: Number.isFinite(value?.width) ? historyWidth(value.width) : defaultHistoryWidth,
+      open: typeof value?.open === "boolean" ? value.open : true,
+    };
+  } catch { return defaultHistory; }
+}
+
+const advisorLinks = [
+  { label: "Knowledge library", href: "/advisor/knowledge", icon: BookOpen },
+  { label: "Configure Advisor", href: "/settings#advisor", icon: Settings },
+];
+const runHistoryLinks = [{ label: "Run history", href: "/workflows/runs", icon: CirclePlay }];
+
+function ConversationHistory({ view, id, refresh, desktopOpen, toggleHistory, panelId, resizeHandle }: {
   view: ConversationView; id?: string; refresh: number; desktopOpen: boolean; toggleHistory: () => void;
+  panelId: string; resizeHandle: ReactNode;
 }) {
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState<HistoryFilters>({});
@@ -84,6 +119,9 @@ function ConversationHistory({ view, id, refresh, desktopOpen, toggleHistory }: 
   const [list, setList] = useState<ConversationList>();
   const [error, setError] = useState("");
   const [mobileOpen, setMobileOpen] = useState(false);
+  const mobileTrigger = useRef<HTMLButtonElement>(null);
+  const links = view === "/advisor" ? advisorLinks : runHistoryLinks;
+  const DesktopIcon = desktopOpen ? PanelLeftClose : PanelLeftOpen;
   const [more, setMore] = useState(false);
   const queryRef = useRef(query);
   const requestRef = useRef<AbortController>(null);
@@ -129,19 +167,42 @@ function ConversationHistory({ view, id, refresh, desktopOpen, toggleHistory }: 
     } finally { setMore(false); }
   }
 
-  return <aside aria-label="Conversation history" className={`relative flex min-h-0 min-w-0 flex-col border-b border-border bg-muted/30 ${desktopOpen ? "lg:border-r lg:border-b-0" : ""}`}>
-    <div className="flex shrink-0 items-center justify-between gap-2 px-3 py-1.5">
-      <button type="button" className={`${buttonStyles.subtle} lg:hidden`} aria-expanded={mobileOpen} aria-controls="conversation-history"
-        onClick={() => setMobileOpen(value => !value)}><History className="size-4" aria-hidden="true" />History</button>
-      <button type="button" className={`${buttonStyles.subtle} hidden px-2 lg:inline-flex`} aria-label="History" title="History"
-        aria-expanded={desktopOpen} aria-controls="conversation-history" onClick={toggleHistory}>
-        <History className="size-4" aria-hidden="true" /><span className="hidden xl:inline">History</span>
+  return <aside aria-label="Conversation history" data-expanded={desktopOpen}
+    className="adt-history-sidebar relative flex min-h-0 min-w-0 flex-col border-b border-border bg-muted/30 lg:border-r lg:border-b-0">
+    <div className="adt-history-controls flex shrink-0 items-center gap-1 p-1.5">
+      <button ref={mobileTrigger} type="button" className={`${buttonStyles.subtle} mr-auto lg:hidden`} aria-expanded={mobileOpen}
+        aria-controls={panelId} onClick={() => setMobileOpen(value => !value)}><History className="size-4" aria-hidden="true" />History</button>
+      <button type="button" className={`${buttonStyles.subtle} hidden ${desktopOpen ? "mr-auto" : "size-9 px-0"} lg:inline-flex`}
+        aria-label="History" title={desktopOpen ? "Collapse conversation history" : "Expand conversation history"}
+        aria-expanded={desktopOpen} aria-controls={panelId} onClick={toggleHistory}>
+        <DesktopIcon className="size-4" aria-hidden="true" />{desktopOpen && <span>History</span>}
       </button>
-      <Link className={buttonStyles.secondary} href={view} onClick={() => setMobileOpen(false)}>
-        <MessageSquarePlus className="size-4" aria-hidden="true" />New conversation
+      <Link className={`${buttonStyles.subtle} ${desktopOpen ? "" : "lg:size-9 lg:px-0"}`} href={view}
+        aria-label="New conversation" title="New conversation" onClick={() => setMobileOpen(false)}>
+        <MessageSquarePlus className="size-4" aria-hidden="true" />
+        <span className="lg:sr-only">New conversation</span>
       </Link>
+      <nav aria-label="Conversation shortcuts" className={desktopOpen ? "lg:hidden" : undefined}>
+        <Menu.Root modal={false}>
+          <Menu.Trigger className={`${buttonStyles.subtle} size-9 px-0`} aria-label="Conversation shortcuts" title="Conversation shortcuts">
+            <MoreHorizontal className="size-4" aria-hidden="true" />
+          </Menu.Trigger>
+          <Menu.Portal>
+            <Menu.Content align="end" sideOffset={6} collisionPadding={8} className="adt-conversation-menu">
+              {links.map(({ label, href, icon: Icon }) => <Menu.Item key={href} asChild className="adt-menu-item">
+                <Link href={href}><Icon aria-hidden="true" />{label}</Link>
+              </Menu.Item>)}
+            </Menu.Content>
+          </Menu.Portal>
+        </Menu.Root>
+      </nav>
     </div>
-    <div id="conversation-history" className={`${mobileOpen ? "flex" : "hidden"} adt-conversation-history min-h-0 flex-1 flex-col px-3 pb-3 ${desktopOpen ? "lg:flex" : "lg:hidden"}`}>
+    <div id={panelId} className={`${mobileOpen ? "flex" : "hidden"} adt-conversation-history min-h-0 flex-1 flex-col px-3 pb-2 ${desktopOpen ? "lg:flex" : "lg:hidden"}`}
+      onKeyDown={event => {
+        if (event.key !== "Escape" || mobileTrigger.current?.offsetParent == null) return;
+        setMobileOpen(false);
+        mobileTrigger.current.focus();
+      }}>
       <label className="relative block">
         <span className="sr-only">Search conversations</span>
         <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
@@ -191,17 +252,34 @@ function ConversationHistory({ view, id, refresh, desktopOpen, toggleHistory }: 
         {list?.next && <button type="button" className={buttonStyles.subtle} disabled={more}
           onClick={() => void loadMore()}>{more ? "Loading…" : "More conversations"}</button>}
       </nav>
+      <nav aria-label="Conversation shortcuts" className="mt-2 hidden shrink-0 flex-wrap gap-1 border-t border-border pt-1.5 lg:flex">
+        {links.map(({ label, href, icon: Icon }) => <Link key={href} href={href} className={`${buttonStyles.subtle} justify-start px-2 text-xs`}>
+          <Icon className="size-4 shrink-0" aria-hidden="true" />{label}
+        </Link>)}
+      </nav>
     </div>
+    {resizeHandle}
   </aside>;
 }
 
-function Turn({ turn, selected, onSelect, showSelection, onChanged, onEvidenceAdvanced, sectionId, references, children }: {
+type AlternativeProps = {
+  conversation: ConversationSummary; view: ConversationView; turn: ConversationTurn; earlierTurns: ConversationTurn[];
+  alternatives: NonNullable<ConversationDetail["alternatives"]>; onChanged: () => void;
+};
+
+function Turn({ turn, selected, onSelect, showSelection, onChanged, onEvidenceAdvanced, sectionId, references, alternative, children }: {
   turn: ConversationTurn; selected: boolean; showSelection: boolean; onSelect: () => void;
-  onChanged?: () => void; onEvidenceAdvanced?: () => void; sectionId?: string; references?: ReferenceContext; children?: React.ReactNode;
+  onChanged?: () => void; onEvidenceAdvanced?: () => void; sectionId?: string; references?: ReferenceContext;
+  alternative?: Omit<AlternativeProps, "turn">; children?: ReactNode;
 }) {
   const external = turn.externalUrl && safeResponseHref(turn.externalUrl);
+  const response = (conversationActions?: ReactNode) => <WorkflowRunContentView runId={turn.runId} page={turn.content} sections={turn.sections}
+    focusSection={sectionId} references={references} onChanged={onChanged} onEvidenceAdvanced={onEvidenceAdvanced} conversationActions={conversationActions}
+    provisionalResponse={turn.status !== "succeeded" && <WorkflowResponseStream key={turn.generation} runId={turn.runId} status={turn.status}
+      generation={turn.generation} committed={turn.content?.items.flatMap(item => item.kind === "display" ? [item.section.id] : [])}
+      onAdvanced={onEvidenceAdvanced} />} />;
   return <article className="min-w-0 space-y-4" id={`turn-${turn.id}`} aria-label={`Turn ${turn.ordinal}`}>
-    <div className="ml-auto max-w-[92%] space-y-1 sm:max-w-[78%]">
+    <div className="ml-auto w-fit max-w-[92%] space-y-1 sm:max-w-[78%]">
       <h3 className="px-1 text-right text-xs font-medium text-muted-foreground">You</h3>
       <div className="wrap-anywhere rounded-2xl rounded-tr-sm bg-accent px-4 py-3 text-accent-foreground">
         {turn.message && <Markdown text={turn.message} />}
@@ -215,9 +293,6 @@ function Turn({ turn, selected, onSelect, showSelection, onChanged, onEvidenceAd
         <WorkflowStatusBadge status={turn.content?.active
           ? turn.content.active.actionable ? "waiting for your response" : "response recorded" : turn.status} />
         {turn.generation > 1 && <span className="text-xs text-muted-foreground">Retry {turn.generation - 1} of this turn</span>}
-        <Link href={`/workflows/runs/${turn.runId}`} className="ml-auto inline-flex items-center gap-1 text-xs font-medium text-muted-foreground underline-offset-4 hover:underline">
-          <GitBranch className="size-3.5" aria-hidden="true" />Run details
-        </Link>
       </div>
       {(turn.definitionChanged || turn.summaryUsed || turn.omittedHistory > 0) && <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
         {turn.definitionChanged && "Execution definition updated for this turn. "}
@@ -253,11 +328,8 @@ function Turn({ turn, selected, onSelect, showSelection, onChanged, onEvidenceAd
         {turn.status === "queued" ? "Waiting for Runtime…" : turn.status === "cancelling" ? "Cancelling the Run…" : "Workflow execution is in progress…"}
       </p> : null}
       {turn.status === "rejected" && <p className="text-sm text-muted-foreground">The result was rejected and the Run ended.</p>}
-      <WorkflowRunActivity runId={turn.runId} status={turn.status} />
-      <WorkflowRunContentView runId={turn.runId} page={turn.content} sections={turn.sections} focusSection={sectionId} references={references}
-        onChanged={onChanged} onEvidenceAdvanced={onEvidenceAdvanced} />
-      <WorkflowResponseStream key={turn.generation} runId={turn.runId} status={turn.status} generation={turn.generation}
-        committed={turn.content?.items.flatMap(item => item.kind === "display" ? [item.section.id] : [])} onAdvanced={onEvidenceAdvanced} />
+      <WorkflowRunActivity runId={turn.runId} status={turn.status} showRunLink />
+      {alternative ? <AlternativeActions turn={turn} {...alternative}>{response}</AlternativeActions> : response()}
       {external && <a className={`${buttonStyles.secondary} mt-3`} href={external} target="_blank" rel="noopener noreferrer">Open Run output</a>}
       {showSelection && (turn.status === "succeeded" || turn.status === "rejected") && <button type="button" aria-pressed={selected} className={`${buttonStyles.subtle} mt-2 text-xs`}
         onClick={onSelect}>{selected ? "Exact exchange selected" : "Include exact exchange in next message"}</button>}
@@ -266,12 +338,13 @@ function Turn({ turn, selected, onSelect, showSelection, onChanged, onEvidenceAd
   </article>;
 }
 
-function AlternativeActions({ conversation, view, turn, earlierTurns, alternatives, onChanged }: {
-  conversation: ConversationSummary; view: ConversationView; turn: ConversationTurn;
-  earlierTurns: ConversationTurn[];
-  alternatives: NonNullable<ConversationDetail["alternatives"]>; onChanged: () => void;
+function AlternativeActions({ conversation, view, turn, earlierTurns, alternatives, onChanged, children }: AlternativeProps & {
+  children: (action?: ReactNode) => ReactNode;
 }) {
   const router = useRouter();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const editRegion = useRef<HTMLDivElement>(null);
+  const openingEdit = useRef(false);
   const [edit, setEdit] = useState<string>();
   const [removedFiles, setRemovedFiles] = useState<string[]>([]);
   const [addedFiles, setAddedFiles] = useState<SelectedFile[]>([]);
@@ -299,6 +372,7 @@ function AlternativeActions({ conversation, view, turn, earlierTurns, alternativ
   const availableExactTurns = earlierTurns.filter(item => item.ordinal < turn.ordinal &&
     (item.status === "succeeded" || item.status === "rejected") && !selectedExactTurns.includes(item.id));
   function beginEdit() {
+    openingEdit.current = true;
     setEdit(turn.message);
     setRemovedFiles([]);
     setAddedFiles([]);
@@ -334,21 +408,44 @@ function AlternativeActions({ conversation, view, turn, earlierTurns, alternativ
     } catch (failure) { setError(textError(failure, "The alternative could not be confirmed. You can retry this action.")); }
     finally { setPending(false); }
   }
-  if (turn.status !== "succeeded" && turn.status !== "rejected") return null;
-  return <details className="mt-2 text-xs">
-    <summary className="cursor-pointer text-muted-foreground">Conversation alternatives{alternatives.length > 0 ? ` (${alternatives.length})` : ""}</summary>
-    <div className="mt-2 flex flex-wrap gap-1">
-      <button type="button" className={buttonStyles.subtle} disabled={pending} onClick={() => void create("branch")}>Branch from here</button>
-      <button type="button" className={buttonStyles.subtle} disabled={pending || edit !== undefined} onClick={beginEdit}>Edit message</button>
-      {turn.status === "succeeded" && <button type="button" className={buttonStyles.subtle} disabled={pending}
-        onClick={() => void create("regenerate")}>Regenerate response</button>}
-    </div>
-    {!hasStoredSelections && <p className="mt-2 text-muted-foreground">
-      This turn predates saved context selections. Add references or exact exchanges when editing to include them in the new turn.
-    </p>}
-    {edit !== undefined && <div className="my-2 grid gap-2" onDragOver={event => {
-      if (!pending && event.dataTransfer.types.includes("Files")) event.preventDefault();
-    }} onDrop={event => fileDrop(event, files => { if (!pending) editUploads.add(files); })}>
+  if (turn.status !== "succeeded" && turn.status !== "rejected") return children();
+  const action = <Menu.Root modal={false}>
+    <Menu.Trigger ref={trigger} type="button" className={buttonStyles.subtle}>
+      <GitBranch className="size-4" aria-hidden="true" />
+      Conversation alternatives{alternatives.length > 0 ? ` (${alternatives.length})` : ""}
+    </Menu.Trigger>
+    <Menu.Portal>
+      <Menu.Content align="start" sideOffset={6} collisionPadding={8} className="adt-conversation-menu"
+        onCloseAutoFocus={event => {
+          if (openingEdit.current) {
+            openingEdit.current = false;
+            event.preventDefault();
+            editRegion.current?.focus();
+          }
+        }}>
+        <Menu.Item className="adt-menu-item" disabled={pending} onSelect={() => void create("branch")}>Branch from here</Menu.Item>
+        <Menu.Item className="adt-menu-item" disabled={pending || edit !== undefined} onSelect={beginEdit}>Edit message</Menu.Item>
+        {turn.status === "succeeded" && <Menu.Item className="adt-menu-item" disabled={pending}
+          onSelect={() => void create("regenerate")}>Regenerate response</Menu.Item>}
+        {alternatives.length > 0 && <>
+          <Menu.Separator className="my-1 h-px bg-border" />
+          <Menu.Label className="px-2 py-1 text-xs text-muted-foreground">Existing alternatives</Menu.Label>
+          {alternatives.map(item => <Menu.Item key={item.id} asChild className="adt-menu-item wrap-anywhere">
+            <Link href={conversationHref(view, item.id)}>{item.title}</Link>
+          </Menu.Item>)}
+        </>}
+      </Menu.Content>
+    </Menu.Portal>
+  </Menu.Root>;
+  return <>
+    {children(action)}
+    {edit !== undefined && <div ref={editRegion} role="region" aria-label="Edit message" tabIndex={-1}
+      className="my-2 grid min-w-0 gap-2 rounded-lg border border-border p-2" onDragOver={event => {
+        if (!pending && event.dataTransfer.types.includes("Files")) event.preventDefault();
+      }} onDrop={event => fileDrop(event, files => { if (!pending) editUploads.add(files); })}>
+      {!hasStoredSelections && <p className="text-xs text-muted-foreground">
+        This turn predates saved context selections. Add references or exact exchanges when editing to include them in the new turn.
+      </p>}
       <SelectedFiles files={selectedFiles} disabled={pending} remove={fileId => {
         if (addedFiles.some(file => file.id === fileId)) setAddedFiles(previous => previous.filter(file => file.id !== fileId));
         else setRemovedFiles(previous => [...previous, fileId]);
@@ -394,14 +491,12 @@ function AlternativeActions({ conversation, view, turn, earlierTurns, alternativ
       </label>}
       <div className="flex gap-2">
         <button type="button" className={buttonStyles.primary} onClick={() => void create("edit")} disabled={pending || !!editUploads.jobs.length || !!editFileError || editReview.blocked || !edit.trim() && !selectedFiles.length}>Send in new branch</button>
-        <button type="button" className={buttonStyles.subtle} disabled={pending} onClick={() => setEdit(undefined)}>Discard edit</button>
+        <button type="button" className={buttonStyles.subtle} disabled={pending} onClick={() => { setEdit(undefined); trigger.current?.focus(); }}>Discard edit</button>
       </div>
     </div>}
-    {pending && <p role="status">Creating alternative…</p>}
-    {error && <p role="alert" className="text-destructive">{error}</p>}
-    {alternatives.length > 0 && <ul className="mt-2 space-y-1">{alternatives.map(item =>
-      <li key={item.id}><Link className="underline" href={conversationHref(view, item.id)}>{item.title}</Link></li>)}</ul>}
-  </details>;
+    {pending && <p role="status" className="text-xs">Creating alternative…</p>}
+    {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+  </>;
 }
 
 function ConversationThread({ view, id, preselected, draftScope, focus, seedFile, onChanged }: {
@@ -741,7 +836,7 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
     </header>}
     <div ref={pane} role="region" aria-label="Message timeline" tabIndex={0} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain focus-visible:outline-ring"
       onScroll={event => { const { scrollTop, scrollHeight, clientHeight } = event.currentTarget; pinnedToBottom.current = scrollHeight - scrollTop - clientHeight < 96; }}>
-      <div className="mx-auto w-full max-w-3xl px-4 py-5 sm:px-6">
+      <div className="adt-conversation-inset w-full min-w-0 py-4">
         {loadError && <p role="alert" className="rounded-lg border border-destructive/30 p-3 text-sm">{loadError}{advisor && !id && <> <Link className="underline" href="/settings#advisor">Review Advisor configuration</Link>.</>}{id &&
           <button type="button" className={buttonStyles.subtle} onClick={() => void reload()}>Refresh</button>}</p>}
         {id && !data && !loadError && <ContentLoading label="Loading conversation" rows={3} />}
@@ -761,9 +856,9 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
             references={id ? { conversationId: id, turnId: turn.id, add: addReference } : undefined}
             onEvidenceAdvanced={turn.id === newest?.id ? scrollToEndIfPinned : undefined}
             showSelection={!exactTurns.length || exactTurns.includes(turn.id) || exactTurns.length < MAX_EXACT_TURNS}
+            alternative={data ? { conversation: data.conversation, view, earlierTurns: turns, onChanged,
+              alternatives: data.alternatives?.filter(item => item.sourceTurnId === turn.id) ?? [] } : undefined}
             onSelect={() => setExactTurns(keys => keys.includes(turn.id) ? keys.filter(key => key !== turn.id) : [...keys, turn.id])}>
-            {data && <AlternativeActions conversation={data.conversation} turn={turn} view={view} earlierTurns={turns}
-              alternatives={data.alternatives?.filter(item => item.sourceTurnId === turn.id) ?? []} onChanged={onChanged} />}
             {turn.id === newest?.id && !turn.inherited && <>
               {data?.approval && <div className="mt-3 space-y-2 rounded-md border border-border bg-muted p-3">
                 <h4 className="font-semibold">Workflow approval</h4>
@@ -787,8 +882,8 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
     </div>
     {(!id || data) && <form ref={form} onSubmit={send} onDragOver={event => {
       if (event.dataTransfer.types.includes("Files")) event.preventDefault();
-    }} onDrop={event => fileDrop(event, incoming => { if (!composerDisabled) uploads.add(incoming); })} className="shrink-0 border-t border-border bg-background px-2 py-2 sm:px-6">
-      <div className="mx-auto flex max-w-3xl flex-col gap-2">
+    }} onDrop={event => fileDrop(event, incoming => { if (!composerDisabled) uploads.add(incoming); })} className="adt-conversation-inset shrink-0 rounded-b-xl border-t border-border bg-background py-2">
+      <div className="flex min-w-0 flex-col gap-2">
         {!id && !advisor && <label className="flex max-w-md flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium">
           <span>Agent or Workflow</span>
           <select className="adt-field w-auto min-w-36 flex-1" value={target} disabled={composerDisabled || !targets}
@@ -799,31 +894,33 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
             </optgroup>)}
           </select>
         </label>}
-        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-        {!sending && (pending || submissionError) && <div className="flex flex-wrap items-baseline gap-x-2 rounded-md border border-destructive/30 px-2 py-1 text-xs">
-          <p role="alert" className="text-destructive">{pending
-            ? "Submission unconfirmed. Retry to recover the original Run."
-            : submissionError?.message}</p>
-          {submissionError?.details && (pending || submissionError.details !== submissionError.message) && <details className="max-w-full">
-            <summary className="cursor-pointer text-muted-foreground">Submission details</summary>
-            <p className="adt-submission-detail mt-1 wrap-anywhere">{submissionError.details}</p>
-          </details>}
-        </div>}
-        {(files.length > 0 || uploads.jobs.length > 0 || seedLoading) && <div className="adt-composer-attachments grid gap-1.5">
-          <SelectedFiles files={files} disabled={composerDisabled} remove={fileId => setFiles(previous => previous.filter(file => file.id !== fileId))} />
-          <FileUploadJobs uploads={uploads} compact />
-          {seedLoading && <p role="status" className="text-xs">Loading the selected file…</p>}
-        </div>}
-        <AttachmentReview review={review} disabled={composerDisabled}
-          change={(fileId, excerpt) => setFiles(previous => updatePassage(previous, fileId, excerpt))} />
-        {fileIssue && <p role="alert" className="adt-submission-detail text-xs text-destructive">{fileIssue}</p>}
-        {(exactTurns.length > 0 || references.length > 0 || executionSettings.length > 0) && <p className="text-xs text-muted-foreground">
-          {[
-            exactTurns.length && `${exactTurns.length} exact ${exactTurns.length === 1 ? "exchange" : "exchanges"}`,
-            references.length && `${references.length} ${references.length === 1 ? "reference" : "references"}`,
-            executionSettings.length && `${executionSettings.length} execution ${executionSettings.length === 1 ? "override" : "overrides"}`,
-          ].filter(Boolean).join(" · ")}
-        </p>}
+        <div className="adt-composer-feedback grid gap-2 empty:hidden">
+          {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+          {!sending && (pending || submissionError) && <div className="flex flex-wrap items-baseline gap-x-2 rounded-md border border-destructive/30 px-2 py-1 text-xs">
+            <p role="alert" className="text-destructive">{pending
+              ? "Submission unconfirmed. Retry to recover the original Run."
+              : submissionError?.message}</p>
+            {submissionError?.details && (pending || submissionError.details !== submissionError.message) && <details className="max-w-full">
+              <summary className="cursor-pointer text-muted-foreground">Submission details</summary>
+              <p className="adt-submission-detail mt-1 wrap-anywhere">{submissionError.details}</p>
+            </details>}
+          </div>}
+          {(files.length > 0 || uploads.jobs.length > 0 || seedLoading) && <div className="adt-composer-attachments grid gap-1.5">
+            <SelectedFiles files={files} disabled={composerDisabled} remove={fileId => setFiles(previous => previous.filter(file => file.id !== fileId))} />
+            <FileUploadJobs uploads={uploads} compact />
+            {seedLoading && <p role="status" className="text-xs">Loading the selected file…</p>}
+          </div>}
+          <AttachmentReview review={review} disabled={composerDisabled}
+            change={(fileId, excerpt) => setFiles(previous => updatePassage(previous, fileId, excerpt))} />
+          {fileIssue && <p role="alert" className="adt-submission-detail text-xs text-destructive">{fileIssue}</p>}
+          {(exactTurns.length > 0 || references.length > 0 || executionSettings.length > 0) && <p className="text-xs text-muted-foreground">
+            {[
+              exactTurns.length && `${exactTurns.length} exact ${exactTurns.length === 1 ? "exchange" : "exchanges"}`,
+              references.length && `${references.length} ${references.length === 1 ? "reference" : "references"}`,
+              executionSettings.length && `${executionSettings.length} execution ${executionSettings.length === 1 ? "override" : "overrides"}`,
+            ].filter(Boolean).join(" · ")}
+          </p>}
+        </div>
         <MarkdownComposer label={id ? "Follow-up message" : "Message"} value={pending?.message ?? message} change={setDraft}
           disabled={composerDisabled} placeholder={active ? "Current turn in progress" : id ? "Ask a follow-up…" : "Enter a message…"}
           addFiles={uploads.add} attachmentNames={[...files.map(file => file.filename), ...uploads.jobs.map(job => job.file.name)]}
@@ -850,21 +947,58 @@ export function ConversationWorkspace({ view, id, preselected, draftScope, focus
   view: ConversationView; id?: string; preselected?: ConversationTarget; draftScope: string; focus?: Focus; seedFile?: FileSelection;
 }) {
   const [refresh, setRefresh] = useState(0);
-  const [desktopOpen, setDesktopOpen] = useState(true);
+  const stored = useSyncExternalStore(subscribeToHistoryPreference, readHistoryPreference, () => null);
+  const [preference, setPreference] = useState<typeof defaultHistory>();
+  const history = preference ?? parseHistoryPreference(stored);
+  const [resizing, setResizing] = useState<number>();
+  const drag = useRef<{ pointer: number; x: number; width: number }>(null);
+  const panelId = useId();
+  const width = resizing ?? history.width;
   const refreshHistory = useCallback(() => setRefresh(value => value + 1), []);
-  const advisor = view === "/advisor";
-  return <div className="mx-auto flex min-h-0 w-full max-w-[90rem] flex-1 flex-col">
-    <header className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-x-3">
-      <h1 className="text-2xl font-semibold tracking-tight">{advisor ? "Advisor" : "Conversations"}</h1>
-      <div className="flex flex-wrap gap-x-1">
-        <Link className={buttonStyles.subtle} href={advisor ? "/advisor/knowledge" : "/workflows/runs"}>{advisor ? "Knowledge library" : "Run history"}</Link>
-        {advisor && <Link className={buttonStyles.subtle} href="/settings#advisor"><Settings className="size-4" aria-hidden="true" />Configure Advisor</Link>}
-      </div>
-    </header>
-    <div className={`adt-conversation-workspace grid min-h-0 min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)] rounded-xl border border-border bg-background ${desktopOpen ? "lg:grid-cols-[16rem_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] xl:grid-cols-[18rem_minmax(0,1fr)]" : ""}`}>
-      <ConversationHistory view={view} id={id} refresh={refresh} desktopOpen={desktopOpen} toggleHistory={() => setDesktopOpen(open => !open)} />
-      <ConversationThread key={id ? `${id}:${focus?.turnId ?? ""}:${focus?.sectionId ?? ""}` : (preselected ? targetKey(preselected) : "new")}
-        view={view} id={id} preselected={preselected} focus={focus} seedFile={seedFile} draftScope={draftScope} onChanged={refreshHistory} />
-    </div>
+
+  function saveHistory(next: typeof defaultHistory) {
+    setPreference(next);
+    try { window.localStorage.setItem(historyPreference, JSON.stringify(next)); }
+    catch { /* The workspace still uses the preference when browser storage is unavailable. */ }
+  }
+  function finishResize() {
+    drag.current = null;
+    setResizing(undefined);
+  }
+
+  return <div className="adt-conversation-workspace grid min-h-0 min-w-0 flex-1 rounded-xl border border-border bg-background"
+    data-history-expanded={history.open} style={{ "--history-width": `${width}px` } as CSSProperties}>
+    <h1 className="sr-only">{view === "/advisor" ? "Advisor" : "Conversations"}</h1>
+    <ConversationHistory view={view} id={id} refresh={refresh} desktopOpen={history.open} panelId={panelId}
+      toggleHistory={() => saveHistory({ ...history, open: !history.open })}
+      resizeHandle={history.open && <div role="separator" tabIndex={0} aria-label="Resize conversation history" aria-orientation="vertical"
+        aria-controls={panelId} aria-valuemin={minHistoryWidth} aria-valuemax={maxHistoryWidth} aria-valuenow={width}
+        className="adt-history-resize" data-resizing={resizing !== undefined}
+        onPointerDown={event => {
+          if (event.button !== 0 || drag.current) return;
+          event.preventDefault();
+          event.currentTarget.setPointerCapture(event.pointerId);
+          drag.current = { pointer: event.pointerId, x: event.clientX, width };
+          setResizing(width);
+        }}
+        onPointerMove={event => {
+          const pointer = drag.current;
+          if (pointer?.pointer === event.pointerId) setResizing(historyWidth(pointer.width + event.clientX - pointer.x));
+        }}
+        onPointerUp={event => {
+          const pointer = drag.current;
+          if (pointer?.pointer !== event.pointerId) return;
+          saveHistory({ ...history, width: historyWidth(pointer.width + event.clientX - pointer.x) });
+          finishResize();
+        }}
+        onLostPointerCapture={finishResize}
+        onKeyDown={event => {
+          const next = { ArrowLeft: width - 16, ArrowRight: width + 16, Home: minHistoryWidth, End: maxHistoryWidth }[event.key];
+          if (next === undefined || drag.current) return;
+          event.preventDefault();
+          saveHistory({ ...history, width: historyWidth(next) });
+        }} />} />
+    <ConversationThread key={id ? `${id}:${focus?.turnId ?? ""}:${focus?.sectionId ?? ""}` : (preselected ? targetKey(preselected) : "new")}
+      view={view} id={id} preselected={preselected} focus={focus} seedFile={seedFile} draftScope={draftScope} onChanged={refreshHistory} />
   </div>;
 }

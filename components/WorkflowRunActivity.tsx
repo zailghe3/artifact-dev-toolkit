@@ -1,6 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, GitBranch } from "lucide-react";
+import Link from "next/link";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { buttonStyles } from "@/components/Ui";
 import { LocalizedTime } from "@/components/LocalizedTime";
 import { useWorkflowEvidence } from "@/components/useWorkflowEvidence";
@@ -55,7 +57,8 @@ const activityUrl = (runId: string, before?: ActivityCursor) => {
 };
 const activityPosition = (entry: RunActivity): ActivityCursor => ({ at: entry.at, id: entry.id });
 
-export function WorkflowRunActivity({ runId, status }: { runId: string; status: RunStatus }) {
+export function WorkflowRunActivity({ runId, status, showRunLink }: { runId: string; status: RunStatus; showRunLink?: boolean }) {
+  const panel = useId();
   const active = !isTerminalTurn(status);
   const [expanded, setExpanded] = useState<boolean>();
   const open = expanded ?? active;
@@ -78,20 +81,28 @@ export function WorkflowRunActivity({ runId, status }: { runId: string; status: 
     }
   }, [active, open, refresh]);
 
-  return <details open={open} onToggle={event => {
-      if (event.currentTarget.open !== open) setExpanded(event.currentTarget.open);
-    }} className="rounded-lg border border-border px-3 py-2">
-    <summary className="cursor-pointer text-sm font-medium">
-      Workflow activity{window?.head.completed ? ` · ${window.head.completed} completed` : ""}
-    </summary>
-    {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}
-      <button type="button" className={buttonStyles.subtle} onClick={() => refresh()}>Refresh</button></p>}
-    {!entries.length && !error && <p className="py-2 text-xs text-muted-foreground">
-      {window ? "No block activity has been recorded." : "Loading activity…"}
-    </p>}
-    <ol className="mt-1">{entries.map(entry => <ActivityRow key={entry.id} entry={entry} />)}</ol>
-    {window?.before && <button type="button" className={buttonStyles.subtle} disabled={pending} onClick={loadEarlier}>
-      {pending ? "Loading…" : "Load earlier activity"}
-    </button>}
-  </details>;
+  const Chevron = open ? ChevronDown : ChevronRight;
+  return <div className="rounded-lg border border-border px-2">
+    <div className="flex flex-wrap items-center justify-between gap-x-2">
+      <button type="button" aria-controls={panel} aria-expanded={open} onClick={() => setExpanded(!open)}
+        className={`${buttonStyles.subtle} min-w-0 shrink justify-start px-1.5 text-left text-sm`}>
+        <Chevron className="size-4 shrink-0" aria-hidden="true" />
+        <span>Workflow activity{window?.head.completed ? ` · ${window.head.completed} completed` : ""}</span>
+      </button>
+      {showRunLink && <Link href={`/workflows/runs/${runId}`} className={`${buttonStyles.subtle} ml-auto gap-1.5 px-2 text-xs`}>
+        <GitBranch className="size-3.5" aria-hidden="true" />Run details
+      </Link>}
+    </div>
+    <div id={panel} hidden={!open} className="px-1.5 pb-2">
+      {error && <p role="alert" className="text-sm text-destructive">{error}
+        <button type="button" className={buttonStyles.subtle} onClick={() => refresh()}>Refresh</button></p>}
+      {!entries.length && !error && <p className="py-2 text-xs text-muted-foreground">
+        {window ? "No block activity has been recorded." : "Loading activity…"}
+      </p>}
+      <ol>{entries.map(entry => <ActivityRow key={entry.id} entry={entry} />)}</ol>
+      {window?.before && <button type="button" className={buttonStyles.subtle} disabled={pending} onClick={loadEarlier}>
+        {pending ? "Loading…" : "Load earlier activity"}
+      </button>}
+    </div>
+  </div>;
 }
