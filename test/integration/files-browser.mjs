@@ -3,6 +3,51 @@ import { createHash } from "node:crypto";
 import { chromium } from "playwright";
 import { createFixture } from "../fixtures/worker-ui-fixture.mjs";
 
+function paste(box, { plain = "", html = "", files = [] }) {
+  return box.evaluate((node, { plain, html, files }) => {
+    const data = new DataTransfer();
+    if (plain) data.setData("text/plain", plain);
+    if (html) data.setData("text/html", html);
+    for (const { name, contents, type, base64, size } of files) {
+      const bytes = size ? new Uint8Array(size) : base64 ? Uint8Array.from(atob(base64), character => character.charCodeAt(0)) : contents;
+      data.items.add(new File([bytes], name, { type }));
+    }
+    node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, { plain, html, files });
+}
+
+async function checkComposerLayout(page, box) {
+  const timeline = page.getByRole("region", { name: "Message timeline" });
+  const send = page.getByRole("button", { name: "Send message" });
+  const expand = page.getByRole("button", { name: "Expand message editor" });
+  for (const viewport of [{ width: 1366, height: 768 }, { width: 1366, height: 920 }, { width: 390, height: 720 }]) {
+    await page.setViewportSize(viewport);
+    await box.fill("");
+    const initial = await box.boundingBox();
+    assert.ok(initial.height >= 44 && initial.height <= 76, "The initial message field is about two lines tall");
+    await box.fill("Short message");
+    assert.equal((await box.boundingBox()).height, initial.height);
+    await box.fill(Array.from({ length: 36 }, (_, index) => `Draft line ${index + 1}`).join("\n"));
+    assert.ok(await box.evaluate(node => node.scrollHeight > node.clientHeight), "Long drafts scroll inside the message field");
+    const collapsed = await box.boundingBox();
+    assert.ok(collapsed.height > initial.height);
+    assert.ok((await timeline.boundingBox()).height > collapsed.height, "The timeline keeps the larger share of the workspace");
+    await expand.click();
+    assert.ok((await box.boundingBox()).height > collapsed.height);
+    assert.equal(await expand.getAttribute("aria-pressed"), "true");
+    const sendBox = await send.boundingBox();
+    assert.ok(sendBox.x >= 0 && sendBox.x + sendBox.width <= viewport.width && sendBox.y + sendBox.height <= viewport.height);
+    await expand.click();
+  }
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const history = page.getByRole("button", { name: "History", exact: true });
+  await history.click();
+  assert.equal(await page.getByRole("searchbox", { name: "Search conversations" }).isVisible(), false);
+  await page.getByRole("link", { name: "New conversation" }).waitFor();
+  await history.click();
+  await page.getByRole("searchbox", { name: "Search conversations" }).waitFor();
+}
+
 export async function testFilesBrowser(workerScript, fileRuntime) {
   const fixture = await createFixture(workerScript, { fileRuntime });
   let browser;
@@ -46,6 +91,43 @@ export async function testFilesBrowser(workerScript, fileRuntime) {
 
     await page.locator('[contenteditable=true][aria-label="Message"]').waitFor();
     const box = page.getByRole("textbox", { name: "Message", exact: true });
+    const options = page.getByRole("button", { name: "Options", exact: true });
+    const formatting = page.getByText("Formatting", { exact: true });
+    assert.equal(await options.getAttribute("aria-expanded"), "false");
+    assert.equal(await formatting.isVisible(), false);
+    assert.equal(await page.getByText(/^Execution settings/).isVisible(), false);
+    await checkComposerLayout(page, box);
+
+    await page.getByRole("button", { name: "Browse Files" }).click();
+    const search = page.getByRole("textbox", { name: "Search files" });
+    await search.waitFor();
+    await search.press("Escape");
+    assert.equal(await search.isVisible(), false);
+
+    await box.fill("Normal paste:");
+    await box.press("End");
+    await paste(box, { plain: " at the cursor" });
+    assert.equal(await box.textContent(), "Normal paste: at the cursor");
+    await box.press("Enter");
+    await box.press("End");
+    await paste(box, { plain: "**Markdown emphasis**" });
+    await box.locator("strong", { hasText: "Markdown emphasis" }).waitFor();
+    await box.fill("");
+    await paste(box, { plain: "Heading\nList item\nSafe link", html:
+      '<h2>Heading</h2><ul><li><em>List item</em></li></ul><pre><code>code()</code></pre>' +
+      '<p><a href="https://example.com" onclick="bad()">Safe link</a> <a href="javascript:bad()">Unsafe link</a></p><script>discard()</script>' });
+    await box.getByRole("heading", { name: "Heading" }).waitFor();
+    await box.locator("li em").getByText("List item").waitFor();
+    await box.locator("pre").getByText("code()").waitFor();
+    assert.equal(await box.locator('a[href="https://example.com"]').count(), 1);
+    assert.equal(await box.locator("[onclick], script, a[href^='javascript:']").count(), 0);
+
+    await options.click();
+    await formatting.click();
+    // Start the formatting test with a fresh paragraph after the rich paste.
+    await page.getByRole("button", { name: "Markdown", exact: true }).click();
+    await box.fill("");
+    await page.getByRole("button", { name: "Rich text", exact: true }).click();
     await box.fill("Styled message");
     await box.press("Control+a");
     await page.getByRole("button", { name: "Bold", exact: true }).click();
@@ -57,37 +139,78 @@ export async function testFilesBrowser(workerScript, fileRuntime) {
     await page.getByRole("list", { name: "Attachments" }).getByRole("link", { name: "Browser evidence.md" }).waitFor();
     await page.locator('[contenteditable=true][aria-label="Message"] strong').waitFor();
     const pasteOriginal = "large paste ".repeat(6500) + "\nDISTINCTIVE BROWSER PASSAGE AFTER EIGHT KIB";
-    await page.getByRole("textbox", { name: "Message", exact: true }).evaluate((node, original) => {
-      const data = new DataTransfer();
-      data.setData("text/plain", original);
-      node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
-    }, pasteOriginal);
-    const paste = page.getByRole("group", { name: "Large pasted text" });
-    await paste.getByRole("button", { name: "Attach pasted text" }).click();
+    const send = page.getByRole("button", { name: "Send message" });
+    const releaseUpload = Promise.withResolvers();
+    let gateFirstUpload = true;
+    await page.route("**/api/files/*/*", async route => {
+      if (gateFirstUpload && route.request().method() === "PUT") {
+        gateFirstUpload = false;
+        await releaseUpload.promise;
+      }
+      await route.continue();
+    });
+    await Promise.all([
+      page.waitForRequest(request => request.method() === "PUT" && request.url().includes("/api/files/")),
+      paste(box, { plain: pasteOriginal }),
+    ]);
+    try {
+      await paste(box, { plain: "é".repeat(8500), files: [{ name: "Clipboard proof.txt", contents: "clipboard document", type: "text/plain" }] });
+      await page.getByRole("list", { name: "File uploads" }).getByText("Queued").first().waitFor();
+      assert.equal(await send.isDisabled(), true);
+      assert.equal(await box.textContent(), "Styled message");
+    } finally { releaseUpload.resolve(); }
     const pasted = page.getByRole("list", { name: "Attachments" }).getByRole("link", { name: "Pasted text.txt" });
     await pasted.waitFor();
     const pastedDownload = await browserContext.request.get(new URL(await pasted.getAttribute("href"), fixture.origin).href);
     assert.equal(await pastedDownload.text(), pasteOriginal);
     await page.getByText(/Pasted text.txt .*76\.2 KiB extracted .*76\.2 KiB for the Agent/).waitFor();
-    await page.getByRole("textbox", { name: "Message", exact: true }).evaluate(node => {
-      const data = new DataTransfer();
-      const bytes = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1z8AAAAASUVORK5CYII="),
-        character => character.charCodeAt(0));
-      data.items.add(new File([bytes], "Clipboard.png", { type: "image/png" }));
-      node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
-    });
+    await page.getByRole("button", { name: "Remove Clipboard proof.txt" }).click();
+    await page.getByRole("button", { name: "Remove Pasted text (2).txt" }).click();
+    const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1z8AAAAASUVORK5CYII=";
+    await paste(box, { html: `<img src="data:image/png;base64,${image}">`, plain: `data:image/png;base64,${image}`,
+      files: [{ name: "Clipboard.png", type: "image/png", base64: image }] });
     await page.getByRole("link", { name: "Preview Clipboard.png" }).waitFor();
+    assert.equal(await page.getByRole("link", { name: "Preview Clipboard.png" }).count(), 1);
+    assert.equal(await box.textContent(), "Styled message");
     await page.getByRole("alert").filter({ hasText: /does not support native image attachments/ }).waitFor();
-    assert.equal(await page.getByRole("button", { name: "Send message" }).isDisabled(), true);
+    assert.equal(await send.isDisabled(), true);
     await page.getByRole("button", { name: "Remove Clipboard.png" }).click();
+
+    await paste(box, { files: [{ name: "Too big.txt", type: "text/plain", size: 26 * 1024 * 1024 },
+      { name: "Unsupported.bin", type: "application/octet-stream", contents: "unsupported clipboard file" }] });
+    await page.getByRole("alert").filter({ hasText: /25 MiB/ }).waitFor();
+    await page.getByRole("alert").filter({ hasText: /No supported image or extracted text.*Unsupported.bin/ }).waitFor();
+    assert.equal(await send.isDisabled(), true);
+    await page.getByRole("button", { name: "Remove Too big.txt" }).click();
+    await page.getByRole("button", { name: "Remove Unsupported.bin" }).click();
+
+    const retries = [];
+    await page.route("**/api/files", async route => {
+      const request = route.request();
+      if (request.method() === "POST" && request.postDataJSON().upload?.filename === "Retry evidence.txt") {
+        retries.push(request.postDataJSON().upload.requestId);
+        if (retries.length === 1) {
+          await route.fulfill({ status: 503, json: { error: "Storage temporarily unavailable." } });
+          return;
+        }
+      }
+      await route.continue();
+    });
+    await paste(box, { files: [{ name: "Retry evidence.txt", type: "text/plain", contents: "Recovered evidence" }] });
+    await page.getByRole("alert").filter({ hasText: /Storage temporarily unavailable/ }).waitFor();
+    assert.equal(await send.isDisabled(), true);
+    await page.getByRole("button", { name: "Retry Retry evidence.txt", exact: true }).click();
+    await page.getByRole("button", { name: "Remove Retry evidence.txt" }).click();
+    assert.equal(retries.length, 2);
+    assert.equal(retries[0], retries[1], "A file retry keeps the original upload identity");
 
     const passage = "BROWSER SELECTED EXCERPT NEAR THE END";
     await page.getByLabel("Upload attachments").setInputFiles({ name: "Browser passage.txt", mimeType: "text/plain",
       buffer: Buffer.from("unused evidence ".repeat(7000) + "\n" + passage) });
     const consent = page.getByRole("checkbox", { name: "Send with shortened document content" });
     await consent.waitFor();
-    const send = page.getByRole("button", { name: "Send message" });
     assert.equal(await send.isDisabled(), true);
+    assert.equal(await options.getAttribute("aria-expanded"), "false");
     await consent.check();
     assert.equal(await send.isEnabled(), true);
     const passagePanel = page.locator("div.rounded").filter({ has: page.getByText(/Browser passage.txt .*original .*extracted/) }).last();
@@ -102,7 +225,7 @@ export async function testFilesBrowser(workerScript, fileRuntime) {
 
     const [admitted] = await Promise.all([
       page.waitForResponse(response => response.url().endsWith("/api/conversations") && response.request().method() === "POST"),
-      page.getByRole("button", { name: "Send message" }).click(),
+      box.press("Control+Enter"),
     ]);
     assert.equal(admitted.status(), 201, admitted.ok() ? undefined : await admitted.text().catch(() => undefined));
     await page.getByRole("heading", { name: "You", exact: true }).waitFor();

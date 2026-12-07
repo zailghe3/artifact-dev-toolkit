@@ -395,12 +395,18 @@ test('the shared composer applies a Workflow template and retries an uncertain s
   const requests = [];
   const workflow = { kind: 'workflow', id: 'repository-review', name: 'Repository Review', starter: 'Review:\n- ' };
   const target = { kind: workflow.kind, id: workflow.id };
+  const reference = { kind: 'artifact', id: 'review-checklist' };
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url.startsWith('/api/conversations/targets')) return Response.json({ targets: [workflow] });
+    if (url.startsWith('/api/conversations/settings')) return Response.json([{
+      nodeId: 'review', name: 'Reviewer', connectionKey: 'review-provider', adapter: 'openai-responses', eligible: ['model'], tools: [],
+      model: 'gpt-5',
+    }]);
+    if (url.startsWith('/api/conversations/resources')) return Response.json([{ reference, label: 'Review checklist' }]);
     if (url === '/api/conversations?view=advisor' && init.method === 'POST') {
       const body = JSON.parse(init.body);
       requests.push(body);
-      if (requests.length === 1) throw Error('unconfirmed transport');
+      if (requests.length === 1) return Response.json({ error: 'Runtime temporarily unavailable', requestId: 'c'.repeat(32) }, { status: 500 });
       return Response.json({ conversationId:body.conversationId,turnId:body.turnId,runId:crypto.randomUUID(),replay:true });
     }
     return Response.json({ items: [], next: null });
@@ -414,10 +420,32 @@ test('the shared composer applies a Workflow template and retries an uncertain s
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
     assert.equal(view.root.findByType('textarea').props.value, workflow.starter);
     assert.ok(!view.root.findAllByType('option').some(option => option.children.includes('Select a target')));
+    const options = () => view.root.findByProps({ 'aria-label': 'Options' });
+    const advanced = () => view.root.findByProps({ id: options().props['aria-controls'] });
+    const openDetails = name => advanced().findAllByType('details')
+      .find(detail => detail.findByType('summary').children[0].startsWith(name)).props.onToggle({ currentTarget: { open: true } });
+    assert.equal(advanced().props.hidden, true);
+    await act(async () => { options().props.onClick(); openDetails('Execution settings'); openDetails('Add reference'); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+    const model = () => advanced().findByProps({ list: 'adt-models-review' });
+    await act(async () => model().props.onChange({ target: { value: 'gpt-5-mini' } }));
+    await act(async () => { options().props.onClick(); });
+    assert.equal(advanced().props.hidden, true);
+    await act(async () => { options().props.onClick(); });
+    assert.equal(model().props.value, 'gpt-5-mini');
+    await act(async () => buttonNamed(view, 'Apply settings').props.onClick());
+    await act(async () => advanced().findAllByType('button').find(button =>
+      button.findAllByType('span').some(span => span.children.includes('Review checklist'))).props.onClick());
+    await act(async () => { options().props.onClick(); });
+    assert.equal(advanced().props.hidden, true);
     const submit = () => view.root.findAllByType('form').at(-1).props.onSubmit({ preventDefault() {} });
     await act(submit);
     assert.equal(requests.length, 1);
     assert.deepEqual(requests[0].target, target);
+    assert.deepEqual(requests[0].settings, [{ nodeId: 'review', model: 'gpt-5-mini' }]);
+    assert.deepEqual(requests[0].references, [reference]);
+    assert.ok(view.root.findByProps({ role: 'alert' }).children.join('').includes('Submission unconfirmed'));
+    assert.ok(view.root.findAllByType('summary').some(item => item.children.includes('Submission details')));
     assert.equal(view.root.findByType('textarea').props.disabled, true);
     await act(submit);
     assert.equal(requests.length, 2);

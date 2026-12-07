@@ -138,18 +138,20 @@ export function AttachmentReview({ review, change, disabled }: { review: ReturnT
     {review.retry && <button type="button" className={`${buttonStyles.subtle} justify-self-start`} disabled={disabled}
       onClick={review.retry}>Check attachments again</button>}
     {review.conditionalVision && <p className="text-muted-foreground">The Runtime checks vision support for the selected Ollama model when you send.</p>}
+    {review.currentSources?.data && <div role="region" aria-label="Document coverage" tabIndex={0} className="adt-composer-attachments grid gap-1">
     {review.documents.map((file, index) => {
       const source = review.currentSources?.data?.[documentKey(file)];
       const entry = review.planned?.entries?.[index];
       if (!source) return null;
-      return <div key={documentKey(file)} className="rounded border border-border p-2">
+      return <div key={documentKey(file)} className="rounded border border-border px-2 py-1">
         <p className="break-all">{file.filename} · {formatFileSize(file.size)} original · {formatFileSize(textBytes(source.text))} extracted
           {source.limited && " (extraction limited)"}{entry && ` · ${formatFileSize(entry.end - entry.start)} for the Agent`}</p>
         {file.historical ? <p className="text-muted-foreground">Keeps the passage from the original turn. Remove and reattach the file to change it.</p>
           : <PassagePicker file={file} source={source} change={change} disabled={disabled} />}
       </div>;
     })}
-    {review.requiresConsent && <label className="flex items-center gap-2">
+    </div>}
+    {review.requiresConsent && <label className="flex items-center gap-2 rounded-md border border-border bg-muted px-2 py-1.5 font-medium">
       <input type="checkbox" checked={review.acknowledged} disabled={disabled}
         onChange={event => review.acknowledge(event.target.checked)} /> Send with shortened document content
     </label>}

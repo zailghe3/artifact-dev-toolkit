@@ -1,10 +1,13 @@
 "use client";
 
-import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
+import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
+import { Slice } from "@tiptap/pm/model";
 import { Markdown } from "@tiptap/markdown";
 import StarterKit from "@tiptap/starter-kit";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Maximize2, Minimize2, SlidersHorizontal } from "lucide-react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { MAX_CONVERSATION_INPUT_BYTES } from "../adt-runtime/src/conversation-contract.ts";
+import { clipboardAttachments } from "@/lib/conversation-clipboard";
 import { buttonStyles } from "./Ui";
 
 const elements = new Set(["P", "DIV", "SPAN", "B", "STRONG", "I", "EM", "S", "DEL", "STRIKE", "PRE", "CODE", "OL", "UL", "LI",
@@ -29,47 +32,75 @@ function cleanPastedHtml(html: string) {
     }
   }
   [...fragment.content.children].forEach(visit);
-  return fragment.innerHTML;
+  return fragment;
 }
 
 type Props = {
   value: string; change: (value: string) => void; disabled?: boolean; label: string; placeholder?: string;
   addFiles?: (files: File[]) => void; onSend?: () => void;
+  attachmentNames?: string[]; attachmentControls?: ReactNode; advanced?: ReactNode; submit?: ReactNode;
 };
 const subscribe = () => () => undefined;
 export function MarkdownComposer(props: Props) {
   const browser = useSyncExternalStore(subscribe, () => typeof window !== "undefined", () => false);
-  return browser ? <RichComposer {...props} /> : <div className="min-w-0 flex-1"><textarea
-    className="adt-composer-input block min-h-10 w-full resize-y rounded-lg bg-transparent px-2 py-1.5 text-base outline-none sm:text-sm"
+  return browser ? <RichComposer {...props} /> : <ComposerLayout {...props}><textarea
+    className="adt-composer-input block w-full resize-none bg-transparent outline-none"
     rows={2} value={props.value} aria-label={props.label} disabled={props.disabled} placeholder={props.placeholder}
-    onChange={event => props.change(event.target.value)} /></div>;
+    onChange={event => props.change(event.target.value)} /></ComposerLayout>;
 }
+
+function ComposerLayout({ children, advanced, attachmentControls, formatting, submit }: Props & {
+  children: ReactNode; formatting?: ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [options, setOptions] = useState(false);
+  const panelId = useId();
+  const optionsButton = useRef<HTMLButtonElement>(null);
+  return <div className="adt-composer-card" data-expanded={expanded}>
+    {children}
+    <div className="flex min-w-0 flex-wrap items-center gap-0.5">
+      {attachmentControls}
+      {(advanced || formatting) && <button ref={optionsButton} type="button" title="Options" aria-label="Options"
+        className={buttonStyles.subtle} aria-expanded={options} aria-controls={panelId} onClick={() => setOptions(!options)}>
+        <SlidersHorizontal size={16} aria-hidden="true" /><span className="hidden sm:inline">Options</span>
+      </button>}
+      {(advanced || formatting) && <div id={panelId} hidden={!options} className="adt-composer-popover z-10"
+        onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setOptions(false); optionsButton.current?.focus(); } }}>
+        <div className="grid gap-2">{advanced}{formatting}</div>
+      </div>}
+      <button type="button" className={`${buttonStyles.subtle} ml-auto`} aria-label="Expand message editor"
+        title={expanded ? "Collapse message editor" : "Expand message editor"} aria-pressed={expanded} onClick={() => setExpanded(!expanded)}>
+        {expanded ? <Minimize2 size={16} aria-hidden="true" /> : <Maximize2 size={16} aria-hidden="true" />}
+      </button>
+      {submit}
+    </div>
+  </div>;
+}
+
 function RichComposer(props: Props) {
   const [raw, setRaw] = useState(false);
-  const [largePaste, setLargePaste] = useState<string>();
   const [link, setLink] = useState<string>();
   const [error, setError] = useState("");
   const latest = useRef(props);
-  const canonical = useRef(props.value);
   const richValue = useRef(props.value);
+  const pastedNames = useRef(new Set<string>());
   useEffect(() => { latest.current = props; });
-  const record = (value: string) => {
-    canonical.current = value;
-    latest.current.change(value);
-  };
-  function intercept(data: DataTransfer | null) {
-    if (!data || latest.current.disabled) return false;
-    const files = Array.from(data.files).filter(file => ["image/jpeg", "image/png", "image/webp"].includes(file.type));
-    if (files.length && latest.current.addFiles) { latest.current.addFiles(files); return true; }
-    const content = data.getData("text/plain");
-    if (content && new TextEncoder().encode(canonical.current + content).length > MAX_CONVERSATION_INPUT_BYTES) {
-      if (latest.current.addFiles) setLargePaste(content);
-      else setError("The pasted text exceeds the message size limit.");
-      return true;
-    }
-    return false;
+  function attachPaste(event: ClipboardEvent, rich: boolean) {
+    const { addFiles, attachmentNames, disabled } = latest.current;
+    const data = event.clipboardData;
+    if (!data || disabled || !addFiles) return false;
+    const { files, consume } = clipboardAttachments(data, [...(attachmentNames ?? []), ...pastedNames.current]);
+    if (!files.length) return false;
+    files.forEach(file => pastedNames.current.add(file.name));
+    addFiles(files);
+    const html = data.getData("text/html");
+    const text = data.getData("text/plain") || data.getData("text/uri-list");
+    // Let the editor place accompanying text at the cursor and sanitize any HTML.
+    if (!consume && (text || rich && html && cleanPastedHtml(html).content.textContent?.trim())) return false;
+    event.preventDefault();
+    return true;
   }
-  const editor = useEditor({
+  const editor: Editor | null = useEditor({
     extensions: [StarterKit.configure({ link: { openOnClick: false, autolink: false, linkOnPaste: false,
       isAllowedUri: safeHref, HTMLAttributes: { rel: "noopener noreferrer" } } }), Markdown],
     content: props.value,
@@ -78,9 +109,25 @@ function RichComposer(props: Props) {
     editable: !props.disabled,
     editorProps: {
       attributes: { "aria-label": props.label, "aria-multiline": "true", role: "textbox",
-        class: "adt-rich-input min-h-10 max-h-40 overflow-y-auto px-2 py-1.5 text-base outline-none sm:text-sm" },
-      transformPastedHTML: cleanPastedHtml,
-      handlePaste: (_view, event) => intercept(event.clipboardData),
+        class: "adt-rich-input adt-composer-input outline-none" },
+      transformPastedHTML: html => cleanPastedHtml(html).innerHTML,
+      handleDOMEvents: { paste: (_view, event) => attachPaste(event, true) },
+      handlePaste: (view, event) => {
+        const data = event.clipboardData;
+        const text = data?.getData("text/plain");
+        if (!text || data?.getData("text/html") || view.state.selection.$from.parent.type.spec.code ||
+          !editor?.markdown || /<[a-z!/]/i.test(text)) return false;
+        const doc = view.state.schema.nodeFromJSON(editor.markdown.parse(text));
+        let formatted = false;
+        let unsafe = false;
+        doc.descendants(node => {
+          if ((node.type.name !== "paragraph" && !node.isText) || node.marks.length) formatted = true;
+          if (node.marks.some(mark => mark.type.name === "link" && !safeHref(mark.attrs.href))) unsafe = true;
+        });
+        if (!formatted || unsafe) return false;
+        view.dispatch(view.state.tr.replaceSelection(Slice.maxOpen(doc.content)).scrollIntoView().setMeta("paste", true));
+        return true;
+      },
       handleKeyDown: (_view, event) => {
         if (event.key !== "Enter" || (!event.ctrlKey && !event.metaKey) || event.isComposing || !latest.current.onSend) return false;
         latest.current.onSend();
@@ -90,14 +137,13 @@ function RichComposer(props: Props) {
     onUpdate: ({ editor }) => {
       const value = editor.getMarkdown();
       richValue.current = value;
-      record(value);
+      latest.current.change(value);
     },
   });
   const formatting = useEditorState({ editor, selector: ({ editor }) => editor && ({
     bold: editor.isActive("bold"), italic: editor.isActive("italic"), strike: editor.isActive("strike"),
   }) });
   useEffect(() => {
-    if (props.value !== canonical.current) canonical.current = props.value;
     if (editor && !raw && props.value !== richValue.current) {
       editor.commands.setContent(props.value, { contentType: "markdown", emitUpdate: false });
       richValue.current = props.value;
@@ -119,15 +165,16 @@ function RichComposer(props: Props) {
     { name: "Undo", text: "Undo", run: () => editor.chain().focus().undo().run() },
     { name: "Redo", text: "Redo", run: () => editor.chain().focus().redo().run() },
   ];
-  return <div className="min-w-0 flex-1">
-    {editor && <div role="group" aria-label="Message formatting" className="flex flex-wrap gap-x-1 border-b border-border/70 pb-1">
+  const formatControls = editor && <details className="text-sm">
+    <summary className="cursor-pointer text-muted-foreground">Formatting</summary>
+    <div role="group" aria-label="Message formatting" className="mt-1 flex flex-wrap gap-x-1">
       {!raw && tools?.map(tool => <button key={tool.name} type="button" className="rounded px-1.5 py-1 text-xs hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
         disabled={props.disabled} aria-label={tool.name} aria-pressed={tool.active} onMouseDown={event => event.preventDefault()}
         onClick={tool.run}>{tool.text}</button>)}
       <button type="button" className="rounded px-1.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted"
-        aria-pressed={raw} onClick={() => setRaw(!raw)}>{raw ? "Rich text" : "Markdown"}</button>
-    </div>}
-    {link !== undefined && editor && <div className="flex flex-wrap items-center gap-2 py-1">
+        disabled={props.disabled} aria-pressed={raw} onClick={() => setRaw(!raw)}>{raw ? "Rich text" : "Markdown"}</button>
+    </div>
+    {link !== undefined && <div className="flex flex-wrap items-center gap-2 py-1">
       <input className="adt-field flex-1" type="url" value={link} aria-label="Link URL" onChange={event => setLink(event.target.value)} />
       <button type="button" className={buttonStyles.subtle} disabled={props.disabled} onClick={() => {
         if (link && !safeHref(link)) { setError("Use an HTTP, HTTPS, mailto or local link."); return; }
@@ -139,24 +186,20 @@ function RichComposer(props: Props) {
       }}>Apply link</button>
       <button type="button" className={buttonStyles.subtle} onClick={() => setLink(undefined)}>Cancel</button>
     </div>}
-    {raw || !editor ? <textarea className="adt-composer-input block min-h-10 w-full resize-y rounded-lg bg-transparent px-2 py-1.5 text-base outline-none sm:text-sm"
-      rows={2} maxLength={MAX_CONVERSATION_INPUT_BYTES} value={props.value} onChange={event => record(event.target.value)} aria-label={props.label}
-      disabled={props.disabled} placeholder={props.placeholder} onPaste={event => { if (intercept(event.clipboardData)) event.preventDefault(); }}
+  </details>;
+  return <ComposerLayout {...props} formatting={formatControls}>
+    {raw || !editor ? <textarea className="adt-composer-input block w-full resize-none bg-transparent outline-none"
+      rows={2} value={props.value} onChange={event => props.change(event.target.value)} aria-label={props.label}
+      disabled={props.disabled} placeholder={props.placeholder} onPaste={event => attachPaste(event.nativeEvent, false)}
       onKeyDown={event => {
         if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing && props.onSend) {
           event.preventDefault(); props.onSend();
         }
       }} /> : <div className="relative">
-      {!props.value && props.placeholder && <span aria-hidden="true" className="pointer-events-none absolute px-2 py-1.5 text-sm text-muted-foreground">{props.placeholder}</span>}
+      {!props.value && props.placeholder && <span aria-hidden="true" className="adt-composer-placeholder">{props.placeholder}</span>}
       <EditorContent editor={editor} />
-    </div>}
-    {largePaste !== undefined && <div className="grid gap-1 border-t border-border p-2 text-sm" role="group" aria-label="Large pasted text">
-      <p>This paste exceeds the message limit. Attach the complete pasted text as a file?</p>
-      <div className="flex gap-2"><button type="button" className={buttonStyles.secondary} disabled={props.disabled} onClick={() => {
-        props.addFiles?.([new File([largePaste], "Pasted text.txt", { type: "text/plain" })]); setLargePaste(undefined);
-      }}>Attach pasted text</button><button type="button" className={buttonStyles.subtle} onClick={() => setLargePaste(undefined)}>Cancel</button></div>
     </div>}
     {(error || new TextEncoder().encode(props.value).length > MAX_CONVERSATION_INPUT_BYTES) &&
       <p role="alert" className="px-2 text-xs text-destructive">{error || "The message exceeds 64 KiB."}</p>}
-  </div>;
+  </ComposerLayout>;
 }
