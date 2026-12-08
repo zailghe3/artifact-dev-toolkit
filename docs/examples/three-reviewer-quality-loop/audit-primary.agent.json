@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 2,
+  "id": "audit-primary",
+  "name": "Audit primary",
+  "description": "",
+  "status": "draft",
+  "connectionKey": "audit-primary-connection",
+  "prompt": {
+    "source": "custom",
+    "text": "Produce an audit of the original request. On revision, use your previous published audit alongside the current Join review feedback as source material. Consider every review, including dissenting findings. Return the revised audit itself."
+  }
+}

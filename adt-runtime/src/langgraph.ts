@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { conditionV2ConfigSchema, evaluateConditionV2, workflowDataMessages } from "./workflow-condition.ts";
+import { agentOutputContractSchema, validateAgentOutput, WorkflowDataError } from "./workflow-structured-data.ts";
 import {readProviderJson,record} from "./provider-http.js";
 import {RuntimeFailure,type CheckpointGatewayOperation,type ExecutionFailureEvidence} from "./provider-execution.js";
 import {classifyTransportException} from "./transport-diagnostics.js";
@@ -121,9 +124,15 @@ export const MAX_GRAPH_FRONTIER=3;
 export const MAX_AGENT_INPUT_BYTES=262_144;
 export const MAX_CONTEXT_GRAPH_STATE_BYTES=850_000;
 const MAX_OUTPUT_RECORD_BYTES=MAX_AGENT_INPUT_BYTES+512;
+const runtimeContextSchema = z.object({publishOutput:z.boolean(),includeRunInput:z.boolean(),includeFiles:z.boolean().optional(),
+ includeNodeOutputs:z.array(bounded).max(16)}).strict();
 const genericNode=z.union([
  ...interactionPlanNodes(bounded),
  ...proposalPlanNodes(bounded),
+ z.object({id:bounded,blockType:z.literal("agent"),blockVersion:z.literal(5),config:z.object({agentId:bounded,context:runtimeContextSchema.optional(),output:agentOutputContractSchema}).strict()}).strict(),
+ z.object({id:bounded,blockType:z.literal("condition"),blockVersion:z.literal(2),config:conditionV2ConfigSchema}).strict(),
+ z.object({id:bounded,blockType:z.literal("select-output"),blockVersion:z.literal(1),config:z.object({sourceNodeId:bounded}).strict()}).strict(),
+
  z.object({id:bounded,blockType:z.literal("agent"),blockVersion:z.literal(1),config:z.object({agentId:bounded}).strict()}).strict(),
  z.object({id:bounded,blockType:z.literal("agent"),blockVersion:z.literal(2),config:z.object({agentId:bounded,context:z.object({publishOutput:z.boolean(),includeRunInput:z.boolean(),includeFiles:z.boolean().optional(),includeNodeOutputs:z.array(bounded).max(16)}).strict().optional()}).strict()}).strict(),
  z.object({id:bounded,blockType:z.literal("condition"),blockVersion:z.literal(1),config:z.object({operator:z.literal("contains"),value:z.string().min(1).max(4096),caseSensitive:z.boolean()}).strict()}).strict(),
@@ -133,24 +142,36 @@ const genericNode=z.union([
 ]);
 const genericEdge=z.object({source:bounded,sourcePort:bounded,target:bounded,targetPort:bounded}).strict();
 const exactAuthority=z.object({authority:z.string().min(32).max(4096),nodeId:bounded,activationId:bounded,workflowGeneration:z.number().int().positive(),iteration:z.number().int().positive(),attempt:z.number().int().positive()}).strict();
-export const graphExecutionSchema=z.object({protocolVersion:z.literal("adt-runtime-v1"),capability:z.literal(LANGGRAPH_GRAPH_CAPABILITY),requestId:bounded,runId:z.string().uuid(),initialInput:z.string().max(262_144),plan:z.object({planVersion:z.literal(2),agentExecutionContract:z.literal(1).optional(),nodes:z.array(genericNode).min(1).max(32),edges:z.array(genericEdge).max(128),entryNodeId:bounded,terminalNodeId:bounded,maxStepExecutions:z.number().int().min(1).max(128)}).strict(),checkpointGateway:z.object({url:z.string().url().max(2048),authority:z.string().min(32).max(4096)}).strict(),interactionResume:z.object({interruptId:bounded,activationId:bounded,response:interactionResponseSchema}).strict().optional(),approvalResume:z.object({requestId:bounded,interruptId:bounded,approved:z.literal(true)}).strict().optional(),nodeGateway:z.union([z.object({url:z.string().url().max(2048)}).strict(),z.object({url:z.string().url().max(2048),authorities:z.array(exactAuthority).min(1).max(MAX_GRAPH_FRONTIER)}).strict()])}).strict();
+const graphNodeAliases=z.record(bounded,bounded).refine(value=>Object.keys(value).length<=32);
+export const graphExecutionSchema=z.object({protocolVersion:z.literal("adt-runtime-v1"),capability:z.literal(LANGGRAPH_GRAPH_CAPABILITY),requestId:bounded,runId:z.string().uuid(),initialInput:z.string().max(262_144),originalInput:z.string().max(262_144).optional(),
+ nodeAliases:graphNodeAliases.optional(),joinSourceAliases:graphNodeAliases.optional(),plan:z.object({planVersion:z.literal(2),agentExecutionContract:z.literal(1).optional(),nodes:z.array(genericNode).min(1).max(32),edges:z.array(genericEdge).max(128),entryNodeId:bounded,terminalNodeId:bounded,maxStepExecutions:z.number().int().min(1).max(128)}).strict(),checkpointGateway:z.object({url:z.string().url().max(2048),authority:z.string().min(32).max(4096)}).strict(),interactionResume:z.object({interruptId:bounded,activationId:bounded,response:interactionResponseSchema}).strict().optional(),approvalResume:z.object({requestId:bounded,interruptId:bounded,approved:z.literal(true)}).strict().optional(),nodeGateway:z.union([z.object({url:z.string().url().max(2048)}).strict(),z.object({url:z.string().url().max(2048),authorities:z.array(exactAuthority).min(1).max(MAX_GRAPH_FRONTIER)}).strict()])}).strict();
 export type GraphExecutionRequest=z.infer<typeof graphExecutionSchema>;
-export type OutputRecord={activationId:string;nodeId:string;output?:string;sequence:number;route?:string;source?:{nodeId:string;activationId:string}};
-type GraphActivity = Pick<OutputRecord, "activationId" | "nodeId" | "sequence" | "route">;
+type SourceActivation = {nodeId:string;activationId:string};
+type ConditionEvidence = {
+  blockVersion:2; evaluatorVersion:1; mode:"simple"|"advanced"; configurationDigest:string;
+  iteration:number; inputDigest?:string; initialInputDigest?:string; sources:(SourceActivation & {digest?:string})[];
+  result?:boolean; error?:WorkflowDataError["code"];
+};
+const digest = (text:string) => createHash("sha256").update(text).digest("hex");
+export type OutputRecord={activationId:string;nodeId:string;output?:string;sequence:number;route?:string;source?:SourceActivation;round?:SourceActivation;joinSources?:SourceActivation[];condition?:ConditionEvidence};
+type GraphActivity = Pick<OutputRecord, "activationId" | "nodeId" | "sequence" | "route" | "condition"> &
+  {structuredOutput?:{schemaDigest:string;validated:true}};
 type RuntimePlan = GraphExecutionRequest["plan"];
 type RuntimeNode = RuntimePlan["nodes"][number];
-type GraphState={initialInput:string;outputs:OutputRecord[];executions:number};
+type GraphState={initialInput:string;originalInput?:string;outputs:OutputRecord[];executions:number;conditionVisits?:Record<string,number>};
 const mergeOutputs=(left:OutputRecord[],right:OutputRecord[])=>{const map=new Map((Array.isArray(left)?left:[]).map(value=>[value.nodeId,value]));for(const value of Array.isArray(right)?right:[]){if(value.output===undefined)map.delete(value.nodeId);else map.set(value.nodeId,value);}return [...map.values()].sort((a,b)=>a.nodeId.localeCompare(b.nodeId))};
 const GenericState=Annotation.Root({initialInput:Annotation<string>,outputs:Annotation<OutputRecord[]>({reducer:mergeOutputs,default:()=>[]}),executions:Annotation<number>({reducer:(left,right)=>left+right,default:()=>0}),
  // Consumers read the individual writes on the checkpoint lineage.
- activity:Annotation<GraphActivity,GraphActivity>({reducer:(_previous,current)=>current})});
+ activity:Annotation<GraphActivity,GraphActivity>({reducer:(_previous,current)=>current}),
+ originalInput:Annotation<string>,
+ conditionVisits:Annotation<Record<string,number>>({reducer:(left,right)=>({...left,...right}),default:()=>({})})});
 export function evaluateCondition(config:{operator:"contains";value:string;caseSensitive:boolean},text:string){const subject=config.caseSensitive?text:text.toLocaleLowerCase("en-US"),value=config.caseSensitive?config.value:config.value.toLocaleLowerCase("en-US");return subject.includes(value)}
 export function aggregateJoinInputs(inputs:Array<{sourceNodeId:string;output:string}>){const canonical={inputs:[...inputs].sort((a,b)=>a.sourceNodeId.localeCompare(b.sourceNodeId))},raw=JSON.stringify(canonical);if(Buffer.byteLength(raw,"utf8")>262_144)throw new Error("join_output_too_large");return raw}
 function taskId(config:RunnableConfig){const value=config.configurable?.__pregel_task_id;if(typeof value!=="string"||!value)return "pure:"+crypto.randomUUID();return value}
 function latestRecord(state:GraphState,nodeId:string){return state.outputs.filter(value=>value.nodeId===nodeId).sort((a,b)=>b.sequence-a.sequence||b.activationId.localeCompare(a.activationId))[0]}
 function latestOutput(state:GraphState,nodeId:string){return latestRecord(state,nodeId)?.output}
-function effectiveSources(plan:GraphExecutionRequest["plan"],nodeId:string,seen=new Set<string>()):string[]{if(seen.has(nodeId))return[];seen.add(nodeId);return [...new Set(plan.edges.filter(edge=>edge.target===nodeId).flatMap(edge=>{const source=plan.nodes.find(node=>node.id===edge.source);return source?.blockType==="condition"?effectiveSources(plan,source.id,seen):[edge.source]}))].sort()}
-function publishes(plan:GraphExecutionRequest["plan"],nodeId:string){const node=plan.nodes.find(value=>value.id===nodeId);return node?.blockType==="agent"&&node.blockVersion===2&&node.config.context?.publishOutput===true}
+function effectiveSources(plan:GraphExecutionRequest["plan"],nodeId:string,seen=new Set<string>()):string[]{if(seen.has(nodeId))return[];seen.add(nodeId);return [...new Set(plan.edges.filter(edge=>edge.target===nodeId).flatMap(edge=>{const source=plan.nodes.find(node=>node.id===edge.source);return source?.blockType==="condition"&&source.blockVersion===1?effectiveSources(plan,source.id,seen):[edge.source]}))].sort()}
+function publishes(plan:GraphExecutionRequest["plan"],nodeId:string){const node=plan.nodes.find(value=>value.id===nodeId);return node?.blockType==="agent"&&node.blockVersion!==1&&node.config.context?.publishOutput===true}
 function consumed(plan:GraphExecutionRequest["plan"],state:GraphState,nodeId:string){return effectiveSources(plan,nodeId).filter(source=>!publishes(plan,source)&&(latestRecord(state,source)?.route||plan.edges.filter(edge=>edge.source===source).length===1)).map(source=>({activationId:`consume:${source}`,nodeId:source,sequence:state.executions+1} as OutputRecord))}
 function nodeInputRecord(plan: RuntimePlan, state: GraphState, nodeId: string) {
   function records(target: string, seen: Set<string>): OutputRecord[] {
@@ -158,7 +179,7 @@ function nodeInputRecord(plan: RuntimePlan, state: GraphState, nodeId: string) {
     seen.add(target);
     return plan.edges.filter(edge => edge.target === target).flatMap(edge => {
       const source = plan.nodes.find(node => node.id === edge.source);
-      if (source?.blockType === "condition") return records(source.id, new Set(seen));
+      if (source?.blockType === "condition" && source.blockVersion === 1) return records(source.id, new Set(seen));
       const record = latestRecord(state, edge.source);
       return record && (!record.route || record.route === edge.sourcePort) ? [record] : [];
     });
@@ -182,6 +203,11 @@ function completedGraph(plan: RuntimePlan, state: GraphState) {
   const terminal = latestRecord(state, plan.terminalNodeId);
   const last = state.outputs.reduce<OutputRecord | undefined>((current, item) =>
     !current || item.sequence > current.sequence ? item : current, undefined);
+  if (last?.route === "error" && last.condition?.error &&
+      !plan.edges.some(edge => edge.source === last.nodeId && edge.sourcePort === "error")) {
+    return { state:"graph_failure" as const, failureCode:"condition_evaluation_failed" as const, nodeId:last.nodeId,
+      activationId:last.activationId, safeMessage:workflowDataMessages[last.condition.error] };
+  }
   if (last?.route === "reject" && plan.nodes.some(node => node.id === last.nodeId && node.blockType === "approval") &&
       !plan.edges.some(edge => edge.source === last.nodeId && edge.sourcePort === "reject"))
     return { state: "human_rejected" as const, nodeId: last.nodeId, activationId: last.activationId };
@@ -251,10 +277,25 @@ export function compileGenericStateGraph(
   execute: (node: { id: string; agentId?: string }, input: string, activationId: string) => Promise<string>,
   checkpointer?: BaseCheckpointSaver,
   recordKnowledge?: RecordKnowledge,
+  nodeAliases: Readonly<Record<string,string>> = {},
+  joinSourceAliases: Readonly<Record<string,string>> = nodeAliases,
 ) {
   const byId = new Map(plan.nodes.map(node => [node.id, node]));
   if (byId.size !== plan.nodes.length || !byId.has(plan.entryNodeId) || !byId.has(plan.terminalNodeId))
     throw new Error("langgraph_plan_invalid");
+  const joinValidation = new Set(plan.edges.filter(edge => {
+    const target = byId.get(edge.target);
+    return target?.blockType === "condition" && target.blockVersion === 2 && target.config.inputSource === "join";
+  }).map(edge => edge.source));
+  const roundOrigins = new Map<string,string>();
+  for (const joinId of joinValidation) {
+    if (byId.get(joinId)?.blockType !== "join") throw new Error("langgraph_plan_invalid");
+    for (const edge of plan.edges.filter(edge => edge.target === joinId)) {
+      const upstream = plan.edges.filter(candidate => candidate.target === edge.source);
+      if (upstream.length !== 1) throw new Error("langgraph_plan_invalid");
+      roundOrigins.set(edge.source,upstream[0].source);
+    }
+  }
   let graph = new StateGraph(GenericState);
   const agentIds: string[] = [];
   for (const node of plan.nodes) {
@@ -264,27 +305,96 @@ export function compileGenericStateGraph(
       if (state.executions >= plan.maxStepExecutions) throw new Error("execution_limit_exceeded");
       const activationId = taskId(config);
       const activity: GraphActivity = { activationId, nodeId: node.id, sequence: state.executions + 1 };
-      const updates = (output: string, route?: string, remove = consumed(plan, state, node.id), source?: OutputRecord["source"]) => {
+      const origin = roundOrigins.get(node.id);
+      const round = origin ? latestRecord(state,origin) : undefined;
+      const updates = (output: string, route?: string, remove = consumed(plan, state, node.id),
+        source?: SourceActivation, joinSources?: SourceActivation[]) => {
         const result = { ...activity, ...(route ? { route } : {}) };
-        const outputs = [...remove, { ...result, output, ...(source ? { source } : {}) }];
+        const outputs = [...remove, { ...result, output, ...(source ? { source } : {}),
+          ...(round ? {round:{nodeId:round.nodeId,activationId:round.activationId}} : {}),
+          ...(joinSources ? {joinSources} : {}) }];
         prospectiveContextState(plan, state, outputs);
         return { outputs, executions: 1, activity: result };
       };
       if (node.blockType === "join") {
-        const sources = [...new Set(plan.edges.filter(edge => edge.target === node.id).map(edge => edge.source))];
-        const output = aggregateJoinInputs(sources.map(sourceNodeId => {
-          const output = latestOutput(state, sourceNodeId);
-          if (output === undefined) throw new Error("join_input_unavailable");
-          return { sourceNodeId, output };
+        const sources = [...new Set(plan.edges.filter(edge => edge.target === node.id).map(edge => edge.source))]
+          .sort((a,b) => a.localeCompare(b));
+        const branches = sources.map(source => latestRecord(state,source));
+        let joinSources: SourceActivation[] | undefined;
+        if (joinValidation.has(node.id)) {
+          const origin = latestRecord(state, roundOrigins.get(sources[0]) ?? "");
+          const roundSequence = state.executions - sources.length + 1;
+          if (!origin || sources.length < 2 || sources.length > MAX_GRAPH_FRONTIER ||
+            new Set(branches.map(record => record?.activationId)).size !== sources.length ||
+            branches.some(record => record?.output === undefined || record.sequence !== roundSequence ||
+              record.round?.nodeId !== origin.nodeId || record.round.activationId !== origin.activationId ||
+              origin.sequence !== roundSequence - 1)) throw new Error("join_round_invalid");
+          joinSources = branches.map(record => ({nodeId:record.nodeId,activationId:record.activationId}));
+        }
+        const output = aggregateJoinInputs(branches.map((record,index) => {
+          if (record?.output === undefined) throw new Error("join_input_unavailable");
+          return { sourceNodeId:sources[index], output:record.output };
         }));
         const deletions = state.outputs.filter(value => value.nodeId !== node.id && !publishes(plan, value.nodeId))
           .map(value => ({ activationId: `consume:${value.nodeId}`, nodeId: value.nodeId, sequence: activity.sequence }));
-        return updates(output, undefined, deletions);
+        return updates(output, undefined, deletions, undefined, joinSources);
+      }
+      if (node.blockType === "condition" && node.blockVersion === 2) {
+        const iteration = (Object.hasOwn(state.conditionVisits ?? {},node.id) ? state.conditionVisits![node.id] : 0) + 1;
+        const upstream = nodeInputRecord(plan,state,node.id);
+        const input = upstream?.output;
+        const selected = (node.config.includeNodeOutputs ?? []).flatMap(id => {
+          const output = publishes(plan,id) ? latestRecord(state,id) : undefined;
+          return output?.output !== undefined ? [output] : [];
+        });
+        const condition: ConditionEvidence = {blockVersion:2,evaluatorVersion:node.config.evaluatorVersion,mode:node.config.mode,
+          configurationDigest:digest(JSON.stringify(node.config)),iteration,
+          ...(input === undefined ? {} : {inputDigest:digest(input)}),
+          ...(node.config.includeInitialInput ? {initialInputDigest:digest(state.originalInput ?? state.initialInput)} : {}),
+          sources:[...(upstream ? [{nodeId:upstream.nodeId,activationId:upstream.activationId},...(upstream.joinSources ?? [])] : []),
+            ...selected.map(record => ({nodeId:record.nodeId,activationId:record.activationId,digest:digest(record.output!)}))]};
+        let route: string;
+        try {
+          if (input === undefined) throw new WorkflowDataError("context_unavailable");
+          const joinSources = upstream.joinSources?.map(source => source.nodeId);
+          if (node.config.inputSource === "join") {
+            const joinId = plan.edges.find(edge=>edge.target===node.id)?.source;
+            const expectedSources = plan.edges.filter(edge=>edge.target===joinId).map(edge=>edge.source);
+            if (upstream.nodeId!==joinId || upstream.sequence!==state.executions ||
+              !joinSources || joinSources.length!==expectedSources.length ||
+              new Set(upstream.joinSources?.map(source=>source.activationId)).size!==expectedSources.length ||
+              expectedSources.some(source=>!joinSources.includes(source))) throw new WorkflowDataError("invalid_join");
+          }
+          const alias = (id:string) => Object.hasOwn(nodeAliases,id) ? nodeAliases[id] : id;
+          condition.result = evaluateConditionV2(
+            {...node.config,includeNodeOutputs:node.config.includeNodeOutputs?.map(alias)}, {
+              input, iteration, initialInput:state.originalInput ?? state.initialInput,
+              joinSources,
+              outputs:Object.fromEntries(selected.map(record => [alias(record.nodeId),record.output!])),
+            },joinSourceAliases);
+
+          route = condition.result ? "true" : "false";
+        } catch (error) {
+          if (!(error instanceof WorkflowDataError)) throw error;
+          condition.error = error.code;
+          route = "error";
+        }
+        activity.condition = condition;
+        return { ...updates(input ?? "",route,undefined,upstream?.source ?? condition.sources[0]), conditionVisits:{[node.id]:iteration} };
+      }
+      if (node.blockType === "select-output") {
+        const source = publishes(plan,node.config.sourceNodeId) ? latestRecord(state,node.config.sourceNodeId) : undefined;
+        if (source?.output === undefined) throw new InvalidInteractionRequest(node.id,activationId,"The selected Agent output is unavailable on this path.");
+        return updates(source.output,undefined,undefined,{nodeId:source.nodeId,activationId:source.activationId});
       }
       const primary = nodeInput(plan, state, node.id);
       if (node.blockType === "agent" || node.blockType === "publish-github-pr") {
-        const input = node.blockType === "agent" && node.blockVersion === 2 ? renderAgentInput(primary, node.config.context, state) : primary;
+        const input = node.blockType === "agent" && node.blockVersion !== 1 ? renderAgentInput(primary, node.config.context, state) : primary;
         const output = await execute({ id: node.id, ...(node.blockType === "agent" ? { agentId: node.config.agentId } : {}) }, input, activationId);
+        if (node.blockType === "agent" && node.blockVersion === 5 && node.config.output.mode === "json") {
+          validateAgentOutput(node.config.output,output);
+          activity.structuredOutput = {schemaDigest:digest(JSON.stringify(node.config.output.schema)),validated:true};
+        }
         return updates(output);
       }
       if (node.blockType === "condition") {
@@ -329,12 +439,13 @@ export function compileGenericStateGraph(
   for (const node of plan.nodes) {
     const edges = plan.edges.filter(edge => edge.source === node.id && byId.get(edge.target)?.blockType !== "join");
     const routes = Object.fromEntries(edges.map(edge => [edge.sourcePort, edge.target]));
-    if (node.blockType === "condition") {
+    if (node.blockType === "condition" && node.blockVersion === 1) {
       graph = graph.addConditionalEdges(node.id as "__start__", (state: GraphState) =>
         evaluateCondition(node.config, nodeInput(plan, state, node.id)) ? "true" : "false", routes as Record<string, "__end__">) as typeof graph;
-    } else if (node.blockType === "approval" && node.blockVersion === 2 ||
+    } else if (node.blockType === "condition" || node.blockType === "approval" && node.blockVersion === 2 ||
       node.blockType === "human-decision" && node.config.source === "static" && node.config.routing === "branches") {
       if (node.blockType === "approval" && node.config.allowReject && !routes.reject) routes.reject = END;
+      if (node.blockType === "condition" && !node.config.errorRoute) routes.error = END;
       graph = graph.addConditionalEdges(node.id as "__start__", (state: GraphState) => {
         const route = latestRecord(state, node.id)?.route;
         if (!route || !Object.hasOwn(routes, route)) throw new Error("interaction_route_invalid");
@@ -380,7 +491,7 @@ export async function advanceGenericGraph(request: GraphExecutionRequest, fetche
   const saver = new RemoteCheckpointSaver(safeGatewayUrl(parsed.checkpointGateway.url), parsed.checkpointGateway.authority, parsed.runId, fetcher);
   const authorities = "authorities" in parsed.nodeGateway
     ? new Map(parsed.nodeGateway.authorities.map(value => [`${value.nodeId}:${value.activationId}`, value])) : undefined;
-  const execute = async (node: { id: string }, input: string, activationId: string) => {
+  const invokeNode = async (node: { id: string }, input: string, activationId: string) => {
     const exact = authorities?.get(`${node.id}:${activationId}`);
     if (!exact) throw new GraphNodeGatewayFailure("invalid");
     const signal=AbortSignal.timeout(GRAPH_NODE_GATEWAY_TIMEOUT_MS);
@@ -393,12 +504,20 @@ export async function advanceGenericGraph(request: GraphExecutionRequest, fetche
     });
     return graphNodeResponse(response);
   };
-  const graph = compileGenericStateGraph(parsed.plan, execute, saver, recordKnowledge);
+  const activeCallbacks = new Set<Promise<string>>();
+  const execute: typeof invokeNode = (node,input,activationId) => {
+    const callback = invokeNode(node,input,activationId);
+    activeCallbacks.add(callback);
+    const remove = () => { activeCallbacks.delete(callback); };
+    void callback.then(remove,remove);
+    return callback;
+  };
+  const graph = compileGenericStateGraph(parsed.plan, execute, saver, recordKnowledge, parsed.nodeAliases, parsed.joinSourceAliases);
   const agentNames = new Set(parsed.plan.nodes.filter(node => node.blockType === "agent" || node.blockType === "publish-github-pr").map(node => node.id));
   const executionLimit = { state: "execution_limit" as const, safeMessage: "The workflow execution limit was reached." };
   try {
     const existing = await saver.getTuple(config);
-    if (!authorities && !existing) await graph.invoke({ initialInput: parsed.initialInput, outputs: [], executions: 0 }, config);
+    if (!authorities && !existing) await graph.invoke({ initialInput: parsed.initialInput, originalInput:parsed.originalInput ?? parsed.initialInput, outputs: [], executions: 0 }, config);
     let approvalResume = parsed.approvalResume;
     let interactionResume = parsed.interactionResume;
     for (;;) {
@@ -448,6 +567,12 @@ export async function advanceGenericGraph(request: GraphExecutionRequest, fetche
     if (error instanceof Error && error.message.includes("execution_limit")) return executionLimit;
     if (error instanceof InvalidInteractionRequest) return { state: "graph_failure" as const, failureCode: "configuration_invalid" as const,
       safeMessage: error.safeMessage, nodeId: error.nodeId, activationId: error.activationId };
+    if (error instanceof WorkflowDataError) return {state:"graph_failure" as const,
+      failureCode:error.code==="invalid_json"?"structured_output_invalid_json" as const:
+        error.code==="schema_mismatch"?"structured_output_schema_mismatch" as const:"structured_output_limit" as const,
+      safeMessage:workflowDataMessages[error.code]};
+    if (graphErrorIncludes(error,"join_round_invalid")) return {state:"graph_failure" as const,
+      failureCode:"condition_evaluation_failed" as const,safeMessage:workflowDataMessages.invalid_join};
     const limits = {
       join_output_too_large: "Join output exceeds the allowed size.",
       agent_context_too_large: "Selected Workflow context exceeds the Agent input limit",
@@ -457,5 +582,9 @@ export async function advanceGenericGraph(request: GraphExecutionRequest, fetche
       if (graphErrorIncludes(error, code)) return { state: "graph_failure" as const, failureCode: "output_too_large" as const, safeMessage };
     }
     throw error;
+  } finally {
+    // A pending parallel node can end the graph turn while siblings still hold
+    // admitted callbacks. Let those persist their result before the lease is released.
+    await Promise.allSettled(activeCallbacks);
   }
 }

@@ -405,7 +405,7 @@ export class ConversationStore {
     const actions = new WorkflowResponseActions(this.db);
     const contentStore = new WorkflowRunContent(this.db);
     const storage = new D1WorkflowRunStorage(this.db, undefined, this.repository.repositoryId);
-    const [page, failed, approval, alternatives, sourceAvailable] = await Promise.all([
+    const [page, alternatives, sourceAvailable] = await Promise.all([
       this.db.prepare(`WITH timeline AS (SELECT * FROM conversation_timeline(?))
         SELECT t.id,t.message,t.ordinal,t.conversation_id,t.run_id,t.target_name,t.definition_digest,t.context_json,
         r.status,r.workflow_generation,r.created_at,r.failure_message,r.final_output,r.final_external_url,r.execution_overrides,
@@ -433,12 +433,17 @@ export class ConversationStore {
         WHERE t.ordinal<=? ORDER BY t.ordinal DESC LIMIT ?`)
         .bind(id, id, (conversation.inherited_through ?? -1) + 1, conversation.source_id, conversation.source_turn_id, pageThrough, TURNS_PER_PAGE + 1)
         .all<TurnRow>(),
-      head?.status === "failed" && head.conversation_id === id && before === undefined ? storage.getRun(head.run_id) : undefined,
-      head?.status === "waiting_approval" && head.conversation_id === id && before === undefined ? new D1WorkflowApprovalStore(this.db).active(head.run_id) : undefined,
       this.db.prepare(`SELECT id,title,source_turn_id AS "sourceTurnId",fork_mode AS mode FROM conversations
         WHERE source_id=? AND repository_id=? AND repository_scope=? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 40`)
         .bind(id, this.repository.repositoryId, this.scope).all<NonNullable<ConversationDetail["alternatives"]>[number]>(),
       conversation.source_id ? this.get(conversation.source_id) : undefined,
+    ]);
+    // When this page includes the head, its query has the same status as the returned turn.
+    const currentHead = head && (page.results.find(row => row.id === head.id) ?? head);
+    const localHead = currentHead?.conversation_id === id && before === undefined ? currentHead : undefined;
+    const [failed, approval] = await Promise.all([
+      localHead?.status === "failed" ? storage.getRun(localHead.run_id) : undefined,
+      localHead?.status === "waiting_approval" ? new D1WorkflowApprovalStore(this.db).active(localHead.run_id) : undefined,
     ]);
     const selected = page.results.slice(0, TURNS_PER_PAGE).reverse();
     const turns = await Promise.all(selected.map(async row => {
@@ -466,13 +471,13 @@ export class ConversationStore {
         ...(content ? { content } : {}),
       };
     }));
-    return { conversation: view({ ...conversation, status: head?.status }, this.actorId), turns, earlier: page.results.length > TURNS_PER_PAGE ? selected[0].ordinal : null,
-      head: head ? { id: head.id, generation: head.workflow_generation } : null, retryEligible: manualRetryEligibility(failed).eligible,
+    return { conversation: view({ ...conversation, status: currentHead?.status }, this.actorId), turns, earlier: page.results.length > TURNS_PER_PAGE ? selected[0].ordinal : null,
+      head: currentHead ? { id: currentHead.id, generation: currentHead.workflow_generation } : null, retryEligible: manualRetryEligibility(failed).eligible,
       ...(conversation.source_id ? { lineage: { sourceId: conversation.source_id, mode: conversation.fork_mode!,
         point: { id: conversation.source_turn_id!, generation: conversation.source_generation! }, sourceAvailable: Boolean(sourceAvailable) } } : {}),
       alternatives: alternatives.results,
       approval: approval?.status === "pending" ? { requestId: approval.requestId, message: approval.message, reviewText: approval.reviewText } : undefined,
-      awaitingToolReview: head?.status === "waiting_approval" && !approval && !turns.find(turn => turn.id === head.id)?.content?.active,
+      awaitingToolReview: currentHead?.status === "waiting_approval" && !approval && !turns.find(turn => turn.id === currentHead.id)?.content?.active,
     };
   }
 

@@ -1,3 +1,4 @@
+import { EVALUATOR_VERSION, usesDeterministicConditions } from "../adt-runtime/src/workflow-condition.ts";
 import { selectedAdvisorWorkflowId } from "../adt-runtime/src/operational-settings-contract.ts";
 import { fileSelectionReceipt } from "../adt-runtime/src/file-contract.ts";
 import { ollamaVisionAvailable } from "../adt-runtime/src/ollama.ts";
@@ -451,6 +452,10 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         if (run.executionOverrides !== undefined) throw new Error("invalid_run_snapshot");
         assertWorkflowPolicyCommissioned(run);
         assertRunExecutionPolicy(run);
+        if (run.executionPlan && "planVersion" in run.executionPlan && usesDeterministicConditions(run.executionPlan)) {
+          if (command.conditionVersion !== EVALUATOR_VERSION) throw new Error("workflow_condition_runtime_unavailable");
+          assertInteractivePlanTopology(genericWorkflowExecutionPlanSchema.parse(run.executionPlan));
+        }
         if (run.executionPlan && "planVersion" in run.executionPlan && usesInteractiveBlocks(run.executionPlan)) {
           if (command.interactionVersion !== WORKFLOW_INTERACTION_VERSION) throw new Error("invalid_run_snapshot");
           assertInteractivePlanTopology(genericWorkflowExecutionPlanSchema.parse(run.executionPlan));

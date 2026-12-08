@@ -112,6 +112,7 @@
 - Artifact Toolkit supports bounded durable Workflow graphs composed of configured Agents and deterministic control blocks.
 - Workflows, runs, provider Connections, Tools, Security Profiles, retries, cancellation, approvals, and execution providers form a separate domain from the Artifact Library.
 - Workflow execution remains durable, observable, bounded, and safe against accidental duplicate external work.
+- Authors can route text or validated structured results with Conditions and test sample expressions in the editor. Runs and Conversations show committed routes and evaluation errors.
 - Provider, tool, Runner, and infrastructure credentials remain outside user-authored Workflow definitions.
 - Current Workflow behaviour is defined in [Agent Workflows](agent-workflows.md).
 

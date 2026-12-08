@@ -32,7 +32,7 @@ export function fileContextRecipients(run: SettingsRun, singleAgent: boolean): F
 }
 
 function toolRestrictions(node: AgentNode) {
-  return node.blockVersion === 4 ? node.config.toolRestrictions : undefined;
+  return (node.blockVersion === 4 || node.blockVersion === 5) ? node.config.toolRestrictions : undefined;
 }
 
 export function executionOptions(run: SettingsRun, singleAgent: boolean): ExecutionOption[] {
@@ -44,7 +44,7 @@ export function executionOptions(run: SettingsRun, singleAgent: boolean): Execut
     const connection = agent && run.connectionSnapshots[agent.connectionKey];
     const provider = connection && getProviderConnectionType(connection.adapter);
     if (!agent || !connection || !provider) return [];
-    const allowed = singleAgent ? executionOverrideFields : node.blockVersion === 4 ? node.config.executionOverrides ?? [] : [];
+    const allowed = singleAgent ? executionOverrideFields : (node.blockVersion === 4 || node.blockVersion === 5) ? node.config.executionOverrides ?? [] : [];
     const tools = (agent.tools ?? []).map(grantKey).filter(key => isAgentToolAllowed(key, toolRestrictions(node)?.allowlist));
     const supported = allowed.filter(field => field === "tools" ? provider.capabilities.agentTools === true :
       field === "model" ? provider.model.required : provider.agentSettings === "openai-model");

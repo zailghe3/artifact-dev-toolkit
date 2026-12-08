@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 2,
+  "id": "audit-reviewer-b",
+  "name": "Audit reviewer-b",
+  "description": "",
+  "status": "draft",
+  "connectionKey": "audit-reviewer-b-connection",
+  "prompt": {
+    "source": "custom",
+    "text": "Independently check the current audit for gaps in the original request, missing evidence and unsupported assumptions. Assess only the audit and the evidence available to you. Return concrete findings, and set blocking only for a critical objection."
+  }
+}

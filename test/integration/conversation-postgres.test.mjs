@@ -200,7 +200,9 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
       { id: 'first', blockType: 'agent', blockVersion: 1, config: { agentId: passing.id } },
       { id: 'last', blockType: 'agent', blockVersion: 1, config: { agentId: fail.id } },
     ], edges: [{ id: 'advance', source: 'first', target: 'last' }] });
-    const { launchConversationTurn, resolveWorkflowRunSnapshot } = installTsxHook()('../lib/workflow-run-admission.ts');
+    const requireWorker = installTsxHook();
+    const { launchConversationTurn, resolveWorkflowRunSnapshot } = requireWorker('../lib/workflow-run-admission.ts');
+    const { ConversationStore } = requireWorker('../lib/conversation-store.ts');
     const access = { ...context, repo: context.repository, login: 'reviewer', githubId: 27, checkedAt: Date.now(), ok: true };
     const deps = {
       workflowRuntimeCommand: input => runtimeControl(config, input),
@@ -634,6 +636,14 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
       assert.fail(JSON.stringify({ category: failedRun.run.failureCode, orchestration: failedRun.run.orchestrationDiagnostics,
         attempts: failedRun.attempts.map(({stepId,status,failureCategory}) => ({stepId,status,failureCategory})) }));
     }
+    // Simulate the Run failing between the head lookup and the timeline query.
+    const conversationStore = new ConversationStore(new PostgresWorkflowDatabase(pool), context);
+    const readHead = conversationStore.head.bind(conversationStore);
+    t.mock.method(conversationStore, 'head', async id => ({ ...await readHead(id), status: 'running' }), { times: 1 });
+    const duringFailure = await conversationStore.detail(failed.conversationId);
+    assert.equal(duringFailure.turns.at(-1).status, 'failed');
+    assert.equal(duringFailure.conversation.status, 'failed');
+    assert.equal(duringFailure.retryEligible, true);
     await command('runs.retry', { runId: failed.runId });
     retryThread = await wait(failed.conversationId, 'failed');
     assert.equal(retryThread.head.generation, 2);

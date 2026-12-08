@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 2,
+  "id": "audit-reviewer-c",
+  "name": "Audit reviewer-c",
+  "description": "",
+  "status": "draft",
+  "connectionKey": "audit-reviewer-c-connection",
+  "prompt": {
+    "source": "custom",
+    "text": "Independently challenge the current audit's strongest conclusions. Check for contradictory evidence and material alternative interpretations. Return concrete findings, and set blocking only for a critical objection."
+  }
+}

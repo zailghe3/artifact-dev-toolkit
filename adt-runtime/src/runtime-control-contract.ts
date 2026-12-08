@@ -1,3 +1,4 @@
+import { EVALUATOR_VERSION } from "./workflow-condition.ts";
 import { fileSelections } from "./file-contract.ts";
 import { executionFailureEvidenceSchema, repositoryBrokerCauseSchema } from "./provider-execution.ts";
 import { implementationRequestSchema, proposalOperationSchema, verificationAdmissionSchema } from "./advisor-proposal-contract.ts";
@@ -139,6 +140,7 @@ const runtimeControlOperationErrors = {
   execution_read_only_required: { status: 422, error: "Read-only execution permits native ADT reads and blocks without external side effects." },
   execution_read_only_provider: { status: 422, error: "Read-only execution requires a compatible model connection and disallows Codex continuation." },
   workflow_action_not_found: { status: 404, error: "This response action is unavailable." },
+  workflow_condition_runtime_unavailable: { status: 503, error: "Update ADT Runtime to use Condition v2, structured Agent output or Select Output." },
   workflow_interaction_runtime_unavailable: { status: 503, error: "Update ADT Runtime to run Workflows with human interactions or Display Output." },
   interaction_not_found: { status: 404, error: "This interaction is unavailable for this Run." },
   interaction_not_pending: { status: 409, error: "This Run is no longer waiting for that response." },
@@ -349,7 +351,7 @@ export const runtimeControlSchema = z.discriminatedUnion("operation", [
     historicalGitReferences: historicalGitReferencesSchema.optional(),
     initiatorId: repositoryId.optional(),
     writing: z.object({ id: writingIdSchema, proposal: writingProposalSchema }).strict().optional(),
-    interactionVersion: z.literal(WORKFLOW_INTERACTION_VERSION).optional(),
+    interactionVersion: z.literal(WORKFLOW_INTERACTION_VERSION).optional(),conditionVersion:z.literal(EVALUATOR_VERSION).optional(),
     publicationAuthorities: z.record(z.string(), z.string().regex(/^[A-Za-z0-9_-]{43}$/)).optional() }).strict(),
   z.object({ operation: z.literal("conversations.prepare"), repositoryId, scope: repositoryContextSchema,
     submission: conversationSubmissionSchema, advisorShortcut: z.literal(true).optional(), historicalContext: z.literal(true).optional() }).strict(),

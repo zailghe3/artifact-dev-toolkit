@@ -6,6 +6,7 @@ export type RunActivity = {
   startedAt?: string; completedAt?: string; respondedAt?: string;
   iteration?: number; attempt?: number; route?: string; interactionKind?: string;
   parallel?: boolean;
+  conditionError?:string;
 };
 export type RunActivityPage = { entries: RunActivity[]; before: ActivityCursor | null; completed: number; revision?: string; observedAt?: string };
 
@@ -14,7 +15,7 @@ type ActivityRow = {
   started_at: string | null; completed_at: string | null; responded_at: string | null;
   iteration: number | null; attempt: number | null; route: string | null; interaction_kind: string | null;
   cursor_at: string; block_type: string; name: string; count_completed: number;
-  visit: number; parallel: boolean; revision: string; observed_at: string;
+  condition_error:string|null; condition_iteration:number|null; visit: number; parallel: boolean; revision: string; observed_at: string;
 };
 const PAGE_SIZE = 14;
 
@@ -32,7 +33,8 @@ export async function workflowRunActivity(db: PostgresWorkflowDatabase, runId: s
         a.iteration,a.attempt,c.route,NULL AS interaction_kind
       FROM workflow_step_attempts a JOIN run r ON a.run_id=r.id LEFT JOIN committed c ON a.graph_activation_id=c.activation_id
       UNION ALL
-      SELECT concat('block-',c.activation_id),c.activation_id,c.node_id,'completed',c.started_at,
+      SELECT concat('block-',c.activation_id),c.activation_id,c.node_id,
+        CASE WHEN r.failed_graph_activation_id=c.activation_id AND r.status='failed' THEN 'failed' ELSE 'completed' END,c.started_at,
         c.started_at,c.completed_at,NULL,NULL,NULL,c.route,NULL
       FROM committed c CROSS JOIN run r WHERE NOT EXISTS (
         SELECT 1 FROM workflow_step_attempts a WHERE a.run_id=r.id AND a.graph_activation_id=c.activation_id
@@ -65,7 +67,12 @@ export async function workflowRunActivity(db: PostgresWorkflowDatabase, runId: s
       )
     ), numbered AS (
       SELECT e.*,row_number() OVER (PARTITION BY e.node_id,e.interaction_kind ORDER BY e.at,e.id COLLATE "C") AS visit,
-        COALESCE(c.parallel,false) AS parallel FROM events e LEFT JOIN committed c ON c.activation_id=e.activation_id
+        COALESCE(c.parallel,false) AS parallel,
+        w.value_json->'condition'->>'error' AS condition_error,
+        (w.value_json->'condition'->>'iteration')::integer AS condition_iteration
+      FROM events e LEFT JOIN committed c ON c.activation_id=e.activation_id
+      CROSS JOIN run r LEFT JOIN langgraph_checkpoint_writes w ON w.run_id=r.id AND w.checkpoint_namespace=''
+        AND w.checkpoint_id=c.checkpoint_id AND w.task_id=c.activation_id AND w.channel='activity'
     ), snapshot AS (
       SELECT count(DISTINCT COALESCE(activation_id,id)) FILTER (WHERE state='completed') AS count_completed,
         md5(COALESCE(string_agg(row_to_json(e)::text,E'\\n' ORDER BY e.id COLLATE "C"), '')) AS revision FROM numbered e
@@ -96,8 +103,8 @@ export async function workflowRunActivity(db: PostgresWorkflowDatabase, runId: s
     entries: page.map(row => ({
       id: row.id, nodeId: row.node_id, name: row.name, blockType: row.block_type, state: row.state, at: row.cursor_at,
       startedAt: row.started_at ?? undefined, completedAt: row.completed_at ?? undefined, respondedAt: row.responded_at ?? undefined,
-      iteration: row.iteration ?? row.visit, attempt: row.attempt ?? undefined, route: row.route ?? undefined, parallel: row.parallel,
-      interactionKind: row.interaction_kind ?? undefined,
+      iteration: row.condition_iteration ?? row.iteration ?? row.visit, attempt: row.attempt ?? undefined, route: row.route ?? undefined, parallel: row.parallel,
+      interactionKind: row.interaction_kind ?? undefined, conditionError:row.condition_error ?? undefined,
     })),
     before: last && rows.length > PAGE_SIZE ? { at: last.cursor_at, id: last.id } : null,
     completed: results[0]?.count_completed ?? 0,

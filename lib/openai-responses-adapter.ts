@@ -1,3 +1,4 @@
+import { openAIOutputFormat } from "../adt-runtime/src/workflow-structured-data.ts";
 import { IMAGE_REFERENCE_INSTRUCTION, imageModelSupported } from "../adt-runtime/src/file-contract.ts";
 import {readResponseJson,ResponseJsonError} from "./bounded-json.ts";
 import type { AdapterInvocation, AdapterResult, AgentProviderAdapter, ConnectionTestResult, FailureCategory, ProviderTransportDiagnostics } from "./workflow-adapter.ts";
@@ -134,7 +135,8 @@ export class OpenAIResponsesAdapter implements AgentProviderAdapter {
       ...invocation.images.map(image=>({type:"input_image",detail:"auto",image_url:`data:${image.mediaType};base64,${image.base64}`}))]}] : invocation.inputText;
     const instructions=invocation.images?.length?`${invocation.masterPrompt}\n\n${IMAGE_REFERENCE_INSTRUCTION}`:invocation.masterPrompt;
     const body:Record<string,unknown>={model:invocation.connection.defaultModel,instructions,input,background:true,store:false};
-    if(options.reasoningEffort)body.reasoning={effort:options.reasoningEffort};if(options.verbosity)body.text={verbosity:options.verbosity};if(options.maxOutputTokens)body.max_output_tokens=options.maxOutputTokens;
+    if(options.reasoningEffort)body.reasoning={effort:options.reasoningEffort};const format=openAIOutputFormat(invocation.connection.defaultModel!,invocation.outputSchema);
+    if(options.verbosity||format)body.text={...(options.verbosity?{verbosity:options.verbosity}:{}),...(format?{format}:{})};if(options.maxOutputTokens)body.max_output_tokens=options.maxOutputTokens;
     const clientId=await clientRequestId(invocation),{value,diagnostics}=await this.request(`${ENDPOINT}/responses`,{method:"POST",headers:{authorization:`Bearer ${invocation.connection.credential}`,"content-type":"application/json","X-Client-Request-Id":clientId},body:JSON.stringify(body)},"start",clientId);
     const result=this.result(value,diagnostics);
     if(result.state==="failed")throw failure(result.category,diagnostics,result.diagnostic.execution);

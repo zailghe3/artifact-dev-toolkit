@@ -1,3 +1,4 @@
+import { agentOutputFailure, InvalidWorkflowAgentPlan, withAgentOutputInstructions, workflowAgentOutput } from "./workflow-agent-output.ts";
 import { ToolPermissionStore } from "./tool-permission-store.ts";
 import type { PostgresWorkflowDatabase } from "../adt-runtime/src/workflow-database.ts";
 import { executionSettings, narrowedRunTools } from "./conversation-execution.ts";
@@ -38,7 +39,7 @@ export async function executeJournaledWorkflowAgent(input:{env:import("./workflo
  assertRunExecutionPolicy(detail.run);
  if(detail.run.cancelRequestedAt||["cancelled","cancelling"].includes(detail.run.status))return{state:"cancelled" as const};
  if(input.attempt.status==="succeeded")return{state:"completed" as const,outputText:input.attempt.outputText??""};
- if(!detail.run.executionPlan||!("agentExecutionContract" in detail.run.executionPlan)||detail.run.executionPlan.agentExecutionContract!==1){await storage.recordGraphFailure(scope.runId,"configuration_invalid","This historical tool execution contract requires cutover. Cancel the old run and launch a new frozen run.");return{state:"failed" as const,safeMessage:"Historical tool execution requires explicit cutover."}}
+ if(!detail.run.executionPlan||!("planVersion" in detail.run.executionPlan)||detail.run.executionPlan.planVersion!==2||detail.run.executionPlan.agentExecutionContract!==1){await storage.recordGraphFailure(scope.runId,"configuration_invalid","This historical tool execution contract requires cutover. Cancel the old run and launch a new frozen run.");return{state:"failed" as const,safeMessage:"Historical tool execution requires explicit cutover."}}
  let attempt=input.attempt,initialize=false;
  if(attempt.status==="pending"){const claim=await storage.claimGraphNode(scope.runId,scope.nodeId,input.inputText,scope.activationId);attempt=claim.attempt;initialize=claim.claimed}
  if(attempt.status==="succeeded")return{state:"completed" as const,outputText:attempt.outputText??""};
@@ -58,6 +59,21 @@ export async function executeJournaledWorkflowAgent(input:{env:import("./workflo
     outcome:recovery?"unconfirmed":"not_started",execution:evidence.execution}}:{})});
   return reportFailure(category,safeMessage,agentFailureEvidence({category,safeMessage,...evidence}));
  };
+ let outputContract: ReturnType<typeof workflowAgentOutput>;
+ try { outputContract=workflowAgentOutput(detail.run,scope.nodeId); }
+ catch (error) {
+  if (!(error instanceof InvalidWorkflowAgentPlan)) throw error;
+  return failAttempt({category:error.category,safeMessage:error.safeMessage,cause:"agent_snapshot_invalid"},false);
+ }
+ const finishOutput=async(outputText:string)=>{
+  const failure=agentOutputFailure(outputContract,outputText);
+  if(failure){
+   await storage.failStep(scope.runId,scope.nodeId,scope.iteration,scope.attempt,failure);
+   return reportFailure(failure.category,failure.safeMessage);
+  }
+  await storage.completeStep(scope.runId,scope.nodeId,scope.iteration,scope.attempt,outputText);
+  return detail.run.failureCode?{state:"pending" as const,retryAfterMs:1000}:{state:"completed" as const,outputText};
+ };
  const id=agentDigest([scope.runId,scope.workflowGeneration,scope.nodeId,scope.activationId,scope.iteration,scope.attempt]);
  // Contract 1 cannot enter a model before creating its journal. A lost node-claim
  // response with no journal is therefore safe to initialise from persisted input.
@@ -68,9 +84,7 @@ export async function executeJournaledWorkflowAgent(input:{env:import("./workflo
  if(existingContinuation?.state==="completed"){
   const result=readCompletedAgentResult(existingContinuation.conversation_json);
   if(result.state==="failed")return failAttempt(result.failure);
-  await storage.completeStep(scope.runId,scope.nodeId,scope.iteration,scope.attempt,result.outputText);
-  if(detail.run.failureCode)return{state:"pending" as const,retryAfterMs:1000};
-  return result;
+  return finishOutput(result.outputText);
  }
  if(detail.run.failureCode){
   if(existingContinuation){const outstanding=(await journal.calls(id)).find(call=>call.state==="admitted"||call.state==="unknown");if(outstanding){if(outstanding.state==="admitted")await journal.markUnknown(outstanding,"execution_deadline",true);return{state:"pending" as const,retryAfterMs:1000}}await journal.transition(existingContinuation,existingContinuation.state,"failed")}
@@ -93,9 +107,9 @@ export async function executeJournaledWorkflowAgent(input:{env:import("./workflo
   const policyAuthority=new D1McpPolicyAuthority(database),admissionAuthorities=new Map<string,McpAdmissionAuthority>();
   const {GitHubToolDefinitionRepository}=await import("./tool-definition-repository.ts");
   const toolRepository=input.toolRepository??new GitHubToolDefinitionRepository(async(path,init)=>{const credential=await access().installationCredentialProvider("read"),url=new URL(`https://api.github.com/repos/${repository!.owner}/${repository!.repository}${path}`);url.searchParams.set("ref",repository!.branch);return fetch(url,{...init,headers:{accept:"application/vnd.github+json",authorization:`Bearer ${credential.token}`,"user-agent":"artifact-dev-toolkit"}})});
-  outcome=await progressDurableAgent({journal,id,runId:scope.runId,generation:scope.workflowGeneration,nodeId:scope.nodeId,activationId:scope.activationId??scope.nodeId,iteration:scope.iteration,attempt:scope.attempt,agent,provider:connection.adapter as ModelProgress["provider"],model:connection.defaultModel!,input:attempt.inputText??input.inputText,configuration:connection.providerConfiguration,presentation:database.dialect==="postgres",timeoutMs:providerExecutionTimeoutMs(connection.adapter,agent.adapterOptions)??30000,restrictions,tools,initialize,
+  outcome=await progressDurableAgent({journal,id,runId:scope.runId,generation:scope.workflowGeneration,nodeId:scope.nodeId,activationId:scope.activationId??scope.nodeId,iteration:scope.iteration,attempt:scope.attempt,agent:outputContract?.mode==="json"?{...agent,masterPrompt:withAgentOutputInstructions(agent.masterPrompt,outputContract)}:agent,provider:connection.adapter as ModelProgress["provider"],model:connection.defaultModel!,input:attempt.inputText??input.inputText,configuration:connection.providerConfiguration,presentation:database.dialect==="postgres",timeoutMs:providerExecutionTimeoutMs(connection.adapter,agent.adapterOptions)??30000,restrictions,tools,initialize,
    admissionAuthority:tool=>{if(tool.key==="artifact_search"||isAdtDataTool(tool.key))return undefined;const proof=admissionAuthorities.get(tool.alias);if(!proof)throw Error("mcp_policy_unverified");return proof},
-   progress:request=>remote.agentOperation("/v1/agents/progress",{request,...(input.fileInputAuthority?{fileInputAuthority:input.fileInputAuthority}:{})},connection.credential),
+   progress:request=>remote.agentOperation("/v1/agents/progress",{request:outputContract?.mode==="json"&&!request.tools.length?{...request,outputSchema:outputContract.schema}:request,...(input.fileInputAuthority?{fileInputAuthority:input.fileInputAuthority}:{})},connection.credential),
    authorize:async(tool)=>{
     const current=await storage.getRun(scope.runId);if(!current||current.run.workflowGeneration!==scope.workflowGeneration||current.run.cancelRequestedAt||current.run.failureCode||["succeeded","failed","cancelled","cancelling"].includes(current.run.status))throw Error("run_not_active");
     assertRunExecutionPolicy(current.run);
@@ -145,7 +159,7 @@ export async function executeJournaledWorkflowAgent(input:{env:import("./workflo
   if(current&&current.state!=="failed"&&!await journal.transition(current,current.state,"failed",undefined,failure))return{state:"pending" as const,retryAfterMs:1000};
   return failAttempt(failure,Boolean(current));
  }
- if(outcome.state==="completed"){await storage.completeStep(scope.runId,scope.nodeId,scope.iteration,scope.attempt,outcome.outputText??"");return{state:"completed" as const,outputText:outcome.outputText}}
+ if(outcome.state==="completed")return finishOutput(outcome.outputText);
  if(outcome.state==="failed")return failAttempt(outcome.failure);
  return{state:"pending" as const,retryAfterMs:1000};
 }

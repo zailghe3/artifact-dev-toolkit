@@ -22,6 +22,7 @@ const presentation = {
   agent: { category: "Execution", color: blue, icon: Bot, versions: [1] },
   subworkflow: { category: "Execution", color: teal, icon: Workflow },
   condition: { category: "Flow control", color: amber, icon: GitBranch },
+  "select-output": { category: "Flow control", color: teal, icon: FileText },
   join: { category: "Flow control", color: violet, icon: GitMerge },
   approval: { category: "Human interaction", color: human, icon: CheckCircle },
   "human-decision": { category: "Human interaction", color: human, icon: ListChecks },

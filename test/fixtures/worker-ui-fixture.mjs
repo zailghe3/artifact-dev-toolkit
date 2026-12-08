@@ -16,7 +16,7 @@ const runnerRelease = require(root + '/codex-runner/release.json');
 const runtimeRelease = require(root + '/adt-runtime/release.json');
 
 export async function createFixture(scriptPath, {
-  runtimeGate, managementGate, revisionGate, runtimeDelay = 0, runnerFails = false, advisorState = "available", fileRuntime,
+  runtimeGate, managementGate, revisionGate, runtimeDelay = 0, runnerFails = false, advisorState = "available", fileRuntime, workflowEditor,
 } = {}) {
   const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const sessionSecret = randomBytes(32).toString('base64url');
@@ -54,6 +54,21 @@ export async function createFixture(scriptPath, {
     executionPolicy: 'read-only', connectionKey: 'research-provider',
     prompt: { source: 'custom', text: 'Summarise findings.' }, adapterOptions: {},
   };
+  let editableWorkflow = {
+    schemaVersion:2,id:"condition-editor",name:"Condition editor fixture",description:"",status:"draft",
+    nodes:[
+      {id:"agent",blockType:"agent",blockVersion:1,config:{agentId:"research"}},
+      {id:"decision",blockType:"condition",blockVersion:1,config:{operator:"contains",value:"approved",caseSensitive:false}},
+      {id:"result",blockType:"display-output",blockVersion:1,config:{label:"Result"}},
+    ],
+    edges:[
+      {id:"agent-decision",source:"agent",target:"decision"},
+      {id:"decision-true-result",source:"decision",sourcePort:"true",target:"result"},
+      {id:"decision-false-result",source:"decision",sourcePort:"false",target:"result"},
+    ],
+    limits:{maxStepExecutions:8},
+  };
+  let editableLayout;
   const file = value => Response.json({
     content: Buffer.from(JSON.stringify(value)).toString('base64'), sha: 'd'.repeat(40),
   });
@@ -155,6 +170,9 @@ export async function createFixture(scriptPath, {
           return wire(command.repositoryId === 42 && command.actorId === 123 && command.role === 'operator');
         }
         if (command.operation === 'runs.list') return wire([]);
+        if (workflowEditor && command.operation === 'provider' && command.request?.action === 'describe') {
+          return wire(command.request.connections.map(() => ({ configured: true, enabled: true })));
+        }
         if (command.operation === 'vault' && command.method === 'hasCredential') {
           return wire(advisor.credentialAvailable);
         }
@@ -216,7 +234,24 @@ export async function createFixture(scriptPath, {
         if (pathname.endsWith('/contents/workflows')) {
           if (advisor.state === 'unavailable') return Response.json({}, { status: 503 });
           const ids = advisor.state === 'missing' ? [alternativeDefinition.id] : [advisorDefinition.id, alternativeDefinition.id];
+          if (workflowEditor) ids.push(editableWorkflow.id);
           return Response.json(ids.map(id => ({ name: `${id}.workflow.json`, path: `workflows/${id}.workflow.json` })));
+        }
+        if (workflowEditor && pathname.endsWith("/contents/workflows/condition-editor.workflow.json")) {
+          if (request.method === "PUT") {
+            const input = await request.json();
+            editableWorkflow = JSON.parse(Buffer.from(input.content,"base64").toString());
+            return Response.json({content:{sha:"d".repeat(40)}});
+          }
+          return file(editableWorkflow);
+        }
+        if (workflowEditor && pathname.endsWith("/condition-editor.layout.json")) {
+          if (request.method === "PUT") {
+            const input = await request.json();
+            editableLayout = JSON.parse(Buffer.from(input.content,"base64").toString());
+            return Response.json({content:{sha:"d".repeat(40)}});
+          }
+          return editableLayout ? file(editableLayout) : Response.json({},{status:404});
         }
         if (pathname.endsWith('/contents/workflows/advisor.workflow.json')) {
           return file(advisor.state === 'invalid' ? { invalid: true } : { ...advisorDefinition, executionPolicy: advisor.commissioned ? 'read-only' : undefined });

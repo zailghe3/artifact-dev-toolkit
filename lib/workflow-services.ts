@@ -1,3 +1,4 @@
+import { EVALUATOR_VERSION, usesDeterministicConditions } from "../adt-runtime/src/workflow-condition.ts";
 import {executionFailureEvidenceSchema} from "../adt-runtime/src/provider-execution.ts";
 import { ADVISOR_WORKFLOW_VERSION, usesAdvisorBlocks, type ImplementationRequest, type VerificationAdmission } from "../adt-runtime/src/advisor-proposal-contract.ts";
 import type { GitReference, GitReferences } from "../adt-runtime/src/conversation-reference-contract.ts";
@@ -64,7 +65,9 @@ export async function getWorkflowRunStorage(repositoryId:number){
   ...(run.executionPlan && "planVersion" in run.executionPlan && (usesAdvisorBlocks(run.executionPlan) || run.semanticWorkflowSnapshot?.knowledgeQuery)
     ? { advisorVersion: ADVISOR_WORKFLOW_VERSION } : {}),
   ...(run.executionPlan && "planVersion" in run.executionPlan && usesInteractiveBlocks(run.executionPlan)
-    ? { interactionVersion: WORKFLOW_INTERACTION_VERSION } : {})});
+    ? { interactionVersion: WORKFLOW_INTERACTION_VERSION } : {}),
+   ...(run.executionPlan && "planVersion" in run.executionPlan && usesDeterministicConditions(run.executionPlan)
+    ? {conditionVersion:EVALUATOR_VERSION} : {})});
  return {
   getRun:async(runId:string)=>await runtimeControl<RunDetail|null>(config,{operation:"runs.detail",runId,repositoryId})??undefined,
   listRuns:async(limit=25)=>await runtimeControl<WorkflowRun[]>(config,{operation:"runs.list",repositoryId,limit}),

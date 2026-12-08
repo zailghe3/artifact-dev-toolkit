@@ -1,3 +1,4 @@
+import { outputSchema } from "./workflow-structured-data.ts";
 import { createHash, createHmac, createPrivateKey, createPublicKey, timingSafeEqual, webcrypto } from "node:crypto";
 export { secretValue } from "./deployment-secrets.js";
 import { z } from "zod";
@@ -46,7 +47,7 @@ export const PROVIDER_MODELS_PATH="/v1/providers/models",PROVIDER_MODELS_CAPABIL
 const ollamaConfiguration=z.unknown().transform((value,context)=>{try{return parseOllamaConfiguration(value)}catch{context.addIssue({code:"custom",message:"Ollama configuration is invalid."});return z.NEVER}});
 const ollamaCredential={configuration:ollamaConfiguration,credential:envelopeSchema.optional()};
 const checkOllamaCredential=(value:{configuration:{authMode:"none"|"bearer"};credential?:unknown},context:z.RefinementCtx)=>{if(value.configuration.authMode==="bearer"?!value.credential:value.credential!==undefined)context.addIssue({code:"custom",message:"Credential does not match authentication mode.",path:["credential"]})};
-export const ollamaExecutionSchema=z.object({...providerIdentity,capability:z.literal("ollama-chat"),model:bounded(120),...ollamaCredential,options:z.object({maxOutputTokens:z.number().int().min(1).max(32768).default(4096),executionTimeoutSeconds:z.number().int().min(5).max(900).default(300)}).strict()}).strict().superRefine(checkOllamaCredential);
+export const ollamaExecutionSchema=z.object({...providerIdentity,capability:z.literal("ollama-chat"),model:bounded(120),...ollamaCredential,outputSchema:outputSchema.optional(),options:z.object({maxOutputTokens:z.number().int().min(1).max(32768).default(4096),executionTimeoutSeconds:z.number().int().min(5).max(900).default(300)}).strict()}).strict().superRefine(checkOllamaCredential);
 export const providerModelsSchema=z.object({protocolVersion:z.literal(PROTOCOL_VERSION),capability:z.literal(PROVIDER_MODELS_CAPABILITY),provider:z.literal("ollama-chat"),requestId:bounded(128),...ollamaCredential}).strict().superRefine(checkOllamaCredential);
 export type OllamaExecutionRequest=z.infer<typeof ollamaExecutionSchema>;
 export const providerExecutionSchema=z.discriminatedUnion("capability",[executionSchema,anthropicExecutionSchema,workIqExecutionSchema,ollamaExecutionSchema]);

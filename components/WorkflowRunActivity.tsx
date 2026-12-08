@@ -40,6 +40,7 @@ function ActivityRow({ entry }: { entry: RunActivity }) {
     entry.attempt && entry.attempt > 1 ? `Attempt ${entry.attempt}` : undefined,
     entry.parallel ? "Parallel branch" : undefined,
     route ? `Route ${route}` : undefined,
+    entry.conditionError ? entry.conditionError.replaceAll("_"," ") : undefined,
     elapsed ? `${entry.interactionKind ? "Waited " : ""}${elapsed}` : undefined].filter(Boolean);
   return <li className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 border-b border-border py-2 last:border-0">
     <div className="min-w-0">
