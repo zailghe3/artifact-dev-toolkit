@@ -70,7 +70,8 @@ export function WorkflowConditionEditor({config,sources,joinSources,onChange}:{
       <option value="simple">Simple comparison</option><option value="advanced">Advanced expression</option>
     </select></label>
     <label>Input source<select className="adt-field" value={String(config.inputSource)}
-      onChange={event=>{setResult(undefined);onChange({...config,inputSource:event.target.value,field:undefined});}}>
+      onChange={event=>{setResult(undefined);onChange({...config,inputSource:event.target.value,
+        ...(config.mode==="simple"?{field:undefined}:{})});}}>
       {Object.entries(sourceLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}
     </select></label>
     {config.mode==="advanced"?<>
