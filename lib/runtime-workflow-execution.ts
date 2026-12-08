@@ -192,7 +192,10 @@ export function createWorkflowCoordinator(options: WorkflowExecutionOptions) {
     const knowledge = run.semanticWorkflowSnapshot?.knowledgeQuery ? await workflowKnowledgeContext(database, run.id) : undefined;
     const request: GraphExecutionRequest = {
       protocolVersion: "adt-runtime-v1", capability: "langgraph:graph", requestId: run.id,
-      runId: run.id, initialInput: run.initialInput + (knowledge?.text ?? ""), plan: plan as GraphExecutionRequest["plan"],
+      runId: run.id, initialInput: run.initialInput + (knowledge?.text ?? ""), originalInput:run.initialInput,
+      nodeAliases:run.compositionSnapshot && Object.fromEntries(run.compositionSnapshot.nodes
+        .filter(node=>node.semanticNodeId!==node.executionNodeId).map(node=>[node.executionNodeId,node.semanticNodeId])),
+      plan: plan as GraphExecutionRequest["plan"],
       checkpointGateway: { url: localGraphUrl + "checkpoint", authority: localAuthority },
       nodeGateway: { url: localGraphUrl + "agent" },
     };

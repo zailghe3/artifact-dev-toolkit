@@ -19,7 +19,7 @@ export function resolveBoundConversationSource(detail:RunDetail,target:StepAttem
 }
 
 export async function ensureConversationSourceBinding(input:{detail:RunDetail;target:StepAttempt;node:GenericWorkflowExecutionPlan["nodes"][number];storage:WorkflowRunStorage}){
-  const conversation=input.node.blockType==="agent"&&input.node.blockVersion===3?input.node.config.conversation:undefined;
+  const conversation=input.node.blockType==="agent"&&(input.node.blockVersion===3||input.node.blockVersion===5)?input.node.config.conversation:undefined;
   if(!conversation)return undefined;
   if(input.target.conversationSource)return resolveBoundConversationSource(input.detail,input.target);
   const source=input.detail.attempts.filter(attempt=>attempt.stepId===conversation.sourceNodeId&&attempt.status==="succeeded").at(-1);

@@ -92,6 +92,7 @@
   "lib/workflow-adapter.ts",
   "lib/workflow-agent-diagnostics.ts",
   "lib/workflow-agent-execution.ts",
+  "lib/workflow-agent-output.ts",
   "lib/workflow-approvals.ts",
   "lib/workflow-block-registry.ts",
   "lib/workflow-connection-definition-repository.ts",

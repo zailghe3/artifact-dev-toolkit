@@ -1,0 +1,406 @@
+{
+  "schemaVersion": 2,
+  "id": "quality-review",
+  "name": "Three-reviewer quality loop",
+  "description": "Revise a draft audit until independent reviewers reach a majority or a human resolves the review.",
+  "status": "draft",
+  "executionPolicy": "read-only",
+  "nodes": [
+    {
+      "id": "request",
+      "blockType": "display-output",
+      "blockVersion": 1,
+      "config": {
+        "label": "Original request"
+      }
+    },
+    {
+      "id": "primary",
+      "blockType": "agent",
+      "blockVersion": 5,
+      "config": {
+        "agentId": "audit-primary",
+        "output": {
+          "mode": "text"
+        },
+        "context": {
+          "publishOutput": true,
+          "includeRunInput": true,
+          "includeFiles": true,
+          "includeNodeOutputs": [
+            "primary"
+          ]
+        }
+      }
+    },
+    {
+      "id": "reviewer-a",
+      "blockType": "agent",
+      "blockVersion": 5,
+      "config": {
+        "agentId": "audit-reviewer-a",
+        "output": {
+          "mode": "json",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "verdict": {
+                "type": "string",
+                "enum": [
+                  "agree",
+                  "disagree",
+                  "abstain"
+                ]
+              },
+              "blocking": {
+                "type": "boolean"
+              },
+              "confidence": {
+                "type": "string",
+                "enum": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              },
+              "summary": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "findings": {
+                "type": "array",
+                "maxItems": 8,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "evidence": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024
+                    },
+                    "objection": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024
+                    }
+                  },
+                  "required": [
+                    "evidence",
+                    "objection"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "verdict",
+              "blocking",
+              "confidence",
+              "summary",
+              "findings"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "context": {
+          "publishOutput": false,
+          "includeRunInput": true,
+          "includeFiles": true,
+          "includeNodeOutputs": []
+        }
+      }
+    },
+    {
+      "id": "reviewer-b",
+      "blockType": "agent",
+      "blockVersion": 5,
+      "config": {
+        "agentId": "audit-reviewer-b",
+        "output": {
+          "mode": "json",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "verdict": {
+                "type": "string",
+                "enum": [
+                  "agree",
+                  "disagree",
+                  "abstain"
+                ]
+              },
+              "blocking": {
+                "type": "boolean"
+              },
+              "confidence": {
+                "type": "string",
+                "enum": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              },
+              "summary": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "findings": {
+                "type": "array",
+                "maxItems": 8,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "evidence": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024
+                    },
+                    "objection": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024
+                    }
+                  },
+                  "required": [
+                    "evidence",
+                    "objection"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "verdict",
+              "blocking",
+              "confidence",
+              "summary",
+              "findings"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "context": {
+          "publishOutput": false,
+          "includeRunInput": true,
+          "includeFiles": true,
+          "includeNodeOutputs": []
+        }
+      }
+    },
+    {
+      "id": "reviewer-c",
+      "blockType": "agent",
+      "blockVersion": 5,
+      "config": {
+        "agentId": "audit-reviewer-c",
+        "output": {
+          "mode": "json",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "verdict": {
+                "type": "string",
+                "enum": [
+                  "agree",
+                  "disagree",
+                  "abstain"
+                ]
+              },
+              "blocking": {
+                "type": "boolean"
+              },
+              "confidence": {
+                "type": "string",
+                "enum": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              },
+              "summary": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "findings": {
+                "type": "array",
+                "maxItems": 8,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "evidence": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024
+                    },
+                    "objection": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024
+                    }
+                  },
+                  "required": [
+                    "evidence",
+                    "objection"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "verdict",
+              "blocking",
+              "confidence",
+              "summary",
+              "findings"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "context": {
+          "publishOutput": false,
+          "includeRunInput": true,
+          "includeFiles": true,
+          "includeNodeOutputs": []
+        }
+      }
+    },
+    {
+      "id": "reviews",
+      "blockType": "join",
+      "blockVersion": 1,
+      "config": {}
+    },
+    {
+      "id": "majority",
+      "blockType": "condition",
+      "blockVersion": 2,
+      "config": {
+        "evaluatorVersion": 1,
+        "mode": "advanced",
+        "inputSource": "join",
+        "expression": "inputs.size() == 3 &&\ninputs.filter(r, r.value.verdict == \"agree\").size() >= 2 &&\n!inputs.exists(r, r.value.blocking == true)"
+      }
+    },
+    {
+      "id": "round-limit",
+      "blockType": "condition",
+      "blockVersion": 2,
+      "config": {
+        "evaluatorVersion": 1,
+        "mode": "advanced",
+        "inputSource": "text",
+        "expression": "iteration >= 3"
+      }
+    },
+    {
+      "id": "accepted-audit",
+      "blockType": "select-output",
+      "blockVersion": 1,
+      "config": {
+        "sourceNodeId": "primary"
+      }
+    },
+    {
+      "id": "human-review",
+      "blockType": "human-input",
+      "blockVersion": 1,
+      "config": {
+        "questionSource": "configured",
+        "question": "The audit did not reach consensus after three reviews. Consult the review feedback and enter the unresolved outcome or an approved audit.",
+        "required": true,
+        "showContext": true,
+        "includeContext": false
+      }
+    },
+    {
+      "id": "result",
+      "blockType": "display-output",
+      "blockVersion": 1,
+      "config": {
+        "label": "Quality review result"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "request-out-primary",
+      "source": "request",
+      "target": "primary"
+    },
+    {
+      "id": "primary-out-reviewer-a",
+      "source": "primary",
+      "target": "reviewer-a"
+    },
+    {
+      "id": "primary-out-reviewer-b",
+      "source": "primary",
+      "target": "reviewer-b"
+    },
+    {
+      "id": "primary-out-reviewer-c",
+      "source": "primary",
+      "target": "reviewer-c"
+    },
+    {
+      "id": "reviewer-a-out-reviews",
+      "source": "reviewer-a",
+      "target": "reviews"
+    },
+    {
+      "id": "reviewer-b-out-reviews",
+      "source": "reviewer-b",
+      "target": "reviews"
+    },
+    {
+      "id": "reviewer-c-out-reviews",
+      "source": "reviewer-c",
+      "target": "reviews"
+    },
+    {
+      "id": "reviews-out-majority",
+      "source": "reviews",
+      "target": "majority"
+    },
+    {
+      "id": "majority-true-accepted-audit",
+      "source": "majority",
+      "target": "accepted-audit",
+      "sourcePort": "true"
+    },
+    {
+      "id": "majority-false-round-limit",
+      "source": "majority",
+      "target": "round-limit",
+      "sourcePort": "false"
+    },
+    {
+      "id": "round-limit-false-primary",
+      "source": "round-limit",
+      "target": "primary",
+      "sourcePort": "false"
+    },
+    {
+      "id": "round-limit-true-human-review",
+      "source": "round-limit",
+      "target": "human-review",
+      "sourcePort": "true"
+    },
+    {
+      "id": "accepted-audit-out-result",
+      "source": "accepted-audit",
+      "target": "result"
+    },
+    {
+      "id": "human-review-out-result",
+      "source": "human-review",
+      "target": "result"
+    }
+  ],
+  "limits": {
+    "maxStepExecutions": 32
+  }
+}

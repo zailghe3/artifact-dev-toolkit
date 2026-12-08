@@ -24,3 +24,5 @@ The owning contracts are [transfer validation](../lib/workflow-transfer.ts), [co
 - An absent allowlist inherits; an empty list disables all tools. Use only grant identities already held by the referenced Agent. Approval settings can only strengthen inherited requirements.
 - The visual editor previews effective grants. Text transfer and ordinary save validation enforce the same semantic contract.
 - See [Agent tool policy and recovery](agent-tools-and-recovery.md) for policies, provider support and operator procedures.
+
+For Condition v2 expressions and structured Agent outputs, see [Condition authoring](workflow-conditions.md).

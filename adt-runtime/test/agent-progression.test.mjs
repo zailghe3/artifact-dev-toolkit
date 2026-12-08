@@ -163,3 +163,30 @@ for(const provider of ['openai-agents','anthropic-messages','ollama-chat'])test(
  else if(provider==='anthropic-messages'){assert.deepEqual(last.messages.at(-1).content.map(c=>c.tool_use_id),first.calls.map(c=>c.id));assert.deepEqual(last.messages.at(-1).content.map(c=>c.content),['result-0','result-1'])}
  else{assert.deepEqual(last.messages.slice(-2).map(m=>m.tool_name),['search','search']);assert.deepEqual(last.messages.slice(-2).map(m=>m.content),['result-0','result-1'])}
 });
+
+test("tool-free model calls request compatible native structured output using each provider's public contract", async () => {
+ const outputSchema = {type:"object",properties:{approved:{type:"boolean"}},required:["approved"],additionalProperties:false};
+ const output = '{"approved":true}';
+ for (const provider of ["openai-agents","anthropic-messages","ollama-chat"]) {
+  let calls=0;
+  const model = provider==="anthropic-messages" ? "claude-sonnet-4-6" : request(provider).model;
+  const fetcher = async (_url,init) => {
+   calls++;
+   const body=JSON.parse(init.body);
+   if (provider==="openai-agents") {
+    assert.deepEqual(body.response_format,{type:"json_schema",json_schema:{name:"workflow_output",strict:true,schema:outputSchema}});
+    return Response.json({id:"fixture",object:"chat.completion",created:1,model,
+     choices:[{index:0,finish_reason:"stop",message:{role:"assistant",content:output}}]});
+   }
+   if (provider==="anthropic-messages") {
+    assert.deepEqual(body.output_config,{format:{type:"json_schema",schema:outputSchema}});
+    return Response.json({type:"message",stop_reason:"end_turn",content:[{type:"text",text:output}]});
+   }
+   assert.deepEqual(body.format,outputSchema);
+   return Response.json({done:true,message:{role:"assistant",content:output}});
+  };
+  const result=await progressAgentModel({...request(provider),model,tools:[],outputSchema},"test",new Set(["http://ollama:11434"]),{fetcher});
+  assert.equal(result.text,output);
+  assert.equal(calls,1);
+ }
+});

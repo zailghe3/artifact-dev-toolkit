@@ -16,7 +16,7 @@ function auth(configuration:OllamaConfiguration,credential:string):Record<string
 }
 export async function executeOllama(request:OllamaExecutionRequest,credential:string,allowed:ReadonlySet<string>,dependencies:ProviderHttpDependencies={}){
  const configuration=approvedOllamaConfiguration(request.configuration,allowed);
- const value=await providerPost(configuration.baseUrl+"/api/chat",{"content-type":"application/json",...auth(configuration,credential)},{model:request.model,messages:[{role:"system",content:request.instructions},{role:"user",content:request.input}],stream:Boolean(dependencies.responseSink),options:{num_predict:request.options.maxOutputTokens}},request.options.executionTimeoutSeconds*1000,200,{...dependencies,uncertainBodyFailure:true,classifyRejection:ollamaChatRejection},dependencies.responseSink ? ollamaTextStream(dependencies.responseSink) : undefined);
+ const value=await providerPost(configuration.baseUrl+"/api/chat",{"content-type":"application/json",...auth(configuration,credential)},{model:request.model,messages:[{role:"system",content:request.instructions},{role:"user",content:request.input}],stream:Boolean(dependencies.responseSink),...(request.outputSchema?{format:request.outputSchema}:{}),options:{num_predict:request.options.maxOutputTokens}},request.options.executionTimeoutSeconds*1000,200,{...dependencies,uncertainBodyFailure:true,classifyRejection:ollamaChatRejection},dependencies.responseSink ? ollamaTextStream(dependencies.responseSink) : undefined);
  if(!record(value)||!record(value.message)||typeof value.message.content!=="string")throw fail("malformed_response");
  return boundedProviderOutput(value.message.content);
 }

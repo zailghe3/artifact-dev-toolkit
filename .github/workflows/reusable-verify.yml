@@ -185,9 +185,13 @@ jobs:
         if: inputs.verify_integration && !inputs.verify_runtime
         run: npm run test:workflow-runtime-integration
 
-      - name: Install Chromium for Files browser integration
+      - name: Install Chromium for browser integration
         if: inputs.verify_integration && inputs.verify_app
         run: npx playwright install --with-deps chromium
+
+      - name: Test Workflow Condition authoring in Chromium
+        if: inputs.verify_integration && inputs.verify_app
+        run: node test/integration/workflow-condition-browser.mjs "${{ runner.temp }}/adt-files-worker/cloudflare-worker.js"
 
       - name: Test Runtime PostgreSQL initialization, recovery, Files and restore
         if: inputs.verify_integration

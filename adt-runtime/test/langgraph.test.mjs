@@ -122,3 +122,78 @@ test('context persists through RemoteCheckpointSaver reload and reaches the gate
 test('prospective whole-state budget accepts a near-limit state and rejects retained context plus live parallel output',async()=>{const {prospectiveContextState,MAX_CONTEXT_GRAPH_STATE_BYTES}=await import('../dist/langgraph.js'),plan={planVersion:2,nodes:[{id:'published',blockType:'agent',blockVersion:2,config:{agentId:'published',context:{publishOutput:true,includeRunInput:false,includeNodeOutputs:[]}}},{id:'live',blockType:'agent',blockVersion:1,config:{agentId:'live'}}],edges:[],entryNodeId:'published',terminalNodeId:'live',maxStepExecutions:3},record=(nodeId,output,sequence=1)=>({nodeId,activationId:`a-${nodeId}`,output,sequence}),base={initialInput:'i'.repeat(20_000),outputs:[record('published','p'.repeat(90_000))],executions:1},valid=prospectiveContextState(plan,base,[record('live','v'.repeat(80_000),2)]);assert.ok(Buffer.byteLength(JSON.stringify(valid))<MAX_CONTEXT_GRAPH_STATE_BYTES);assert.throws(()=>prospectiveContextState(plan,{...base,outputs:[record('published','p'.repeat(210_000))]},[record('live','v'.repeat(210_000),2)]),/context_graph_state_too_large/)});
 
 test('oversized retained-context parallel mutation is a deterministic graph failure before oversized checkpoint persistence',async()=>{const large='x'.repeat(200_000),plan={planVersion:2,nodes:[{id:'producer',blockType:'agent',blockVersion:2,config:{agentId:'producer',context:{publishOutput:true,includeRunInput:false,includeNodeOutputs:[]}}},{id:'a',blockType:'agent',blockVersion:1,config:{agentId:'a'}},{id:'b',blockType:'agent',blockVersion:1,config:{agentId:'b'}},{id:'c',blockType:'agent',blockVersion:1,config:{agentId:'c'}},{id:'join',blockType:'join',blockVersion:1,config:{}},{id:'finish',blockType:'agent',blockVersion:1,config:{agentId:'finish'}}],edges:[{source:'producer',sourcePort:'out',target:'a',targetPort:'in'},{source:'producer',sourcePort:'out',target:'b',targetPort:'in'},{source:'producer',sourcePort:'out',target:'c',targetPort:'in'},{source:'a',sourcePort:'out',target:'join',targetPort:'in'},{source:'b',sourcePort:'out',target:'join',targetPort:'in'},{source:'c',sourcePort:'out',target:'join',targetPort:'in'},{source:'join',sourcePort:'out',target:'finish',targetPort:'in'}],entryNodeId:'producer',terminalNodeId:'finish',maxStepExecutions:8},runId=crypto.randomUUID(),fixture=gatewayFixture(),checkpointSizes=[],providerCalls=new Map(),admittedOutputs=new Map(),base={protocolVersion:'adt-runtime-v1',capability:'langgraph:graph',requestId:'context-budget',runId,initialInput:'initial',plan,checkpointGateway:{url:'https://adt.example/checkpoints',authority:'c'.repeat(32)}},fetcher=async(url,init)=>{const body=JSON.parse(init.body);if(String(url).includes('nodes')){const key=`${body.nodeId}:${body.activationId}`;if(!admittedOutputs.has(key)){providerCalls.set(body.nodeId,(providerCalls.get(body.nodeId)??0)+1);admittedOutputs.set(key,large)}return Response.json({state:'completed',outputText:admittedOutputs.get(key)})}if(body.operation==='put')checkpointSizes.push(Buffer.byteLength(JSON.stringify(body.payload.checkpoint)));return fixture.fetcher(url,init)},inspect=()=>advanceGenericGraph({...base,nodeGateway:{url:'https://adt.example/nodes'}},fetcher),admit=frontier=>advanceGenericGraph({...base,nodeGateway:{url:'https://adt.example/nodes',authorities:frontier.map(item=>({...item,authority:'n'.repeat(32),workflowGeneration:1,iteration:1,attempt:1}))}},fetcher);let state=await inspect();state=await admit(state.frontier);assert.equal(state.state,'advanced');state=await inspect();assert.deepEqual(state.frontier.map(value=>value.nodeId),['a','b','c']);const result=await admit(state.frontier);assert.deepEqual(result,{state:'graph_failure',failureCode:'output_too_large',safeMessage:'Workflow context exceeds the safe checkpoint state limit'});assert.ok(checkpointSizes.every(size=>size<1_000_000));assert.equal([...providerCalls.values()].reduce((a,b)=>a+b,0),4);assert.deepEqual(await admit(state.frontier),result);assert.equal([...providerCalls.values()].reduce((a,b)=>a+b,0),4);assert.doesNotMatch(JSON.stringify(result),/gateway|temporarily unavailable/i)});
+
+test("Condition Join rejects a stale, duplicated or missing reviewer activation after checkpoint restart", async () => {
+ const reviewerIds=["review-a","review-b","review-c"];
+ const agent=id=>({id,blockType:"agent",blockVersion:1,config:{agentId:id}});
+ const edge=(source,target,sourcePort="out")=>({source,target,sourcePort,targetPort:"in"});
+ const plan={planVersion:2,entryNodeId:"draft",terminalNodeId:"finish",maxStepExecutions:10,
+  nodes:[agent("draft"),...reviewerIds.map(agent),{id:"join",blockType:"join",blockVersion:1,config:{}},
+   {id:"decision",blockType:"condition",blockVersion:2,config:{evaluatorVersion:1,mode:"advanced",inputSource:"join",
+    expression:'inputs.count(r, r.value.verdict == "agree") >= 2'}},agent("finish")],
+  edges:[...reviewerIds.map(id=>edge("draft",id)),...reviewerIds.map(id=>edge(id,"join")),edge("join","decision"),
+   edge("decision","finish","true"),edge("decision","finish","false")]};
+ for(const corruption of ["stale","duplicate","missing"]) {
+  class Checkpoints extends MemorySaver {
+   damaged=false;
+   async getTuple(config) {
+    const tuple=await super.getTuple(config);
+    const outputs=tuple?.checkpoint.channel_values.outputs;
+    if(!this.damaged||!outputs?.some(item=>item.nodeId==="review-c"))return tuple;
+    const current=structuredClone(tuple);
+    const records=current.checkpoint.channel_values.outputs;
+    const altered=records.find(item=>item.nodeId==="review-c");
+    if(corruption==="stale")altered.round.activationId="previous-round";
+    if(corruption==="duplicate")altered.activationId=records.find(item=>item.nodeId==="review-b").activationId;
+    if(corruption==="missing")current.checkpoint.channel_values.outputs=records.filter(item=>item!==altered);
+    return current;
+   }
+  }
+  const saver=new Checkpoints();
+  const calls=[];
+  const execute=async node=>{calls.push(node.id);return node.id==="draft"?"audit":'{"verdict":"agree"}';};
+  const config={configurable:{thread_id:corruption},interruptBefore:["draft",...reviewerIds,"join"]};
+  const graph=compileGenericStateGraph(plan,execute,saver);
+  await graph.invoke({initialInput:"request",outputs:[],executions:0},config);
+  await graph.invoke(null,config);
+  await graph.invoke(null,config);
+  assert.deepEqual((await graph.getState(config)).next,["join"]);
+  saver.damaged=true;
+  const restarted=compileGenericStateGraph(plan,execute,saver);
+  await assert.rejects(restarted.invoke(null,{configurable:config.configurable}),/join_round_invalid/);
+  assert.deepEqual(calls.sort(),["draft",...reviewerIds]);
+ }
+});
+
+test("a pending parallel node keeps admitted sibling callbacks alive through the graph turn",async()=>{
+ const agent=id=>({id,blockType:"agent",blockVersion:1,config:{agentId:id}});
+ const edge=(source,target)=>({source,sourcePort:"out",target,targetPort:"in"});
+ const plan={planVersion:2,entryNodeId:"draft",terminalNodeId:"finish",maxStepExecutions:8,
+  nodes:[agent("draft"),agent("left"),agent("right"),{id:"join",blockType:"join",blockVersion:1,config:{}},agent("finish")],
+  edges:[edge("draft","left"),edge("draft","right"),edge("left","join"),edge("right","join"),edge("join","finish")]};
+ const fixture=gatewayFixture();
+ const runId=crypto.randomUUID();
+ const request={protocolVersion:"adt-runtime-v1",capability:"langgraph:graph",requestId:"parallel-callbacks",
+  runId,initialInput:"request",plan,checkpointGateway:{url:"https://adt.example/checkpoints",authority:"c".repeat(32)},
+  nodeGateway:{url:"https://adt.example/nodes"}};
+ let siblingPersisted=false;
+ const fetcher=async(url,init)=>{
+  const body=JSON.parse(init.body);
+  if(String(url).endsWith("/nodes")){
+   if(body.nodeId==="left")return Response.json({state:"pending",retryAfterMs:1000});
+   if(body.nodeId==="right"){
+    await new Promise(resolve=>setTimeout(resolve,35));
+    siblingPersisted=true;
+   }
+  }
+  return fixture.fetcher(url,init);
+ };
+ const inspect=()=>advanceGenericGraph(request,fetcher);
+ const admit=frontier=>advanceGenericGraph({...request,nodeGateway:{...request.nodeGateway,
+  authorities:frontier.map(item=>({...item,authority:"n".repeat(32),workflowGeneration:1,iteration:1,attempt:1}))}},fetcher);
+ await admit((await inspect()).frontier);
+ const pending=await admit((await inspect()).frontier);
+ assert.equal(pending.state,"pending");
+ assert.equal(siblingPersisted,true);
+ assert.equal(fixture.providerCalls.get("right"),1);
+});

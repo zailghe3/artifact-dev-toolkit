@@ -45,6 +45,7 @@ docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_restore
 docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_coordinator
 docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_conversations
 docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_interactions
+docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_conditions
 docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_advisor
 docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_advisor_lifecycle
 docker exec "$vector_container" psql -U adt_bootstrap -d adt -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION vector'
@@ -70,7 +71,8 @@ ADT_TEST_POSTGRES_CONTAINER="$container" \
 ADT_TEST_POSTGRES_URL="postgresql://adt_runtime:disposable-app-test-password@$endpoint/adt" \
 ADT_TEST_POSTGRES_RESTORE_URL="postgresql://adt_runtime:disposable-app-test-password@$endpoint/adt_restore" \
   node --test test/integration/postgres-runtime-integration.test.mjs test/integration/conversation-postgres.test.mjs \
-    test/integration/workflow-interactions-postgres.test.mjs test/integration/advisor-improvement-postgres.test.mjs \
+    test/integration/workflow-interactions-postgres.test.mjs test/integration/workflow-conditions-postgres.test.mjs \
+    test/integration/advisor-improvement-postgres.test.mjs \
     test/integration/advisor-lifecycle-postgres.test.mjs test/integration/application-configuration-postgres.test.mjs
 
 ADT_TEST_FILES_POSTGRES_URL="postgresql://adt_runtime:disposable-app-test-password@$endpoint/adt_files" \

@@ -29,6 +29,7 @@ export const workflowOperationDiagnosticSchema = z.object({
   "github_pull_request_permission_denied","github_pull_request_not_found","github_pull_request_conflict","github_pull_request_rate_limited",
   "github_pull_request_temporarily_unavailable","github_pull_request_malformed_response"]).optional(),
  outcome:z.enum(["not_started","failed","completed","unconfirmed"]).optional(),
+ schemaDigest:z.string().regex(/^[a-f0-9]{64}$/).optional(),
  transport:transport.optional(),execution:executionFailureEvidenceSchema.optional(),runner:runner.optional(),runnerRequest:runnerRequest.optional(),
 }).strict();
 export type WorkflowOperationDiagnostic=z.infer<typeof workflowOperationDiagnosticSchema>;

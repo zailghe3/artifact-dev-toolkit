@@ -13,7 +13,7 @@ export function guidedImplementationPlan(run: WorkflowRun) {
   const agent = agents[0], publication = publications[0];
   if (agents.length !== 1 || Object.keys(managed).length !== 1 || publications.length !== 1 ||
       agent.blockType !== "agent" || publication.blockType !== "publish-github-pr" || publication.config.sourceNodeId !== agent.id ||
-      (agent.blockVersion === 3 || agent.blockVersion === 4) && agent.config.conversation) throw Error("proposal_continuation_unavailable");
+      (agent.blockVersion === 3 || agent.blockVersion === 4 || agent.blockVersion === 5) && agent.config.conversation) throw Error("proposal_continuation_unavailable");
   const definition = run.agentSnapshots[agent.config.agentId];
   const options = codexRunnerOptionsSchema.parse(definition?.adapterOptions);
   if (!options.managedGit || run.connectionSnapshots[definition.connectionKey]?.adapter !== "codex-runner") throw Error("proposal_continuation_unavailable");

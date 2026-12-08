@@ -27,7 +27,7 @@
 ## 3. Workflow definitions
 
 - Current Workflow definitions use the canonical v2 semantic graph.
-- Supported semantic behaviour includes Agent execution, deterministic routing, parallel fan-out/Join, human interactions, Display Output, reusable Workflow composition, bounded cycles, Knowledge Proposals, and explicit managed GitHub publication.
+- Supported semantic behaviour includes Agent execution, deterministic routing, parallel fan-out/Join, human interactions, Select Output, Display Output, reusable Workflow composition, bounded cycles, Knowledge Proposals, and explicit managed GitHub publication.
 - Unsupported block contracts, invalid topology, unresolved references, or exceeded execution bounds fail closed before execution.
 - Reusable Workflows expand into the parent run rather than creating independent child runs.
 - Composition is bounded and rejects missing, cyclic, unexposed, or unsupported dependencies.
@@ -39,6 +39,17 @@
 - Authoring/import helpers may transfer safe Workflow semantics and presentation data, but never persist automatically or bypass normal validation.
 - Imported drafts cannot overwrite an existing Workflow without going through normal identity and persistence rules.
 - Clipboard/authoring formats are documented in [Workflow text authoring](../docs/workflow-text-authoring.md).
+
+### Deterministic routing and structured Agent output
+
+- Condition v1 keeps its original text predicate. Authors can explicitly upgrade a block to Condition v2.
+- Condition v2 uses a typed comparison or Boolean expression. It passes incoming text unchanged to exactly one route. Evaluation errors follow the explicitly configured error route or fail the Run.
+- A Condition can read parsed current input, verified results from an immediately preceding Join, and expressly selected context. Join identities and round membership come from execution evidence.
+- A Condition's logical visit count starts at one and advances on actual graph cycles. Retries and replay preserve the count and committed decision.
+- Agent blocks can opt into JSON Schema validation of their final response. Invalid JSON and schema mismatches fail the Agent activation before its output becomes available downstream.
+- Select Output passes the exact output of a structurally preceding publishing Agent in the current Run. A cyclic Agent can explicitly select its own earlier published output as reference context.
+- The editor can test a Condition with supplied sample data using the production evaluator. A test creates no Run or provider call.
+- See [Condition and structured output authoring](../docs/workflow-conditions.md) for syntax, limits, and the reusable quality-review example.
 
 ## 4. Run snapshots, handoff, and context
 

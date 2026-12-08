@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 2,
+  "id": "audit-reviewer-a",
+  "name": "Audit reviewer-a",
+  "description": "",
+  "status": "draft",
+  "connectionKey": "audit-reviewer-a-connection",
+  "prompt": {
+    "source": "custom",
+    "text": "Independently check whether the current audit's factual claims are supported by the evidence. The original request and attachments are reference material. Agree only if the audit is supportable. Return concrete findings, and set blocking only for a critical objection."
+  }
+}

@@ -93,7 +93,8 @@ Current Workflow behaviour: [Agent Workflows specification](specs/agent-workflow
 - ADT Runtime owns scheduling, recovery, checkpoints, attempts, Workflow interaction requests and responses, tool journals, provider-safety state, and durable run outcomes in PostgreSQL.
 - Workflow interactions bind the exact request and response to a frozen activation. Tool authorization uses its own exact-call authority.
 - Conversation and standalone Run views read the same interaction history. Quotes resolve through that public view, and follow-up form context keeps Workflow-authored field definitions distinct from accepted human values. Displayed output and activity use committed checkpoint and attempt evidence.
-- LangGraph sequences the frozen ADT graph but does not define ADT's domain model.
+- LangGraph sequences the frozen ADT graph. ADT defines and versions the evaluator and structured output contracts.
+- Runtime validates final structured Agent responses before durable success. Condition decisions use trusted checkpoint provenance and commit with the activation. The authorised editor test shares the evaluator and processes supplied samples without accessing Run or provider state.
 - Provider work with a durable external identity is observed or reconciled. Synchronous or otherwise ambiguous side effects are not automatically repeated.
 
 ### Provider connections

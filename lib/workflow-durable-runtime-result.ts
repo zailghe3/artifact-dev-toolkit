@@ -71,7 +71,7 @@ function parseResult(value: unknown): LangGraphAdvanceResult | undefined {
   for (const key of ["outputText", "interruptId", "nodeId", "activationId", "message", "text", "safeMessage"] as const) if (result[key] !== undefined && typeof result[key] !== "string") return;
   if (typeof result.outputText === "string" && encoder.encode(result.outputText).byteLength > 262_144 || typeof result.safeMessage === "string" && encoder.encode(result.safeMessage).byteLength > MAX_SAFE_MESSAGE_BYTES) return;
   if (result.frontier !== undefined && (!Array.isArray(result.frontier) || result.frontier.length > 3 || !result.frontier.every(item => {const entry=record(item);return Boolean(entry && exact(entry,["nodeId","activationId"]) && identifier(entry.nodeId) && identifier(entry.activationId));}))) return;
-  if (result.failureCode !== undefined && !["output_too_large", "configuration_invalid"].includes(String(result.failureCode)) || result.retryAfterMs !== undefined && !integer(result.retryAfterMs, 1_000, 900_000)) return;
+  if (result.failureCode !== undefined && !["output_too_large", "configuration_invalid", "condition_evaluation_failed", "structured_output_invalid_json", "structured_output_schema_mismatch", "structured_output_limit"].includes(String(result.failureCode)) || result.retryAfterMs !== undefined && !integer(result.retryAfterMs, 1_000, 900_000)) return;
   if (result.agentFailure !== undefined && (result.state !== "failed" || !agentFailureEvidenceSchema.safeParse(result.agentFailure).success)) return;
   return result as LangGraphAdvanceResult;
 }

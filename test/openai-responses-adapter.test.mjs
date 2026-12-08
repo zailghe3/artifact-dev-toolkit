@@ -96,3 +96,16 @@ test("Responses sends native input_image only to a compatible model", async () =
   { type: "input_image", detail: "auto", image_url: "data:image/jpeg;base64,AQID" },
  ] }]);
 });
+
+test("OpenAI Responses sends compatible strict schema formatting alongside verbosity",async()=>{
+ const outputSchema={type:"object",properties:{accepted:{type:"boolean"}},required:["accepted"],additionalProperties:false};
+ const text='{"accepted":true}';
+ const {adapter,call}=invocation(async(_url,init)=>{
+  const body=JSON.parse(init.body);
+  assert.deepEqual(body.text,{verbosity:"low",format:{type:"json_schema",name:"workflow_output",strict:true,schema:outputSchema}});
+  return json(completed("resp_json",text));
+ },{verbosity:"low"});
+ call.connection.defaultModel="gpt-4.1";
+ call.outputSchema=outputSchema;
+ assert.equal((await adapter.start(call)).outputText,text);
+});
