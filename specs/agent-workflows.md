@@ -44,7 +44,7 @@
 
 - Condition v1 keeps its original text predicate. Authors can explicitly upgrade a block to Condition v2.
 - Condition v2 uses a typed comparison or Boolean expression. It passes incoming text unchanged to exactly one route. Evaluation errors follow the explicitly configured error route or fail the Run.
-- A Condition can read parsed current input, verified results from an immediately preceding Join, and expressly selected context. Join identities and round membership come from execution evidence.
+- A Condition can read parsed current input, verified results from an immediately preceding Join, and expressly selected context. Runtime verifies round membership using scoped execution identities. A Condition sees local authored branch IDs consistently in standalone and reusable Workflows.
 - A Condition's logical visit count starts at one and advances on actual graph cycles. Retries and replay preserve the count and committed decision.
 - Agent blocks can opt into JSON Schema validation of their final response. Invalid JSON and schema mismatches fail the Agent activation before its output becomes available downstream.
 - Select Output passes the exact output of a structurally preceding publishing Agent in the current Run. A cyclic Agent can explicitly select its own earlier published output as reference context.

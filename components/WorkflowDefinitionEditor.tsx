@@ -1,6 +1,6 @@
 "use client";
 import { WorkflowAgentOutputEditor, WorkflowConditionEditor } from "./WorkflowConditionEditor";
-import { DEFAULT_CONDITION_V2 } from "../adt-runtime/src/workflow-condition.ts";
+import { compareConditionSourceIds, DEFAULT_CONDITION_V2 } from "../adt-runtime/src/workflow-condition.ts";
 import { WorkflowConversationAgentSettings } from "./WorkflowConversationAgentSettings";
 import {WorkflowAgentToolRestrictions} from "@/components/WorkflowAgentToolRestrictions";
 import {FormActions,Panel,buttonStyles} from "@/components/Ui";
@@ -315,7 +315,7 @@ function V2Editor({agents,reusableWorkflows=[],initial,fileSha,initialLayout,aut
    config={node.data.config as Record<string,unknown>} onChange={config=>changeBlockConfig(node.id,config)}
    sources={contextSources(node.id).map(source=>({id:source.id,label:String(source.data.label)}))}
    joinSources={edges.filter(edge=>edges.some(next=>next.source===edge.target&&next.target===node.id)&&nodes.some(item=>item.id===edge.target&&item.type==="join"))
-    .map(edge=>edge.source).sort((a,b)=>a.localeCompare(b))}/>:node.type==="select-output"?<label>Published Agent output
+    .map(edge=>edge.source).sort(compareConditionSourceIds)}/>:node.type==="select-output"?<label>Published Agent output
    <select className="adt-field" value={String((node.data.config as {sourceNodeId?:string}).sourceNodeId??"")}
     onChange={event=>changeBlockConfig(node.id,{sourceNodeId:event.target.value})}>
     <option value="">Select an output</option>{contextSources(node.id).map(source=><option key={source.id} value={source.id}>{String(source.data.label)} ({source.id})</option>)}

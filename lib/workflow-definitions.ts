@@ -253,6 +253,24 @@ export function composeVersionedWorkflowV2(root:VersionedWorkflowDefinition,vers
   for(const edge of workflow.edges){const source=replacements.get(edge.source)?.terminal??(path.length?provenance.find(item=>item.workflowId===workflow.id&&item.semanticNodeId===edge.source&&JSON.stringify(item.invocationPath)===JSON.stringify(path))!.executionNodeId:edge.source),target=replacements.get(edge.target)?.entry??(path.length?provenance.find(item=>item.workflowId===workflow.id&&item.semanticNodeId===edge.target&&JSON.stringify(item.invocationPath)===JSON.stringify(path))!.executionNodeId:edge.target),key=pathKey([...path.flatMap(item=>[item.workflowId,item.invocationNodeId]),workflow.id,edge.id]),edgeId=path.length?claim("e",scopedId("e",[key]),key):claim("e",edge.id,key);edges.push({...edge,id:edgeId,source,target})}return{...workflow,id:rootWorkflow.id,exposableAsBlock:rootWorkflow.exposableAsBlock,nodes,edges,limits:rootWorkflow.limits}};
  const workflow=expand(rootWorkflow,[],[rootWorkflow.id]);if(workflow.nodes.length>MAX_WORKFLOW_STEPS||workflow.edges.length>MAX_STEP_EXECUTIONS)throw new Error("subworkflow_expansion_too_large");const outgoing=new Set(workflow.edges.map(edge=>edge.source)),terminal=workflow.nodes.find(node=>!outgoing.has(node.id));if(!terminal||!executionTerminals.has(terminal.blockType)||workflow.nodes.some(node=>node.blockType==="subworkflow"))throw new Error("unsupported_workflow_topology:invalid_composite_terminal");return{workflow:workflowDefinitionV2Schema.parse(workflow),composition:workflowCompositionSnapshotSchema.parse({snapshotVersion:1,dependencies:[...used.values()].sort((a,b)=>a.workflowId.localeCompare(b.workflowId)),nodes:provenance})};
 }
+/** Map each structured Join branch to the local block connected to that Join in Git. */
+export function workflowJoinSourceAliases(plan:GenericWorkflowExecutionPlan, composition:WorkflowCompositionSnapshot) {
+ const provenance = new Map(composition.nodes.map(node=>[node.executionNodeId,node]));
+ const joins = new Set(plan.nodes.flatMap(node=>node.blockType==="condition"&&node.blockVersion===2&&node.config.inputSource==="join"
+  ? plan.edges.filter(edge=>edge.target===node.id).map(edge=>edge.source) : []));
+ return Object.fromEntries(plan.edges.filter(edge=>joins.has(edge.target)).map(edge=>{
+  const join = provenance.get(edge.target);
+  const branch = provenance.get(edge.source);
+  if (!join || !branch || join.invocationPath.some(({workflowId,invocationNodeId},index)=>{
+   const segment=branch.invocationPath[index];
+   return segment?.workflowId!==workflowId || segment.invocationNodeId!==invocationNodeId;
+  })) throw new Error("unsupported_workflow_topology");
+  // A one-block reusable Workflow may itself be a direct parallel branch.
+  const invocation = branch.invocationPath[join.invocationPath.length];
+  return [edge.source,invocation?.invocationNodeId ?? branch.semanticNodeId];
+ }));
+}
+
 export function composeWorkflowV2(root:WorkflowDefinitionV2,dependencies:ReadonlyMap<string,WorkflowDefinitionV2>):WorkflowDefinitionV2{return composeVersionedWorkflowV2({definition:root,fileSha:"root"},[{definition:root,fileSha:"root"},...[...dependencies.values()].map(definition=>({definition,fileSha:`revision-${definition.id}`}))]).workflow}
 export function validateAndComposeWorkflow(workflow:WorkflowDefinition,definitions:readonly WorkflowDefinition[]){return composeVersionedWorkflowV2({definition:workflow,fileSha:"validation"},definitions.map(definition=>({definition,fileSha:`validation-${definition.id}`}))).workflow}
 

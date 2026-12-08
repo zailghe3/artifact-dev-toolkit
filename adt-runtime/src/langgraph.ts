@@ -142,8 +142,9 @@ const genericNode=z.union([
 ]);
 const genericEdge=z.object({source:bounded,sourcePort:bounded,target:bounded,targetPort:bounded}).strict();
 const exactAuthority=z.object({authority:z.string().min(32).max(4096),nodeId:bounded,activationId:bounded,workflowGeneration:z.number().int().positive(),iteration:z.number().int().positive(),attempt:z.number().int().positive()}).strict();
+const graphNodeAliases=z.record(bounded,bounded).refine(value=>Object.keys(value).length<=32);
 export const graphExecutionSchema=z.object({protocolVersion:z.literal("adt-runtime-v1"),capability:z.literal(LANGGRAPH_GRAPH_CAPABILITY),requestId:bounded,runId:z.string().uuid(),initialInput:z.string().max(262_144),originalInput:z.string().max(262_144).optional(),
- nodeAliases:z.record(bounded,bounded).refine(value=>Object.keys(value).length<=32).optional(),plan:z.object({planVersion:z.literal(2),agentExecutionContract:z.literal(1).optional(),nodes:z.array(genericNode).min(1).max(32),edges:z.array(genericEdge).max(128),entryNodeId:bounded,terminalNodeId:bounded,maxStepExecutions:z.number().int().min(1).max(128)}).strict(),checkpointGateway:z.object({url:z.string().url().max(2048),authority:z.string().min(32).max(4096)}).strict(),interactionResume:z.object({interruptId:bounded,activationId:bounded,response:interactionResponseSchema}).strict().optional(),approvalResume:z.object({requestId:bounded,interruptId:bounded,approved:z.literal(true)}).strict().optional(),nodeGateway:z.union([z.object({url:z.string().url().max(2048)}).strict(),z.object({url:z.string().url().max(2048),authorities:z.array(exactAuthority).min(1).max(MAX_GRAPH_FRONTIER)}).strict()])}).strict();
+ nodeAliases:graphNodeAliases.optional(),joinSourceAliases:graphNodeAliases.optional(),plan:z.object({planVersion:z.literal(2),agentExecutionContract:z.literal(1).optional(),nodes:z.array(genericNode).min(1).max(32),edges:z.array(genericEdge).max(128),entryNodeId:bounded,terminalNodeId:bounded,maxStepExecutions:z.number().int().min(1).max(128)}).strict(),checkpointGateway:z.object({url:z.string().url().max(2048),authority:z.string().min(32).max(4096)}).strict(),interactionResume:z.object({interruptId:bounded,activationId:bounded,response:interactionResponseSchema}).strict().optional(),approvalResume:z.object({requestId:bounded,interruptId:bounded,approved:z.literal(true)}).strict().optional(),nodeGateway:z.union([z.object({url:z.string().url().max(2048)}).strict(),z.object({url:z.string().url().max(2048),authorities:z.array(exactAuthority).min(1).max(MAX_GRAPH_FRONTIER)}).strict()])}).strict();
 export type GraphExecutionRequest=z.infer<typeof graphExecutionSchema>;
 type SourceActivation = {nodeId:string;activationId:string};
 type ConditionEvidence = {
@@ -277,6 +278,7 @@ export function compileGenericStateGraph(
   checkpointer?: BaseCheckpointSaver,
   recordKnowledge?: RecordKnowledge,
   nodeAliases: Readonly<Record<string,string>> = {},
+  joinSourceAliases: Readonly<Record<string,string>> = nodeAliases,
 ) {
   const byId = new Map(plan.nodes.map(node => [node.id, node]));
   if (byId.size !== plan.nodes.length || !byId.has(plan.entryNodeId) || !byId.has(plan.terminalNodeId))
@@ -354,13 +356,22 @@ export function compileGenericStateGraph(
         let route: string;
         try {
           if (input === undefined) throw new WorkflowDataError("context_unavailable");
+          const joinSources = upstream.joinSources?.map(source => source.nodeId);
+          if (node.config.inputSource === "join") {
+            const joinId = plan.edges.find(edge=>edge.target===node.id)?.source;
+            const expectedSources = plan.edges.filter(edge=>edge.target===joinId).map(edge=>edge.source);
+            if (upstream.nodeId!==joinId || upstream.sequence!==state.executions ||
+              !joinSources || joinSources.length!==expectedSources.length ||
+              new Set(upstream.joinSources?.map(source=>source.activationId)).size!==expectedSources.length ||
+              expectedSources.some(source=>!joinSources.includes(source))) throw new WorkflowDataError("invalid_join");
+          }
           const alias = (id:string) => Object.hasOwn(nodeAliases,id) ? nodeAliases[id] : id;
           condition.result = evaluateConditionV2(
             {...node.config,includeNodeOutputs:node.config.includeNodeOutputs?.map(alias)}, {
               input, iteration, initialInput:state.originalInput ?? state.initialInput,
-              joinSources:upstream.joinSources?.map(source => source.nodeId),
+              joinSources,
               outputs:Object.fromEntries(selected.map(record => [alias(record.nodeId),record.output!])),
-            });
+            },joinSourceAliases);
 
           route = condition.result ? "true" : "false";
         } catch (error) {
@@ -501,7 +512,7 @@ export async function advanceGenericGraph(request: GraphExecutionRequest, fetche
     void callback.then(remove,remove);
     return callback;
   };
-  const graph = compileGenericStateGraph(parsed.plan, execute, saver, recordKnowledge, parsed.nodeAliases);
+  const graph = compileGenericStateGraph(parsed.plan, execute, saver, recordKnowledge, parsed.nodeAliases, parsed.joinSourceAliases);
   const agentNames = new Set(parsed.plan.nodes.filter(node => node.blockType === "agent" || node.blockType === "publish-github-pr").map(node => node.id));
   const executionLimit = { state: "execution_limit" as const, safeMessage: "The workflow execution limit was reached." };
   try {

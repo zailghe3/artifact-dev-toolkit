@@ -1,4 +1,4 @@
-import { agentOutputFailure, withAgentOutputInstructions, workflowAgentOutput } from "./workflow-agent-output.ts";
+import { agentOutputFailure, InvalidWorkflowAgentPlan, withAgentOutputInstructions, workflowAgentOutput } from "./workflow-agent-output.ts";
 import { ToolPermissionStore } from "./tool-permission-store.ts";
 import type { PostgresWorkflowDatabase } from "../adt-runtime/src/workflow-database.ts";
 import { executionSettings, narrowedRunTools } from "./conversation-execution.ts";
@@ -39,7 +39,7 @@ export async function executeJournaledWorkflowAgent(input:{env:import("./workflo
  assertRunExecutionPolicy(detail.run);
  if(detail.run.cancelRequestedAt||["cancelled","cancelling"].includes(detail.run.status))return{state:"cancelled" as const};
  if(input.attempt.status==="succeeded")return{state:"completed" as const,outputText:input.attempt.outputText??""};
- if(!detail.run.executionPlan||!("agentExecutionContract" in detail.run.executionPlan)||detail.run.executionPlan.agentExecutionContract!==1){await storage.recordGraphFailure(scope.runId,"configuration_invalid","This historical tool execution contract requires cutover. Cancel the old run and launch a new frozen run.");return{state:"failed" as const,safeMessage:"Historical tool execution requires explicit cutover."}}
+ if(!detail.run.executionPlan||!("planVersion" in detail.run.executionPlan)||detail.run.executionPlan.planVersion!==2||detail.run.executionPlan.agentExecutionContract!==1){await storage.recordGraphFailure(scope.runId,"configuration_invalid","This historical tool execution contract requires cutover. Cancel the old run and launch a new frozen run.");return{state:"failed" as const,safeMessage:"Historical tool execution requires explicit cutover."}}
  let attempt=input.attempt,initialize=false;
  if(attempt.status==="pending"){const claim=await storage.claimGraphNode(scope.runId,scope.nodeId,input.inputText,scope.activationId);attempt=claim.attempt;initialize=claim.claimed}
  if(attempt.status==="succeeded")return{state:"completed" as const,outputText:attempt.outputText??""};
@@ -59,7 +59,12 @@ export async function executeJournaledWorkflowAgent(input:{env:import("./workflo
     outcome:recovery?"unconfirmed":"not_started",execution:evidence.execution}}:{})});
   return reportFailure(category,safeMessage,agentFailureEvidence({category,safeMessage,...evidence}));
  };
- const outputContract=workflowAgentOutput(detail.run,scope.nodeId);
+ let outputContract: ReturnType<typeof workflowAgentOutput>;
+ try { outputContract=workflowAgentOutput(detail.run,scope.nodeId); }
+ catch (error) {
+  if (!(error instanceof InvalidWorkflowAgentPlan)) throw error;
+  return failAttempt({category:error.category,safeMessage:error.safeMessage,cause:"agent_snapshot_invalid"},false);
+ }
  const finishOutput=async(outputText:string)=>{
   const failure=agentOutputFailure(outputContract,outputText);
   if(failure){

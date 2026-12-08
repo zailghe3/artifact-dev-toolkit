@@ -275,16 +275,24 @@ export const conditionSampleSchema = z.object({
 }).strict();
 type ConditionSample = z.infer<typeof conditionSampleSchema>;
 
-function joinInputs(input: string, sources: string[] | undefined): Data[] {
+export function compareConditionSourceIds(left: string, right: string) {
+  return left < right ? -1 : Number(left > right);
+}
+
+function joinInputs(input: string, sources: string[] | undefined, aliases: Readonly<Record<string,string>>): Data[] {
   if (!sources || new Set(sources).size !== sources.length) throw new WorkflowDataError("invalid_join");
   const envelope = parseWorkflowJson(input);
   if (!envelope || typeof envelope !== "object" || Array.isArray(envelope) || Object.keys(envelope).length !== 1 ||
     !Array.isArray(envelope.inputs) || envelope.inputs.length !== sources.length) throw new WorkflowDataError("invalid_join");
-  return envelope.inputs.map((item, index) => {
+  const outputs = envelope.inputs.map((item, index) => {
     if (!item || typeof item !== "object" || Array.isArray(item) || Object.keys(item).length !== 2 ||
       item.sourceNodeId !== sources[index] || typeof item.output !== "string") throw new WorkflowDataError("invalid_join");
-    return { sourceNodeId: sources[index], value: parseWorkflowJson(item.output) };
+    return item.output;
   });
+  const authoredIds = sources.map(source => Object.hasOwn(aliases,source) ? aliases[source] : source);
+  if (new Set(authoredIds).size !== authoredIds.length) throw new WorkflowDataError("invalid_join");
+  return authoredIds.map((sourceNodeId,index) => ({sourceNodeId,value:parseWorkflowJson(outputs[index])}))
+    .sort((left,right) => compareConditionSourceIds(left.sourceNodeId,right.sourceNodeId));
 }
 
 function compare(config: Extract<ConditionV2Config,{mode:"simple"}>, input: Value) {
@@ -310,7 +318,7 @@ function compare(config: Extract<ConditionV2Config,{mode:"simple"}>, input: Valu
   }
 }
 
-export function evaluateConditionV2(config: ConditionV2Config, sample: ConditionSample): boolean {
+export function evaluateConditionV2(config: ConditionV2Config, sample: ConditionSample, joinSourceAliases: Readonly<Record<string,string>> = {}): boolean {
   const { input, initialInput, outputs, iteration, joinSources } = sample;
   const selected: Record<string, Data> = Object.create(null);
   const values = [input];
@@ -324,7 +332,7 @@ export function evaluateConditionV2(config: ConditionV2Config, sample: Condition
   if (values.reduce((bytes,value) => bytes + value.length,0) > DATA_LIMITS.bytes ||
     values.reduce((bytes,value) => bytes + utf8Length(value),0) > DATA_LIMITS.bytes) throw new WorkflowDataError("resource_limit");
   const json = config.inputSource === "json" ? parseWorkflowJson(input) : missing;
-  const inputs = config.inputSource === "join" ? joinInputs(input,joinSources) : missing;
+  const inputs = config.inputSource === "join" ? joinInputs(input,joinSources,joinSourceAliases) : missing;
   if (config.mode === "simple") return compare(config, config.inputSource === "text" ? input : config.inputSource === "json" ? json : inputs);
   const scope = Object.assign(Object.create(null) as Scope, {
     input, json, inputs, iteration, outputs:selected, run:{contextVersion:EVALUATOR_VERSION},

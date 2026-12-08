@@ -13,7 +13,7 @@ import { workflowLeases, WORKFLOW_HEARTBEAT_MS, WorkflowLeaseLost, type Workflow
 import { D1WorkflowRunStorage, type WorkflowD1Database } from "./workflow-d1-storage.ts";
 import { CheckpointStoreFailure, D1LangGraphCheckpointStore, type GraphNodeAuthorityScope } from "./langgraph-checkpoints.ts";
 import { type LangGraphAdvanceRequest } from "./adt-runtime-client.ts";
-import { projectExecutionPlanForRuntime } from "./workflow-definitions.ts";
+import { projectExecutionPlanForRuntime, workflowJoinSourceAliases } from "./workflow-definitions.ts";
 import { type D1ProviderCredentialVault } from "./provider-credential-vault.ts";
 import { type RunRepositoryContext, type WorkflowRun } from "./workflow-storage.ts";
 import { WorkflowInteractions } from "./workflow-interactions.ts";
@@ -195,6 +195,7 @@ export function createWorkflowCoordinator(options: WorkflowExecutionOptions) {
       runId: run.id, initialInput: run.initialInput + (knowledge?.text ?? ""), originalInput:run.initialInput,
       nodeAliases:run.compositionSnapshot && Object.fromEntries(run.compositionSnapshot.nodes
         .filter(node=>node.semanticNodeId!==node.executionNodeId).map(node=>[node.executionNodeId,node.semanticNodeId])),
+      joinSourceAliases:run.compositionSnapshot && workflowJoinSourceAliases(plan,run.compositionSnapshot),
       plan: plan as GraphExecutionRequest["plan"],
       checkpointGateway: { url: localGraphUrl + "checkpoint", authority: localAuthority },
       nodeGateway: { url: localGraphUrl + "agent" },

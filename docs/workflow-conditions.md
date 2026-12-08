@@ -34,7 +34,11 @@ Use `.size()` on lists, objects, or strings. String sizes count UTF-16 code unit
 | `iteration` | Logical visits to this Condition in this Run, starting at 1 |
 | `run.contextVersion` | Context contract version, currently `1` |
 
-Join input validates the exact ordered branch identities and parses each branch's output as JSON. Runtime checks the expected branch activations and a common fan-out activation before making the envelope available. The Condition retains the original Join output for downstream use. A configured variable can be unavailable on a specific path. Use `has` for guarded access.
+Runtime validates the Join envelope against the expected scoped branch IDs and the activations from the current fan-out. It then parses each branch's JSON output and exposes the local ID of the block connected to the Join as `inputs[].sourceNodeId`. If that block is a reusable Workflow, the ID is the authored ID of the reusable block in the Join's Workflow. Runtime sorts `inputs` by these authored IDs in ascending UTF-16 code unit order, which is also the order used by the editor's sample builder.
+
+Standalone and reusable invocations of the same Workflow can use the same source-specific expression. For example, `inputs.exists(r, r.sourceNodeId == "reviewer-a" && r.value.verdict == "agree")` reads the verdict from the authored `reviewer-a` branch. Identity comes from the frozen graph and its activation evidence. Any `sourceNodeId` inside the branch's JSON stays under `value`.
+
+The Condition retains the original Join output for downstream use. The envelope and execution evidence keep the scoped runtime IDs, and the evidence also retains each branch's activation ID. Repeated invocations have separate provenance. A configured variable can be unavailable on a specific path. Use `has` for guarded access.
 
 The **Test expression** panel accepts text or JSON, a sample Join envelope, original input, selected Agent outputs, and an iteration. **Load majority voting example** fills the sample and the expression draft. The test requires repository access and uses the production evaluator with supplied data. It does not store samples or start a Run.
 

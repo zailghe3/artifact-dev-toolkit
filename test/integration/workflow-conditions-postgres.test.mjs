@@ -8,7 +8,7 @@ import { initializeRuntimeDatabase, runtimePostgresPool } from "../../adt-runtim
 import { createRuntimeServer } from "../../adt-runtime/dist/server.js";
 import { createRuntimeApplication } from "../../adt-runtime/dist/workflow-application.js";
 import { recordManagementNonce } from "../../adt-runtime/dist/operational-settings.js";
-import { agentDefinitionSchema, compileWorkflowV2ExecutionPlan } from "../../lib/workflow-definitions.ts";
+import { agentDefinitionSchema, compileWorkflowV2ExecutionPlan, composeVersionedWorkflowV2 } from "../../lib/workflow-definitions.ts";
 import { newLangGraphWorkflowRun } from "../../lib/workflow-storage.ts";
 import { runtimeControl } from "../../lib/runtime-service-client.ts";
 import { connection, context } from "../support/advisor-fixtures.mjs";
@@ -70,11 +70,12 @@ test("PostgreSQL coordinator executes the documented independent review loop", {
       const credentialSecretRef = await command("vault",{method:"create",arguments:[`disposable-review-key-${index}`]});
       return {...connection,key:agent.connectionKey,defaultModel:["gpt-5","gpt-4.1","gpt-5-mini","gpt-4o"][index],credentialSecretRef};
     }));
-    const start = async (exampleWorkflow=workflow)=>{
+    const start = async (exampleWorkflow=workflow, composed)=>{
       calls.length = 0;
-      const executionPlan = compileWorkflowV2ExecutionPlan(exampleWorkflow,agents);
+      const executionPlan = compileWorkflowV2ExecutionPlan(composed?.workflow ?? exampleWorkflow,agents);
       const snapshot = newLangGraphWorkflowRun({id:crypto.randomUUID(),workflow:exampleWorkflow,revision:"condition-example",
-        executionPlan,agents,connections,initialInput:original,repositoryContext:context,executionPolicy:exampleWorkflow.executionPolicy});
+        executionPlan,compositionSnapshot:composed?.composition,agents,connections,initialInput:original,
+        repositoryContext:context,executionPolicy:exampleWorkflow.executionPolicy});
       const response = await command("runs.launch",{snapshot,interactionVersion:1,conditionVersion:1});
       return response.runId ?? response.run.id;
     };
@@ -195,6 +196,96 @@ test("PostgreSQL coordinator executes the documented independent review loop", {
         assert.equal(calls.length,4);
       }
     });
+    await t.test("the same authored reviewer IDs and order apply standalone and in repeated nested Workflows",async ()=>{
+      const review=structuredClone(workflow);
+      review.exposableAsBlock=true;
+      const decision=review.nodes.find(node=>node.id==="majority");
+      decision.config.expression=`
+        inputs.size() == 3 &&
+        inputs[0].sourceNodeId == "reviewer-a" &&
+        inputs[1].sourceNodeId == "reviewer-b" &&
+        inputs[2].sourceNodeId == "reviewer-c" &&
+        inputs.exists(r, r.sourceNodeId == "reviewer-a" && r.value.verdict == "agree") &&
+        inputs.count(r, r.value.verdict == "agree") >= 2 &&
+        !inputs.exists(r, r.value.blocking)`;
+      // Permit a model-provided claim as data so the test can demonstrate that it grants no identity.
+      review.nodes.find(node=>node.id==="reviewer-b").config.output.schema.properties.sourceNodeId={type:"string"};
+      policy=(role,round)=>{
+        const selected=round%2===1 ? role!=="reviewer-a" : role!=="reviewer-c";
+        const verdict=vote(selected?"agree":"disagree");
+        return role==="reviewer-b"?JSON.stringify({...JSON.parse(verdict),sourceNodeId:"reviewer-a"}):verdict;
+      };
+
+      const standalone=await start(review);
+      assert.equal((await wait(standalone,status("succeeded"))).run.finalOutput,audit(2));
+      assert.equal(calls.length,8);
+      const standaloneDecisions=await conditionActivity(standalone);
+      assert.deepEqual(standaloneDecisions.map(item=>[item.route,item.condition.iteration]),[["false",1],["true",2]]);
+      assert.deepEqual(standaloneDecisions[0].condition.sources.slice(1).map(source=>source.nodeId),reviewerRoles);
+
+      const reusable=(id,name,nodes,edges)=>({...workflow,id,name,exposableAsBlock:true,nodes,edges});
+      const subworkflow=(id,workflowId)=>({id,blockType:"subworkflow",blockVersion:1,config:{workflowId}});
+      const wrapper=reusable("review-wrapper","Review wrapper",[subworkflow("inner-review",review.id)],[]);
+      const parent=reusable("compare-reviews","Compare two reviews",
+        [subworkflow("first-review",wrapper.id),subworkflow("second-review",wrapper.id)],
+        [{id:"next-review",source:"first-review",target:"second-review"}]);
+      const composed=composeVersionedWorkflowV2({definition:parent,fileSha:"condition-example"},[
+        {definition:wrapper,fileSha:"wrapper-revision"},{definition:review,fileSha:"review-revision"},
+      ]);
+      const composedRun=await start(parent,composed);
+      assert.equal((await wait(composedRun,status("succeeded"))).run.finalOutput,audit(4));
+      assert.equal(calls.length,16);
+      const activities=[];
+      for (const [index,invocation] of ["first-review","second-review"].entries()) {
+        const instance=composed.composition.nodes.filter(node=>node.rootNodeId===invocation);
+        const executionId=local=>instance.find(node=>node.semanticNodeId===local).executionNodeId;
+        const expected=reviewerRoles.map(executionId).sort();
+        assert.equal(instance.find(node=>node.semanticNodeId==="majority").invocationPath.length,2);
+        const decisions=await conditionActivity(composedRun,executionId("majority"));
+        assert.deepEqual(decisions.map(item=>[item.route,item.condition.iteration]),[["false",1],["true",2]]);
+        for (const item of decisions) {
+          assert.equal(item.condition.sources[0].nodeId,executionId("reviews"));
+          assert.deepEqual(item.condition.sources.slice(1).map(source=>source.nodeId).sort(),expected);
+          activities.push(...item.condition.sources.map(source=>source.activationId));
+        }
+        const revision=calls.filter(call=>call.role==="primary")[index*2+1];
+        const feedback=JSON.parse(revision.input.split("\n\n--- Additional workflow context ---")[0]);
+        assert.deepEqual(feedback.inputs.map(input=>input.sourceNodeId).sort(),expected);
+        const spoof=feedback.inputs.find(input=>input.sourceNodeId===executionId("reviewer-b"));
+        assert.equal(JSON.parse(spoof.output).sourceNodeId,"reviewer-a");
+        assert.ok(revision.input.includes(audit(index*2+1)));
+      }
+      assert.equal(activities.length,16);
+      assert.equal(new Set(activities).size,16);
+    });
+
+    await t.test("reused single-block branches have distinct IDs in their parent Join",async ()=>{
+      const parent=structuredClone(workflow);
+      const repeatedBranches=["reviewer-b","reviewer-c"];
+      const reviewer=parent.nodes.find(node=>node.id==="reviewer-b");
+      const reusable={...workflow,id:"reusable-reviewer",name:"Reusable reviewer",exposableAsBlock:true,
+        nodes:[{...reviewer,id:"reviewer"}],edges:[]};
+      parent.nodes=parent.nodes.map(node=>repeatedBranches.includes(node.id)
+        ? {id:node.id,blockType:"subworkflow",blockVersion:1,config:{workflowId:reusable.id}} : node);
+      parent.nodes.find(node=>node.id==="majority").config.expression=
+        'inputs[0].sourceNodeId == "reviewer-a" && inputs[1].sourceNodeId == "reviewer-b" && '+
+        'inputs[2].sourceNodeId == "reviewer-c" && inputs.all(r, r.value.verdict == "agree")';
+      const composed=composeVersionedWorkflowV2({definition:parent,fileSha:"condition-example"},[
+        {definition:reusable,fileSha:"reusable-reviewer-revision"},
+      ]);
+      policy=voted(reviewerRoles);
+      const id=await start(parent,composed);
+      assert.equal((await wait(id,status("succeeded"))).run.finalOutput,audit(1));
+      assert.equal(calls.length,4);
+      assert.equal(calls.filter(call=>call.role==="reviewer-b").length,2);
+      const [decision]=await conditionActivity(id);
+      assert.equal(decision.route,"true");
+      const scopes=composed.composition.nodes.filter(node=>node.semanticNodeId==="reviewer");
+      assert.equal(scopes.length,2);
+      assert.deepEqual(decision.condition.sources.slice(1).map(source=>source.nodeId).sort(),
+        ["reviewer-a",...scopes.map(node=>node.executionNodeId)].sort());
+    });
+
     await t.test("the global block execution limit prevents admission of further Agents",async ()=>{
       policy=voted(reviewerRoles);
       const constrained={...workflow,limits:{maxStepExecutions:3}};

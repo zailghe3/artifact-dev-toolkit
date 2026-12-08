@@ -1,13 +1,33 @@
 import { createHash } from "node:crypto";
 import type { WorkflowRun } from "./workflow-storage.ts";
 import type { StepFailure } from "./workflow-operation-diagnostics.ts";
-import { validateAgentOutput, WorkflowDataError, type AgentOutputContract } from "../adt-runtime/src/workflow-structured-data.ts";
+import { agentOutputContractSchema, validateAgentOutput, WorkflowDataError, type AgentOutputContract } from "../adt-runtime/src/workflow-structured-data.ts";
 import { workflowDataMessages } from "../adt-runtime/src/workflow-condition.ts";
 
-export function workflowAgentOutput(run: WorkflowRun, nodeId: string) {
+export class InvalidWorkflowAgentPlan extends Error {
+  readonly category = "configuration_invalid" as const;
+  readonly safeMessage = "The frozen Workflow Agent block or output contract is invalid.";
+  readonly retryable = false;
+
+  constructor() { super("invalid_workflow_agent_plan"); }
+}
+
+export function frozenWorkflowNode(run: WorkflowRun, nodeId: string) {
   const plan = run.executionPlan;
-  const node = plan && "planVersion" in plan ? plan.nodes.find(node => node.id === nodeId) : undefined;
-  return node?.blockType === "agent" && node.blockVersion === 5 ? node.config.output : undefined;
+  // Historical linear plans have no planVersion and cannot define Agent output contracts.
+  if (!plan || typeof plan !== "object" || !("planVersion" in plan) || plan.planVersion !== 2) return;
+  if (!Array.isArray(plan.nodes)) throw new InvalidWorkflowAgentPlan();
+  const node = plan.nodes.find(node => node?.id === nodeId);
+  if (!node) throw new InvalidWorkflowAgentPlan();
+  return node;
+}
+
+export function workflowAgentOutput(run: WorkflowRun, nodeId: string) {
+  const node = frozenWorkflowNode(run,nodeId);
+  if (node?.blockType !== "agent" || node.blockVersion !== 5) return;
+  const contract = agentOutputContractSchema.safeParse(node.config?.output);
+  if (!contract.success) throw new InvalidWorkflowAgentPlan();
+  return contract.data;
 }
 
 export function withAgentOutputInstructions(prompt: string, contract: AgentOutputContract | undefined) {
