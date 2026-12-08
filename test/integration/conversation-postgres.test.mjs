@@ -15,6 +15,7 @@ import { reconcileResponseStreams } from '../../adt-runtime/src/response-stream-
 import { conversationRunKey } from '../../adt-runtime/src/conversation-contract.ts';
 import { usesInteractiveBlocks, WORKFLOW_INTERACTION_VERSION } from '../../adt-runtime/src/workflow-interaction-contract.ts';
 import { InMemoryWorkflowDefinitionRepository } from '../../lib/workflow-definition-repository.ts';
+import { ConversationStore } from '../../lib/conversation-store.ts';
 import { compileWorkflowV2ExecutionPlan } from '../../lib/workflow-definitions.ts';
 import { runtimeControl } from '../../lib/runtime-service-client.ts';
 import { AgentJournal, agentDigest } from '../../lib/agent-journal.ts';
@@ -634,6 +635,14 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
       assert.fail(JSON.stringify({ category: failedRun.run.failureCode, orchestration: failedRun.run.orchestrationDiagnostics,
         attempts: failedRun.attempts.map(({stepId,status,failureCategory}) => ({stepId,status,failureCategory})) }));
     }
+    // Simulate the Run failing between the head lookup and the timeline query.
+    const conversationStore = new ConversationStore(new PostgresWorkflowDatabase(pool), context);
+    const readHead = conversationStore.head.bind(conversationStore);
+    t.mock.method(conversationStore, 'head', async id => ({ ...await readHead(id), status: 'running' }), { times: 1 });
+    const duringFailure = await conversationStore.detail(failed.conversationId);
+    assert.equal(duringFailure.turns.at(-1).status, 'failed');
+    assert.equal(duringFailure.conversation.status, 'failed');
+    assert.equal(duringFailure.retryEligible, true);
     await command('runs.retry', { runId: failed.runId });
     retryThread = await wait(failed.conversationId, 'failed');
     assert.equal(retryThread.head.generation, 2);
