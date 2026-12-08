@@ -12,6 +12,10 @@ try {
   const page=await context.newPage();
   page.setDefaultTimeout(15_000);
   const url=fixture.origin+"/workflows/definitions/condition-editor/edit";
+  const unsigned=await fetch(fixture.origin+"/api/workflow-definitions/test-condition",{
+    method:"POST",headers:{origin:fixture.origin,"content-type":"application/json"},body:"{}",
+  });
+  assert.equal(unsigned.status,401);
   const denied=await page.request.post(fixture.origin+"/api/workflow-definitions/test-condition",{
     headers:{origin:"https://other.invalid"},data:{config:{},sample:{}},
   });
@@ -65,6 +69,7 @@ try {
   assert.equal(await agent.getByLabel("Output mode").inputValue(),"json");
   assert.equal(JSON.parse(await agent.getByLabel("JSON Schema").inputValue()).properties.score.type,"integer");
   assert.ok(!fixture.calls.some(call=>call.pathname.startsWith("/v1/agents/")||call.hostname==="api.openai.com"));
+  console.log("Workflow Condition browser authoring passed.");
 } finally {
   await browser?.close();
   await fixture.worker.dispose();

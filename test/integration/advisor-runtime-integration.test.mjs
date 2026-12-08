@@ -40,33 +40,3 @@ test('ordinary Runtime handles approved prompt evidence and Git knowledge while 
  await f.step();await f.step();assert.equal(f.reads,0);assert.equal(turns,1);const call=(await f.journal.calls(f.id))[0],approval=await f.journal.approval(call);assert.equal(approval.status,'pending');
  await f.journal.decide({runId:f.value.id,approvalId:approval.id,decisionId:crypto.randomUUID(),decision:'approved',actor:'reviewer'});const outcome=await f.finish();assert.equal(outcome.state,'completed');assert.equal(turns,3);assert.equal(f.reads,2);assert.equal(git.writes.length,0);assert.match(outcome.outputText,/requires human review/);
 });
-
-test('structured Agent output validates only the final response after a journaled tool call',async t=>{
- const outputContract={mode:'json',schema:{type:'object',properties:{approved:{type:'boolean'}},
-  required:['approved'],additionalProperties:false}};
- for(const outputText of ['{"approved":true}','{"approved":"true"}']){
-  let turns=0;
-  const remote={agentOperation:async(path,{request})=>{
-   assert.equal(path,'/v1/agents/progress');
-   assert.match(request.instructions,/Final response contract/);
-   assert.equal(request.outputSchema,undefined);
-   if(++turns===1)return{version:1,text:'Checking the evidence first.',calls:[
-    {id:'evidence-call',name:'adt_workflow_read',arguments:{workflowId:'review'}}]};
-   assert.equal(request.conversation.at(-1).role,'tool');
-   return{version:1,text:outputText,calls:[]};
-  }};
-  const fixture=await nativeFixture(t,{outputContract,tools:['adt_workflow_read'],remote});
-  const result=await fixture.finish();
-  assert.equal(turns,2);
-  assert.equal(fixture.reads,1);
-  const detail=await fixture.storage.getRun(fixture.value.id);
-  if(outputText.includes('"true"')){
-   assert.equal(result.state,'failed');
-   assert.equal(detail.attempts[0].failureCategory,'structured_output_schema_mismatch');
-   assert.equal(detail.attempts[0].outputText,undefined);
-  } else {
-   assert.equal(result.state,'completed');
-   assert.equal(detail.attempts[0].outputText,outputText);
-  }
- }
-});

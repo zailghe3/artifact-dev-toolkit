@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { nativeFixture } from '../support/native-adt-fixture.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createServer as createHttpServer} from 'node:http';
@@ -281,4 +282,34 @@ test('workerd and ADT Runtime preserve journaled failure evidence without replay
   assert.equal(providerRequests.length-before,2);
  });
 
+});
+
+test('structured Agent output validates only the final response after a journaled tool call',async t=>{
+ const outputContract={mode:'json',schema:{type:'object',properties:{approved:{type:'boolean'}},
+  required:['approved'],additionalProperties:false}};
+ for(const outputText of ['{"approved":true}','{"approved":"true"}']){
+  let turns=0;
+  const remote={agentOperation:async(path,{request})=>{
+   assert.equal(path,'/v1/agents/progress');
+   assert.match(request.instructions,/Final response contract/);
+   assert.equal(request.outputSchema,undefined);
+   if(++turns===1)return{version:1,text:'Checking the evidence first.',calls:[
+    {id:'evidence-call',name:'adt_workflow_read',arguments:{workflowId:'review'}}]};
+   assert.equal(request.conversation.at(-1).role,'tool');
+   return{version:1,text:outputText,calls:[]};
+  }};
+  const fixture=await nativeFixture(t,{outputContract,tools:['adt_workflow_read'],remote});
+  const result=await fixture.finish();
+  assert.equal(turns,2);
+  assert.equal(fixture.reads,1);
+  const detail=await fixture.storage.getRun(fixture.value.id);
+  if(outputText.includes('"true"')){
+   assert.equal(result.state,'failed');
+   assert.equal(detail.attempts[0].failureCategory,'structured_output_schema_mismatch');
+   assert.equal(detail.attempts[0].outputText,undefined);
+  } else {
+   assert.equal(result.state,'completed');
+   assert.equal(detail.attempts[0].outputText,outputText);
+  }
+ }
 });
