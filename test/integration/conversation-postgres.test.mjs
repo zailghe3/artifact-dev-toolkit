@@ -15,7 +15,6 @@ import { reconcileResponseStreams } from '../../adt-runtime/src/response-stream-
 import { conversationRunKey } from '../../adt-runtime/src/conversation-contract.ts';
 import { usesInteractiveBlocks, WORKFLOW_INTERACTION_VERSION } from '../../adt-runtime/src/workflow-interaction-contract.ts';
 import { InMemoryWorkflowDefinitionRepository } from '../../lib/workflow-definition-repository.ts';
-import { ConversationStore } from '../../lib/conversation-store.ts';
 import { compileWorkflowV2ExecutionPlan } from '../../lib/workflow-definitions.ts';
 import { runtimeControl } from '../../lib/runtime-service-client.ts';
 import { AgentJournal, agentDigest } from '../../lib/agent-journal.ts';
@@ -201,7 +200,9 @@ test('PostgreSQL conversation admission, context, approvals, actions and retry s
       { id: 'first', blockType: 'agent', blockVersion: 1, config: { agentId: passing.id } },
       { id: 'last', blockType: 'agent', blockVersion: 1, config: { agentId: fail.id } },
     ], edges: [{ id: 'advance', source: 'first', target: 'last' }] });
-    const { launchConversationTurn, resolveWorkflowRunSnapshot } = installTsxHook()('../lib/workflow-run-admission.ts');
+    const requireWorker = installTsxHook();
+    const { launchConversationTurn, resolveWorkflowRunSnapshot } = requireWorker('../lib/workflow-run-admission.ts');
+    const { ConversationStore } = requireWorker('../lib/conversation-store.ts');
     const access = { ...context, repo: context.repository, login: 'reviewer', githubId: 27, checkedAt: Date.now(), ok: true };
     const deps = {
       workflowRuntimeCommand: input => runtimeControl(config, input),
