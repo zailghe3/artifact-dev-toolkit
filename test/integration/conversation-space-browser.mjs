@@ -177,6 +177,7 @@ export async function checkConversationSpace(page, origin, captureDirectory) {
   await page.getByRole("menuitem", { name: "Knowledge library" }).waitFor();
   await page.getByRole("menuitem", { name: "Configure Advisor" }).waitFor();
   await page.keyboard.press("Escape");
+  await assertFocus(shortcuts);
   await search.press("Escape");
   assert.equal(await search.isVisible(), false);
   await assertFocus(history);
