@@ -141,7 +141,8 @@ test('dropping a palette block uses the graph coordinate transform and opens its
  const [node] = graph().nodes;
  assert.equal(node.type, 'condition');
  assert.deepEqual(node.position, converted);
- assert.equal(node.data.operator, 'contains');
+ assert.equal(node.data.blockVersion, 2);
+ assert.equal(node.data.config.operator, 'contains');
  assert.equal(view.root.findByProps({ id: `configure-${node.id}` }).props['aria-expanded'], true);
  assert.deepEqual(graph().viewport, viewport);
 });
