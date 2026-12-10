@@ -5,7 +5,7 @@
 3. Codex checks current `main` and repository contracts, then designs, implements, tests, and updates the relevant specifications.
 4. Codex opens one implementation PR for review and reports the changes, validation and unresolved limits.
 
-Keep related capabilities and cross-component invariants together in a coherent scope. Include acceptance criteria and material exclusions. Historical feature records under `requests/features/` and existing GitHub issues remain available as evidence. Advisor proposals retain their independent review, implementation and verification lifecycle.
+Keep related capabilities and cross-component invariants together in a coherent scope. Agree the user problem, intended behaviour, experience, architecture and security constraints, material exclusions, and observable acceptance criteria. Historical feature records under `requests/features/` and existing GitHub issues remain available as evidence. Advisor proposals retain their independent review, implementation and verification lifecycle.
 
 ## Implementation and review
 
