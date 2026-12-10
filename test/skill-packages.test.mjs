@@ -238,7 +238,7 @@ test('Skill editor imports executable metadata and preserves it through replacem
   const originalLoad = Module._load;
   const { AppRouterContext } = require('next/dist/shared/lib/app-router-context.shared-runtime');
   Module._load = function(name, ...args) {
-    if (name === 'next/link') return props => React.createElement('a', props);
+    if (name === 'next/link') return function FixtureLink(props) { return React.createElement('a', props); };
     if (name === '@/lib/auth') return { requireApiRepositoryAccess: async () => ({ session: { login: 'fixture-user' },
       access: { owner: 'fixture', repo: 'library', repositoryId: 7, installationCredentialProvider: async capability => ({
         token: `fixture-${capability}`, permissions: { contents: capability },
