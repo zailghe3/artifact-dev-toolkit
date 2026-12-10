@@ -48,8 +48,9 @@ export function executionOptions(run: SettingsRun, singleAgent: boolean): Execut
     const skills = effectiveSkillGrants(agent.skills ?? [], node);
     const tools = [...(agent.tools ?? []).map(grantKey), ...(skills.length ? [SKILL_TOOL] : [])]
       .filter(key => isAgentToolAllowed(key, blockSkillToolRestrictions(node)?.allowlist));
-    const supported = allowed.filter(field => field === "tools" ? connection.capabilities.agentTools === true :
-      field === "skills" ? connection.capabilities.agentTools === true && skills.length > 0 :
+    const toolCapable = connection.adapter === "codex-runner" || provider?.capabilities.agentTools === true;
+    const supported = allowed.filter(field => field === "tools" ? toolCapable :
+      field === "skills" ? toolCapable && skills.length > 0 :
         field === "model" ? provider?.model.required : provider?.agentSettings === "openai-model");
     if (!supported.length) return [];
     const options = (agent.adapterOptions ?? {}) as ExecutionOverride;
