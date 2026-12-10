@@ -123,7 +123,7 @@ For ordinary environments omit `repository`. Exact schema validation and path ru
 
 ## ADT resources and governed tools
 
-- Runtime requires the resource execution capability advertised by a compatible split Controller and Executor. Roll the Runtime and both Runner roles before enabling these settings. Legacy jobs use the existing admission contract.
+- Runtime requires the resource execution capability advertised by a compatible split Controller and Executor. Roll the Runtime and both Runner roles before enabling these settings. New resource jobs require the Executor capability for retained directory identity. Legacy jobs use the existing admission contract.
 - Each resource execution starts a fresh Codex thread. The Runner stages verified original files and Skill packages in disposable job directories and enables the admitted packages for native Skill discovery. The Executor's container remains the security boundary. Persistent workspace files and operator-managed reset policy still apply.
 - The resource transfer accepts up to 12 MiB of combined Skill and original-file bytes. Deliverable collection accepts up to eight files and 12 MiB total.
 - The Runner installs Python, openpyxl, python-docx, python-pptx, Pillow, and ReportLab for routine document work. Scripts in the job resource directory can be invoked through an installed interpreter when the mount disallows direct execution.
