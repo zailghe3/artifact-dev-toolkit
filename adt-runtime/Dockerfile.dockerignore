@@ -12,6 +12,9 @@
 !lib/**
 !codex-runner/
 !codex-runner/release.json
+!codex-runner/src/
+!codex-runner/src/runner-failure-contract.ts
+!codex-runner/src/agent-resources-contract.ts
 !tsconfig.json
 !adt-runtime/scripts/
 !adt-runtime/scripts/bundle-application.mjs
