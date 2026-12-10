@@ -216,7 +216,7 @@ export function validateAgentConnectionOptions(agent:AgentDefinitionV1,connectio
 export function validateAgentForConnection(agent:AgentDefinitionV1,connection:AgentConnection){
   const definition=validateAgentConnectionOptions(agent,connection);
   if (definition.skills?.length && !supportsAgentSkills(connection.adapter)) throw new SkillError("skill_unsupported");
-  assertInitialSkillPolicy(definition, definition.skills?.some(skill => skill.mandatory) ?? false);
+  assertInitialSkillPolicy(definition, definition.skills?.some(skill => connection.adapter === "codex-runner" || skill.mandatory) ?? false);
   validateProviderModelCompatibility(connection.adapter,connection.defaultModel,definition.adapterOptions,usesJournaledAgentProgression(connection.adapter,definition),Boolean(definition.tools?.length || definition.skills?.length));
   return definition;
 }

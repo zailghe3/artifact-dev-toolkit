@@ -109,6 +109,7 @@ function schedulerDiagnostic(lease:WorkflowLease,{cause,execution}:ProgressionFa
 
 export type WorkflowExecutionOptions = {
   pool: Pool;
+  fileService?: Pick<import("../adt-runtime/src/file-service.ts").FileService,"originalsForCodex"|"registerCodexDeliverable">;
   fileImages?: (authority: import("../adt-runtime/src/file-contract.ts").RunFileAuthority) => Promise<import("../adt-runtime/src/file-contract.ts").ProviderImage[]>;
   env: WorkflowExecutionEnvironment;
   runnerFetcher?: typeof fetch;
@@ -148,7 +149,7 @@ export function createWorkflowCoordinator(options: WorkflowExecutionOptions) {
       return 0;
     }
     const waiting = await checkAgentToolWait({ runId: run.id, db: database, storage });
-    if (waiting) return Math.min(waitDelay, waiting.seconds * 1_000);
+    if (waiting && !waiting.codex) return Math.min(waitDelay, waiting.seconds * 1_000);
     if (!run.executionPlan || !("planVersion" in run.executionPlan) || !run.repositoryContext) throw new Error("invalid_run_snapshot");
     const plan = projectExecutionPlanForRuntime(run.executionPlan);
     const actions = new WorkflowResponseActions(database);
@@ -169,7 +170,7 @@ export function createWorkflowCoordinator(options: WorkflowExecutionOptions) {
         const { inputText, ...scope } = payload as GraphNodeAuthorityScope & { inputText: string };
         const result = await executeWorkflowGraphNode(options.env, scope, inputText, {
           database, vault, nativeData: options.nativeDataFor?.(database), suspendedRunMs: suspended,
-          repositoryCredential: options.credential, managedCredential: options.managedCredential, fileImages: options.fileImages,
+          repositoryCredential: options.credential, managedCredential: options.managedCredential, fileImages: options.fileImages, fileService: options.fileService,
           runnerFetcher: options.runnerFetcher,
         });
         return Response.json(result, { status: result.state === "failed" ? 422 : 200 });

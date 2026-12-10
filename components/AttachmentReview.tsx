@@ -13,7 +13,7 @@ type Source = { text: string; limited: boolean };
 const documentKey = ({ id, versionId }: FileSelection) => `${id}/${versionId}`;
 
 export function useAttachmentReview(files: SelectedFile[], target?: ConversationTarget, settings?: ExecutionOverride[]) {
-  const documents = files.filter(file => !file.image && file.extracted);
+  const documents = files.filter(file => !file.original && !file.image && file.extracted);
   const sourceKey = JSON.stringify(documents.map(({ id, versionId }) => ({ id, versionId })));
   const targetUrl = files.length && target ? "/api/conversations/settings?" + new URLSearchParams({
     kind: target.kind, id: target.id, attachments: "1",
@@ -62,15 +62,20 @@ export function useAttachmentReview(files: SelectedFile[], target?: Conversation
   }, [currentSources, excerptsKey]);
 
   const currentTarget = targets?.key === targetUrl ? targets : undefined;
+  const allowOriginals = Boolean(currentTarget?.recipients?.length &&
+    currentTarget.recipients.every(recipient=>recipient.adapter==="codex-runner"));
   let capabilityError = "", conditionalVision = false;
   if (files.length && !targetUrl) capabilityError = "Choose an Agent or Workflow to check attachment support.";
   else if (currentTarget) {
     const recipients = currentTarget.recipients;
     if (!recipients) capabilityError = "Attachment support could not be checked for this target. Check its configuration or try again.";
     else if (!recipients.length) capabilityError = "This Workflow has no Agent with file context enabled. Enable files in the Workflow editor or choose another target.";
+    else if (files.some(file=>file.original) && !allowOriginals) capabilityError = "Original-file access requires Codex for every Agent receiving attachments.";
+    else if (files.filter(file=>file.original).reduce((sum,file)=>sum+file.size,0)>12*1024*1024)
+      capabilityError = "Codex accepts up to 12 MiB for original files and Skill packages together.";
     else for (const { name, adapter, model, nodeId } of recipients) {
       if (!adapter) { capabilityError = `Configure and enable the provider connection for ${name}, or choose another target.`; break; }
-      if (!files.some(file => file.image)) continue;
+      if (!files.some(file => !file.original && file.image)) continue;
       const effectiveModel = settings?.find(item => item.nodeId === nodeId)?.model ?? model;
       if (adapter === "ollama-chat" && effectiveModel) conditionalVision = true;
       else if (!imageModelSupported(adapter, effectiveModel)) {
@@ -80,11 +85,11 @@ export function useAttachmentReview(files: SelectedFile[], target?: Conversation
     }
   }
   const requiresConsent = Boolean(planned?.entries?.some(entry => entry.requiresAcknowledgement));
-  const consentKey = JSON.stringify([files.map(({ id, versionId, excerpt }) => ({ id, versionId, excerpt })), targetUrl, settings]);
+  const consentKey = JSON.stringify([files.map(({ id, versionId, excerpt, original }) => ({ id, versionId, excerpt, original })), targetUrl, settings]);
   const acknowledged = requiresConsent && consent === consentKey;
   const loading = Boolean((targetUrl && !currentTarget) || (documents.length && !currentSources));
   const error = capabilityError || currentSources?.error || planned?.error;
-  return { documents, currentSources, planned, requiresConsent, acknowledged, loading, error,
+  return { originals:allowOriginals?files.filter(file=>!file.historical&&!file.excerpt):[], documents, currentSources, planned, requiresConsent, acknowledged, loading, error,
     conditionalVision: conditionalVision && !capabilityError, blocked: loading || Boolean(error) || requiresConsent && !acknowledged,
     acknowledge: (checked: boolean) => setConsent(checked ? consentKey : ""),
     retry: currentSources?.error || currentTarget && !currentTarget.recipients ? () => {
@@ -129,10 +134,15 @@ function PassagePicker({ file, source, change, disabled }: { file: SelectedFile;
   </details>;
 }
 
-export function AttachmentReview({ review, change, disabled }: { review: ReturnType<typeof useAttachmentReview>;
-  change: (id: string, selection?: FileExcerpt) => void; disabled?: boolean }) {
-  if (!review.documents.length && !review.loading && !review.error && !review.conditionalVision) return null;
+export function AttachmentReview({ review, change, changeOriginal, disabled }: { review: ReturnType<typeof useAttachmentReview>;
+  change: (id: string, selection?: FileExcerpt) => void; changeOriginal?: (id: string, original: boolean) => void; disabled?: boolean }) {
+  if (!review.originals.length && !review.documents.length && !review.loading && !review.error && !review.conditionalVision) return null;
   return <div className="grid gap-1 text-xs">
+    {changeOriginal && review.originals.map(file=><label key={file.id} className="flex items-center gap-2">
+      <input type="checkbox" checked={file.original===true} disabled={disabled}
+        onChange={event=>changeOriginal(file.id,event.target.checked)}/>
+      Give Codex the original file for {file.filename}
+    </label>)}
     {review.loading && <p role="status">Checking attachment coverage and target support…</p>}
     {review.error && <p role="alert" className="text-destructive">{review.error}</p>}
     {review.retry && <button type="button" className={`${buttonStyles.subtle} justify-self-start`} disabled={disabled}

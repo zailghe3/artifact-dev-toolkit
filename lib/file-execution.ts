@@ -1,3 +1,4 @@
+import { MAX_CODEX_RESOURCE_BYTES, resourceFilename } from "../codex-runner/src/agent-resources-contract.ts";
 import { createHash } from "node:crypto";
 import {
   AGENT_FILE_INPUT_BYTES, imageModelSupported, imageTypes, MAX_IMAGE_BYTES,
@@ -9,7 +10,7 @@ import { utf8Prefix } from "./conversation-context.ts";
 import { executionSettings, fileContextNodes } from "./conversation-execution.ts";
 import type { WorkflowRun } from "./workflow-storage.ts";
 
-type FrozenRow = { filename: string; media_type: string; size: number; sha256: string; extraction: string;
+type FrozenRow = { filename: string; version_filename: string; media_type: string; size: number; sha256: string; extraction: string;
   extraction_revision: number; extracted_text: string | null };
 export type AdmittedFile = Omit<FrozenFileInput, "text">;
 type VisionCheck = { model: string; connection: import("./workflow-connections.ts").ConnectionDescriptor };
@@ -33,14 +34,15 @@ export async function freezeFileInputs(db: PostgresWorkflowDatabase, run: Workfl
     .bind(repository.repositoryId, selections.map(file => file.id)).all();
   for (const [index, selection] of selections.entries()) {
     const previous = historical[index];
-    const row = await db.prepare(`SELECT f.name AS filename, v.media_type,v.size,v.sha256,v.extraction,v.extraction_revision,v.extracted_text
+    const row = await db.prepare(`SELECT f.name AS filename, v.filename AS version_filename,v.media_type,v.size,v.sha256,v.extraction,v.extraction_revision,v.extracted_text
       FROM files f JOIN file_versions v ON v.file_id=f.id AND v.repository_id=f.repository_id
       WHERE f.repository_id=? AND f.id=? AND v.id=? AND v.status='available' AND
         (f.status='available' OR (? AND f.status='archived'))`)
       .bind(repository.repositoryId, selection.id, selection.versionId, Boolean(previous)).first<FrozenRow>();
     if (!row || previous && (previous.sha256 !== row.sha256 || previous.size !== row.size))
       throw new Error("file_selection_unavailable");
-    const mode = imageTypes.some(type => type === row.media_type) ? "image" : "document";
+    const original = previous ? previous.mode === "original" : "original" in selection && selection.original;
+    const mode = original ? "original" : imageTypes.some(type => type === row.media_type) ? "image" : "document";
     const excerpt = "excerpt" in selection ? selection.excerpt : undefined;
     if (mode === "document") {
       if (!row.extracted_text) throw new Error("file_content_unsupported");
@@ -49,11 +51,13 @@ export async function freezeFileInputs(db: PostgresWorkflowDatabase, run: Workfl
       const start = previous?.textStart ?? 0;
       documents.push({ index, revision: row.extraction_revision, text: row.extracted_text, limited: row.extraction === "limited",
         ...(previous?.textBytes ? { excerpt: { start, end: start + previous.textBytes }, historical: true } : { excerpt }) });
-    } else {
+    } else if (mode === "image") {
       if (excerpt) throw new Error("file_excerpt_invalid");
       if (row.size > MAX_IMAGE_BYTES) throw new Error("file_image_limit");
     }
-    files.push({ formatVersion: 1, id: selection.id, versionId: selection.versionId, filename: previous?.filename ?? row.filename,
+    if (mode === "original" && (excerpt || previous?.requestedExcerpt || !resourceFilename(row.version_filename)))
+      throw new Error("file_original_mode_invalid");
+    files.push({ formatVersion: 1, id: selection.id, versionId: selection.versionId, filename: previous?.filename ?? (original ? row.version_filename : row.filename),
       mediaType: row.media_type, sha256: row.sha256, size: row.size, mode, shortened: previous?.shortened ?? false,
       ...((excerpt || previous?.requestedExcerpt) ? { requestedExcerpt: true } : {}) });
   }
@@ -69,6 +73,8 @@ export async function freezeFileInputs(db: PostgresWorkflowDatabase, run: Workfl
     requiresAcknowledgement ||= entry.requiresAcknowledgement;
   }
   if (files.reduce((total, file) => total + file.size, 0) > MAX_TURN_FILE_BYTES) throw new Error("file_turn_limit");
+  const originals = files.filter(file => file.mode === "original");
+  if (originals.reduce((total, file) => total + file.size, 0) > MAX_CODEX_RESOURCE_BYTES) throw new Error("file_original_limit");
   const images = files.filter(file => file.mode === "image");
   if (images.reduce((total, file) => total + file.size, 0) > MAX_TURN_IMAGE_BYTES) throw new Error("file_image_limit");
   const visionChecks: VisionCheck[] = [];
@@ -76,6 +82,7 @@ export async function freezeFileInputs(db: PostgresWorkflowDatabase, run: Workfl
     const agent = run.agentSnapshots[node.config.agentId];
     const snapshot = run.connectionSnapshots[agent?.connectionKey];
     if (!agent || !snapshot) throw new Error("file_target_unsupported");
+    if (originals.length && snapshot.adapter !== "codex-runner") throw new Error("file_original_target_unsupported");
     const model = executionSettings(run, node.id, agent, snapshot).connection.defaultModel;
     if (!images.length) continue;
     if (snapshot.adapter === "ollama-chat" && model) visionChecks.push({ connection: snapshot, model });
@@ -124,4 +131,14 @@ export function appendDocumentContext(input: string, files: StoredInput[]) {
     JSON.stringify(safe);
   if (textBytes(input + context) > AGENT_FILE_INPUT_BYTES) throw new Error("file_document_context_limit");
   return input + context;
+}
+
+
+export async function runFileDeliverables(db: PostgresWorkflowDatabase, runId: string) {
+  const rows = await db.prepare(`SELECT d.file_id AS id,d.version_id AS "versionId",d.filename,d.size,d.sha256,
+    v.media_type AS "mediaType",d.node_id AS "nodeId",d.activation_id AS "activationId",d.job_id AS "jobId"
+    FROM codex_deliverables d JOIN file_versions v ON v.repository_id=d.repository_id AND v.file_id=d.file_id AND v.id=d.version_id
+    WHERE d.run_id=? AND v.status='available' ORDER BY d.node_id,d.iteration,d.attempt,d.filename`)
+    .bind(runId).all<import("../adt-runtime/src/file-contract.ts").GeneratedFile>();
+  return rows.results;
 }

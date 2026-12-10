@@ -64,7 +64,8 @@ export class D1WorkflowRunStorage implements WorkflowRunStorage {
    .bind(state,pollDelayMs,outputText??null,taskUrl??null,...(postgres?[evidence?JSON.stringify(evidence):null]:[]),r,s,i,a).run(),"invalid_attempt_state");
  }
  async incrementPollCount(r:string,s:string,i:number,a:number,nextDelayMs:number){changed(await this.db.prepare("UPDATE workflow_step_attempts SET provider_poll_count=provider_poll_count+1,next_poll_delay_ms=? WHERE run_id=? AND step_id=? AND iteration=? AND attempt=? AND status='waiting_provider'").bind(nextDelayMs,r,s,i,a).run(),"invalid_attempt_state");return (await this.attempt(r,s,i,a)).providerPollCount;}
- async completeStep(r:string,s:string,i:number,a:number,output:string,externalUrl?:string){const old=await this.attempt(r,s,i,a);if(old.status==="succeeded"){if(old.outputText===output)return;throw new Error("completion_conflict");}changed(await this.db.prepare(`UPDATE workflow_step_attempts SET status='succeeded',output_text=?,output_external_url=?,provider_state='completed',completed_at=?
+ async completeStep(r:string,s:string,i:number,a:number,output:string,externalUrl?:string){const old=await this.attempt(r,s,i,a);if(old.status==="succeeded"){if(old.outputText===output)return;throw new Error("completion_conflict");}changed(await this.db.prepare(`UPDATE workflow_step_attempts SET status='succeeded',output_text=?,output_external_url=?,provider_state=CASE
+  WHEN provider_state IN ('codex_collection_complete','codex_collection_failed') THEN provider_state ELSE 'completed' END,completed_at=?
   ${this.db.dialect==="postgres"?",failure_diagnostics_json=NULL":""} WHERE run_id=? AND step_id=? AND iteration=? AND attempt=? AND status IN ('starting','waiting_provider')`).bind(output,externalUrl??null,this.now(),r,s,i,a).run(),"invalid_attempt_state");}
  async failStep(r:string,s:string,i:number,a:number,f:StepFailure){
   const old=await this.attempt(r,s,i,a);if(old.status==="failed")return;

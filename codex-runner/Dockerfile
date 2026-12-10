@@ -63,7 +63,9 @@ RUN ln -s /opt/codex/bin/codex /usr/local/bin/codex && \
     test ! -e /usr/local/lib/node_modules/@openai/codex
 # Install the minimal runtime libraries, trust store, and Git workspace tooling.
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends libssl3 ca-certificates git sqlite3 && \
+    apt-get install -y --no-install-recommends libssl3 ca-certificates git sqlite3 \
+      python3 python3-openpyxl python3-docx python3-pptx python3-pil python3-reportlab fonts-dejavu-core && \
+    python3 -c 'import openpyxl, docx, pptx, PIL, reportlab' && \
     rm -rf /var/lib/apt/lists/* && \
     dpkg-query -W -f='${Status}\n' ca-certificates | grep -Fxq 'install ok installed' && \
     test -f /etc/ssl/certs/ca-certificates.crt && \

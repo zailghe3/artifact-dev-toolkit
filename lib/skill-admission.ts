@@ -65,7 +65,9 @@ function validateBlockSkills(run: SkillRun, node: AgentNode, selections: NodeSki
   const agent = run.agentSnapshots[node.config.agentId];
   const selection = selections.find(item => item.nodeId === node.id)?.skills;
   const skills = effectiveSkillGrants(agent?.skills ?? [], node, selection);
-  if (agent) assertInitialSkillPolicy(agent, skills.some(skill => skill.mandatory) || Boolean(selection?.selected.length),
+  const codex = run.connectionSnapshots[agent?.connectionKey]?.adapter === "codex-runner";
+  if (agent) assertInitialSkillPolicy(agent, codex && skills.length > 0 ||
+    skills.some(skill => skill.mandatory) || Boolean(selection?.selected.length),
     blockSkillToolRestrictions(node), run.executionOverrides?.find(item => item.nodeId === node.id)?.tools);
 }
 

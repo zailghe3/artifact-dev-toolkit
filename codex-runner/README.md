@@ -121,6 +121,16 @@ A representative configuration is:
 
 For ordinary environments omit `repository`. Exact schema validation and path rules are authoritative in source/tests.
 
+## ADT resources and governed tools
+
+- Runtime requires the resource execution capability advertised by a compatible split Controller and Executor. Roll the Runtime and both Runner roles before enabling these settings. Legacy jobs use the existing admission contract.
+- Each resource execution starts a fresh Codex thread. The Runner stages verified original files and Skill packages in disposable job directories and enables the admitted packages for native Skill discovery. The Executor's container remains the security boundary. Persistent workspace files and operator-managed reset policy still apply.
+- The resource transfer accepts up to 12 MiB of combined Skill and original-file bytes. Deliverable collection accepts up to eight files and 12 MiB total.
+- The Runner installs Python, openpyxl, python-docx, python-pptx, Pillow, and ReportLab for routine document work. Scripts in the job resource directory can be invoked through an installed interpreter when the mount disallows direct execution.
+- Codex App Server exposes the admitted schemas through its client-hosted tool mechanism. Runtime polls authenticated proposals through the Controller and returns exact-call outcomes through the same connection. Executor-local commands hold no authority to mint Controller requests.
+- The Controller saves completed deliverable bundles separately from text. Runtime retries retrieval and registration against the same job identity. A lost Executor turn cannot be recreated from an approval or tool result. Collection failure and previously admitted external outcomes remain visible.
+- Restart rules for resource executions use the existing single-active-job capacity, generation fencing, and emergency latch. A Controller restart can observe its correlated live Executor job. An Executor restart can terminate that turn and require reconciliation of an already admitted tool operation.
+
 ## Authentication and readiness
 
 - ChatGPT/Codex authentication belongs to Executor and persists in `CODEX_HOME`; ADT never stores that credential.

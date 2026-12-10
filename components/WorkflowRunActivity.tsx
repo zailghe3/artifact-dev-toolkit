@@ -40,6 +40,7 @@ function ActivityRow({ entry }: { entry: RunActivity }) {
     entry.attempt && entry.attempt > 1 ? `Attempt ${entry.attempt}` : undefined,
     entry.parallel ? "Parallel branch" : undefined,
     route ? `Route ${route}` : undefined,
+    entry.providerState ? codexActivityLabels[entry.providerState] : undefined,
     entry.conditionError ? entry.conditionError.replaceAll("_"," ") : undefined,
     elapsed ? `${entry.interactionKind ? "Waited " : ""}${elapsed}` : undefined].filter(Boolean);
   return <li className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 border-b border-border py-2 last:border-0">
@@ -55,6 +56,17 @@ function ActivityRow({ entry }: { entry: RunActivity }) {
     <span className="text-xs text-muted-foreground"><LocalizedTime value={entry.at} /></span>
   </li>;
 }
+
+const codexActivityLabels:Record<string,string> = {
+  codex_resources_prepared:"ADT resources prepared",
+  codex_tool_waiting:"Waiting for a tool decision",
+  codex_tool_proposed:"Governed tool proposed",
+  codex_tool_result_submitted:"Tool result submitted",
+  codex_tool_status_unavailable:"Checking tool status",
+  codex_collection_pending:"Collecting deliverables",
+  codex_collection_failed:"Deliverable collection failed",
+  codex_collection_complete:"Deliverable collection complete",
+};
 
 const activityUrl = (runId: string, before?: ActivityCursor) => {
   const query = new URLSearchParams({ view: "activity" });

@@ -19,7 +19,7 @@ import { signedDigestHeaders } from "../../lib/adt-runtime-client.ts";
 import { compileWorkflowV2ExecutionPlan, workflowDefinitionSchema } from "../../lib/workflow-definitions.ts";
 import { conversationRunKey } from "../../adt-runtime/src/conversation-contract.ts";
 import { context, agent, connection as advisorConnection, run } from "../support/advisor-fixtures.mjs";
-import { deterministicConnection } from "../../lib/workflow-connections.ts";
+import { codexRunnerDescriptor, deterministicConnection } from "../../lib/workflow-connections.ts";
 
 import { defaultAdvisorDefinitions } from "../../lib/advisor-default.ts";
 import { WORKFLOW_INTERACTION_VERSION } from "../../adt-runtime/src/workflow-interaction-contract.ts";
@@ -29,6 +29,25 @@ import { DOCUMENT_CONTEXT_BYTES } from "../../adt-runtime/src/file-contract.ts";
 const { S3Client, CreateBucketCommand, PutBucketPolicyCommand, HeadBucketCommand, PutObjectCommand,
   CreateMultipartUploadCommand, ListMultipartUploadsCommand } = createRequire(new URL("../../adt-runtime/package.json", import.meta.url))("@aws-sdk/client-s3");
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+function revenueWorkbook(total) {
+  return execFileSync("python3",["-c",`
+import sys, zipfile
+from io import BytesIO
+folder = "http://schemas.openxmlformats.org"
+sheet = folder + "/spreadsheetml/2006/main"
+relations = folder + "/officeDocument/2006/relationships"
+package = folder + "/package/2006/relationships"
+types = folder + "/package/2006/content-types"
+buffer = BytesIO()
+with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as book:
+    book.writestr("[Content_Types].xml", f'<Types xmlns="{types}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>')
+    book.writestr("_rels/.rels", f'<Relationships xmlns="{package}"><Relationship Id="rId1" Type="{relations}/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+    book.writestr("xl/workbook.xml", f'<workbook xmlns="{sheet}" xmlns:r="{relations}"><sheets><sheet name="Analysis" sheetId="1" r:id="rId1"/></sheets></workbook>')
+    book.writestr("xl/_rels/workbook.xml.rels", f'<Relationships xmlns="{package}"><Relationship Id="rId1" Type="{relations}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+    book.writestr("xl/worksheets/sheet1.xml", f'<worksheet xmlns="{sheet}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Total revenue</t></is></c><c r="B1"><v>{int(sys.argv[1])}</v></c></row></sheetData></worksheet>')
+sys.stdout.buffer.write(buffer.getvalue())
+`,String(total)]);
+}
 const scope = { repositoryId: 42, actorId: 123 };
 const bucket = "adt-files";
 let endpoint = process.env.ADT_TEST_FILES_ENDPOINT;
@@ -70,7 +89,8 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
   const recoveryActorId = 999;
   const env = { ADT_RUNTIME_AUTH_SECRET: authSecret, ADT_RUNTIME_WRAPPING_PUBLIC_KEY: keys.publicKey,
     ADT_PERMISSION_RECOVERY_ADMINISTRATORS: `${scope.repositoryId}:${recoveryActorId}`,
-    WORKFLOW_ENABLE_DETERMINISTIC_TEST_CONNECTION: "true" };
+    WORKFLOW_ENABLE_DETERMINISTIC_TEST_CONNECTION: "true",
+    CODEX_RUNNER_BASE_URL:"https://runner.example.test",CODEX_RUNNER_SHARED_SECRET:"fixture-runner-secret" };
   const advisorInputs = [];
   const provider = async (url, init) => {
     assert.equal(new URL(url).pathname, "/v1/chat/completions");
@@ -86,11 +106,38 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
     return Response.json({ id: "advisor-fixture", object: "chat.completion", model: "gpt-5", created: 1,
       choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content } }] });
   };
+  const codexStarts = [], codexJobs = new Map();
+  let loseDeliveryOnce = true;
+  const runnerFetcher = async (target, init) => {
+    assert.equal(new Headers(init.headers).get("x-codex-runner-secret"),"fixture-runner-secret");
+    const {pathname} = new URL(target);
+    if(pathname==="/v1/capabilities")return Response.json({resourceExecution:1});
+    if(pathname==="/v1/jobs/resources"){
+      const submitted=JSON.parse(init.body);
+      const input=submitted.resources.inputs[0];
+      const rows=Buffer.from(input.base64,"base64").toString().trim().split("\n").slice(1);
+      const total=rows.reduce((sum,row)=>sum+Number(row.split(",")[1]),0);
+      const output=revenueWorkbook(total);
+      const jobId=sha(submitted.idempotencyKey).slice(0,48);
+      codexStarts.push({submitted,jobId});
+      codexJobs.set(jobId,{output,outputText:`The total revenue is ${total}.`});
+      return Response.json({jobId,state:"queued"},{status:202});
+    }
+    const [,jobId,suffix]=/^\/v1\/jobs\/([a-f0-9]{48})(?:\/(deliverables))?$/.exec(pathname)??[];
+    const job=codexJobs.get(jobId);
+    if(!job)return Response.json({error:"not_found"},{status:404});
+    if(suffix==="deliverables"){
+      if(loseDeliveryOnce){loseDeliveryOnce=false;throw new TypeError("simulated lost delivery response")}
+      return Response.json({jobId,delivery:{status:"ready",files:[{filename:"analysis.xlsx",mediaType:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        base64:job.output.toString("base64"),size:job.output.length,sha256:sha(job.output)}]}});
+    }
+    return Response.json({jobId,state:"completed",resourcesPrepared:true,outputText:job.outputText});
+  };
   let runtime, application, config, service, storage;
   async function start(configuration = storageConfiguration()) {
     storage = configuration.adapter;
     service = new FileService(pool, configuration);
-    application = createRuntimeApplication({ pool, ...installation, env, files: service, providerFetcher: provider,
+    application = createRuntimeApplication({ pool, ...installation, env, files: service, providerFetcher: provider,runnerFetcher,
       permissionFetcher: async () => Response.json({ id: scope.actorId, login: "fixture-user" }) });
     runtime = await createRuntimeServer({ files: service, host: "127.0.0.1", port: 0, authSecret, privateKeyPem: keys.privateKey,
       revision: "files-integration", canOperateFiles: (repositoryId, actorId) => application.hasPermission(repositoryId, actorId, "operator"),
@@ -369,6 +416,40 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
     assert.deepEqual(saved.files, chosenDetail.files);
     assert.match((await completed(alternative.runId)).output, new RegExp(finalPassage));
   }
+
+  const incoming = Buffer.from("region,revenue\nUK,7\nNL,13\n");
+  const dataset = (await reserve("dataset.csv",incoming)).selection;
+  await checked(await transfer(dataset,"upload",incoming));
+  await assert.rejects(launch({...dataset,original:true}),error=>error.code==="codex_integration_unavailable");
+  const codexAgent = {...safeAgent,connectionKey:"codex-primary",adapterOptions:{environmentKey:"desk",collectDeliverables:true}};
+  for(const kind of ["agent","workflow"]){
+    const codexWorkflow = kind==="agent"?{...definition,id:`agent-${sha(codexAgent.id)}`,
+      nodes:[{id:"respond",blockType:"agent",blockVersion:1,config:{agentId:codexAgent.id}}],
+      limits:{maxStepExecutions:1}}:definition;
+    const submission={conversationId:randomUUID(),turnId:randomUUID(),after:null,exactTurnIds:[],
+      message:"Calculate total revenue",target:{kind,id:kind==="agent"?codexAgent.id:codexWorkflow.id},files:[{...dataset,original:true}]};
+    const snapshot=run({workflow:codexWorkflow,executionPlan:compileWorkflowV2ExecutionPlan(codexWorkflow,[codexAgent]),
+      agents:[codexAgent],connections:[codexRunnerDescriptor(true)],initialInput:submission.message,clientIdempotencyKey:conversationRunKey(submission)});
+    const admitted=await runtimeControl(config,{operation:"runs.launch",repositoryId:scope.repositoryId,snapshot,
+      initiatorId:scope.actorId,codexIntegrationVersion:1,conversation:submission});
+    assert.match((await completed(admitted.runId)).output,/total revenue is 20/);
+    const created=codexStarts.at(-1);
+    assert.equal(created.submitted.resources.inputs[0].versionId,dataset.versionId);
+    assert.equal(created.submitted.resources.inputs[0].sha256,sha(incoming));
+    assert.doesNotMatch(created.submitted.prompt,/UK,7/);
+    const result=await runtimeControl(config,{operation:"runs.detail",repositoryId:scope.repositoryId,runId:admitted.runId});
+    assert.equal(result.files[0].mode,"original");
+    const [delivery]=result.deliverables;
+    assert.equal(result.deliverables.length,1);
+    assert.equal(delivery.jobId,created.jobId);
+    assert.equal(delivery.nodeId,kind==="agent"?"respond":"analyse");
+    assert.equal(delivery.sha256,sha(codexJobs.get(created.jobId).output));
+    assert.deepEqual(Buffer.from(await (await transfer({id:delivery.id,versionId:delivery.versionId},"download")).arrayBuffer()),codexJobs.get(created.jobId).output);
+    const conversation=await runtimeControl(config,{operation:"conversations.detail",repositoryId:scope.repositoryId,
+      scope:context,id:admitted.conversationId});
+    assert.equal(conversation.turns[0].deliverables[0].versionId,delivery.versionId);
+  }
+  assert.equal(codexStarts.length,2);
 
   const removable = await checked(await command({ action: "get", id: large.id }));
   const archivedLarge = await checked(await command({ action: "archive", id: large.id, revision: removable.revision }));

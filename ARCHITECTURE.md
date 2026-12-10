@@ -136,7 +136,7 @@ Setup and operating guidance is in [Advisor setup](docs/advisor-setup.md).
 - Repository-authorised users can upload, reuse and download versioned binary files. File ownership controls metadata and lifecycle mutations.
 - Runtime PostgreSQL owns file identities, extracted representations, lifecycle state and execution references. Private S3-compatible storage owns the original bytes at immutable application-generated keys.
 - The Worker authenticates browser requests. Runtime checks scoped authority and owns S3 credentials, transfer integrity and recovery.
-- Conversation and Workflow admission freeze exact versions and intended Agent recipients. Only selected Agents receive bounded excerpts or authorised native images. File input remains separate from published knowledge and Git-backed Artifacts.
+- Conversation and Workflow admission freeze exact versions and intended Agent recipients. Selected Agents receive bounded excerpts, authorised native images, or explicitly authorised originals in Codex. File input remains separate from published knowledge and Git-backed Artifacts.
 - PostgreSQL fences each upload, recovery and cleanup claim. Retired keys are isolated from newer retries and collected by existing Runtime reconciliation.
 - A shared composer and Runtime policy budgets document text and freezes exact extracted ranges in Run provenance. The original file stays intact and available through the signed download route.
 - Files are optional for ordinary Runtime and execution operations. Commissioning and recovery are covered in [Object storage operations](docs/object-storage.md).
@@ -154,7 +154,9 @@ Operator contract: [ADT Runtime](adt-runtime/README.md). PostgreSQL operations: 
 
 - Codex Runner is a separate trust boundary for model-directed command execution.
 - In the reference split design, Controller owns admission/control, Executor owns Codex identity and command execution, and Repository Manager alone owns trusted managed-Git state and authenticated Git transport.
-- Executor never receives GitHub installation credentials or infrastructure authority.
+- Executor receives verified job resources and model-facing tool schemas. Runtime retains Files storage credentials, external tool credentials, security policy, and durable invocation authority.
+- The existing signed Controller connection carries resource transfers and invocation results. Runtime associates each tool proposal with its admitted job and uses the shared approval and execution journal.
+- Explicit final deliverables cross back through the Controller to Runtime for validation, idempotent Files registration, and activation provenance.
 - Managed publication is explicit and reconciles uncertain mutations rather than replaying them.
 
 Operator/security contract: [Codex Runner](codex-runner/README.md).

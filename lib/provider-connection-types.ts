@@ -47,7 +47,7 @@ export class ProviderModelCompatibilityError extends Error {
   constructor(code:string, safeMessage:string){super(safeMessage);this.code=code}
 }
 export function supportsAgentSkills(adapter: string | undefined) {
-  return adapter !== undefined && supportsAgentTools(getProviderConnectionType(adapter));
+  return adapter === "codex-runner" || adapter !== undefined && supportsAgentTools(getProviderConnectionType(adapter));
 }
 export function usesJournaledAgentProgression(adapter:string,agent:{tools?:readonly unknown[];skills?:readonly unknown[];securityProfileId?:string},blockVersion?:number,readOnly=false){
   return supportsAgentTools(getProviderConnectionType(adapter))&&Boolean(agent.tools?.length||agent.skills?.length||agent.securityProfileId||blockVersion===4||blockVersion===5||readOnly);

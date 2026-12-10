@@ -72,6 +72,12 @@ Rejection produces a correlated denial rather than executing the call. Calls wit
 - Cancellation prevents new admissions but does not claim that already-dispatched external work stopped.
 - Exact deadlines, byte/token budgets, retry counters, transport cancellation, and persistence state transitions remain implementation details in source/tests.
 
+### Codex-originated invocations
+
+A compatible split Runner keeps the originating Codex turn open while Runtime advances the exact invocation through the shared Tool Inspector and journal. Runtime binds the result to the admitted job, thread, turn and call. Lost acknowledgements can be observed again with the same invocation identity.
+
+If the originating turn is interrupted, inspect the journal for any admitted calls and reconcile uncertain outcomes before starting a fresh execution. A confirmed result can outlive the Codex turn that requested it.
+
 ## Operator reconciliation
 
 Use the run inspector's **Agent tool activity** panel for an invocation whose external outcome is unknown. Only a delegated tool operator may reconcile it.

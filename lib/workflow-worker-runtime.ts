@@ -1,3 +1,5 @@
+import { agentHasCodexIntegration } from "./codex-integration-admission.ts";
+import { workflowCodexIntegration } from "./workflow-codex-integration.ts";
 import { runnerTransportFromEnvironment, type RunnerTransportEnvironment } from "./codex-runner-transport.ts";
 import { appendDocumentContext, runFileInputs } from "./file-execution.ts";
 import type { ProviderImage, RunFileAuthority } from "../adt-runtime/src/file-contract.ts";
@@ -68,6 +70,7 @@ type WorkflowNodeDependencies={
  vault:D1ProviderCredentialVault;
  nativeData?:Parameters<typeof executeJournaledWorkflowAgent>[0]["nativeData"];
  repositoryCredential:NonNullable<Parameters<typeof executeJournaledWorkflowAgent>[0]["repositoryCredential"]>;
+ fileService?: Pick<import("../adt-runtime/src/file-service.ts").FileService,"originalsForCodex"|"registerCodexDeliverable">;
  fileImages?:(authority:RunFileAuthority)=>Promise<ProviderImage[]>;
  managedCredential?:(run:WorkflowRun,stepId:string,capability:"write"|"pull_requests")=>Promise<import("./github-app.ts").RepositoryCredential>;
 };
@@ -145,6 +148,15 @@ try{
  if(active.status==="starting")await storage.failStep(scope.runId,scope.nodeId,active.iteration,active.attempt,{category:"configuration_invalid",safeMessage,retryable:false});
  await storage.recordGraphFailure(scope.runId,"configuration_invalid",safeMessage,scope.workflowGeneration);
  return{state:"failed" as const,safeMessage};
+}
+if(agent&&adapter==="codex-runner"&&(agentHasCodexIntegration(agent)||attachments.some(file=>file.mode==="original"))){
+ const codexIntegration=workflowCodexIntegration({env,scope,inputText,detail,attempt,agent,attachments,storage,database,
+  restrictions:node.blockType==="agent"&&(node.blockVersion===4||node.blockVersion===5)?node.config.toolRestrictions:undefined,
+  vault:dependencies?.vault,nativeData:dependencies?.nativeData,repositoryCredential:dependencies?.repositoryCredential,
+  fileService:dependencies?.fileService,configuration:createWorkflowADTRuntimeConfiguration(composition.runtimeEnv),
+  resolveConnection:composition.resolveConnectionForRun});
+ return executeDurableGraphNodeTurn({runId:scope.runId,nodeId:scope.nodeId,activationId:scope.activationId,inputText,storage,
+  runtimes:composition.runtimes,resolveConnection:composition.resolveConnectionForRun,suspendedRunMs:dependencies?.suspendedRunMs,codexIntegration});
 }
 if(agent&&(hasImages&&["anthropic-messages","ollama-chat"].includes(adapter??"")||usesJournaledAgentProgression(adapter??"",agent,node.blockVersion,hasReadOnlyExecution(detail.run))))return executeJournaledWorkflowAgent({env,scope,inputText,detail,attempt,agent,fileInputAuthority:hasImages?fileAuthority:undefined,restrictions:node.blockType==="agent"&&(node.blockVersion===4||node.blockVersion===5)?node.config.toolRestrictions:undefined,storage,database,vault:dependencies?.vault,nativeData:dependencies?.nativeData,repositoryCredential:dependencies?.repositoryCredential,configuration:createWorkflowADTRuntimeConfiguration(composition.runtimeEnv),resolveConnection:composition.resolveConnectionForRun});const repositoryId=detail.run.repositoryContext?.repositoryId,vault=dependencies?.vault??new D1ProviderCredentialVault(database as ProviderCredentialVaultDatabase,providerCredentialVaultV1KeyResolver(env.WORKFLOW_PROVIDER_SECRET_ENCRYPTION_KEY));let authorizedMcpTools:import("./workflow-adapter.ts").AuthorizedMcpTool[]|undefined;if(agent?.tools?.some(tool=>typeof tool!=="string"&&tool.type==="mcp")){if(!repositoryId)throw new Error("mcp_repository_context_missing");throw new Error("agent_tool_runtime_unsupported")}let runtimeSecurity:import("./workflow-adapter.ts").AuthorizedRuntimeSecurity|undefined;if(agent?.securityProfileId){if(!repositoryId)throw new Error("security_repository_context_missing");runtimeSecurity=await resolveFrozenSecurityProfile(repositoryId,agent,detail.run.securityProfileSnapshots,vault)}return executeDurableGraphNodeTurn({runId:scope.runId,nodeId:scope.nodeId,activationId:scope.activationId,inputText,storage,runtimes:composition.runtimes,resolveConnection:composition.resolveConnectionForRun,authorizedMcpTools,runtimeSecurity,suspendedRunMs:dependencies?.suspendedRunMs,...(hasImages?{loadImages:async()=>{
  if(!dependencies?.fileImages)throw Object.assign(new Error("file_selection_unavailable"),{category:"connection_unavailable",safeMessage:"An admitted image could not be read from object storage."});

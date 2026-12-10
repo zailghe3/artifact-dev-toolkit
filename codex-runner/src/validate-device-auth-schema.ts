@@ -144,16 +144,44 @@ export function validateCodexTestSchemas(input:unknown[]){
  return true;
 }
 
+export function validateCodexResourceSchemas(documents:SchemaDocument[]){
+ const client=documentWithTitle(documents,"ClientRequest"),server=documentWithTitle(documents,"ServerRequest"),
+   reply=documentWithTitle(documents,"DynamicToolCallResponse");
+ if(!client||!server||!reply)throw new Error("codex_resource_schema_missing_protocol");
+ const route=(document:SchemaDocument,method:string)=>{
+  const branch=requestBranch(document,method);
+  return branch&&branchParams(document,branch);
+ };
+ const thread=route(client,"thread/start"),threadProps=thread&&properties(thread);
+ const tools=threadProps&&resolvedVariants(client,threadProps.dynamicTools).map(variant=>resolveSchema(client,variant))
+   .find(variant=>variant&&hasType(variant,"array"));
+ const functionSpec=tools&&discriminatorVariant(client,tools.items,"type","function");
+ if(!functionSpec||!supportsProperties(functionSpec,["name","description","inputSchema"]))
+  throw new Error("codex_resource_schema_missing_dynamic_tool");
+ const roots=route(client,"skills/extraRoots/set");
+ const turn=route(client,"turn/start"),turnProps=turn&&properties(turn),
+  inputs=turnProps&&resolveSchema(client,turnProps.input),skill=inputs&&discriminatorVariant(client,inputs.items,"type","skill");
+ if(!roots||!supportsProperties(roots,["extraRoots"])||!skill||!supportsProperties(skill,["name","path"]))
+  throw new Error("codex_resource_schema_missing_skill_contract");
+ const call=route(server,"item/tool/call"),response=properties(reply.schema),
+   content=response&&resolveSchema(reply,response.contentItems),text=content&&discriminatorVariant(reply,content.items,"type","inputText");
+ if(!call||!supportsProperties(call,["threadId","turnId","callId","namespace","tool","arguments"])||
+    !response||!hasType(response.success,"boolean")||!text||!supportsProperties(text,["text"]))
+  throw new Error("codex_resource_schema_missing_call_contract");
+ return true;
+}
+
 async function generateAndValidate(command:string){
  const directory=await mkdtemp(join(tmpdir(),"codex-app-server-schema-"));
  try{
-  await execute(command,["app-server","generate-json-schema","--out",directory],{maxBuffer:4*1024*1024,timeout:30_000});
+  await execute(command,["app-server","generate-json-schema","--experimental","--out",directory],{maxBuffer:4*1024*1024,timeout:30_000});
   const files=await readdir(directory,{recursive:true});
   const jsonFiles=files.filter(file=>file.endsWith(".json"));
   if(jsonFiles.length===0)throw new Error("device_auth_schema_not_generated");
   const documents=await Promise.all(jsonFiles.map(async filename=>({filename,schema:JSON.parse(await readFile(join(directory,filename),"utf8")) as unknown})));
   validateDeviceAuthSchemas(documents);
   validateCodexTestSchemas(documents);
+  validateCodexResourceSchemas(documents);
  }finally{await rm(directory,{recursive:true,force:true})}
 }
 

@@ -25,3 +25,30 @@ for(const provider of ['openai-agents','anthropic-messages','ollama-chat'])test(
  await f.step();await f.step();assert.equal(externalCalls,0);assert.equal((await f.journal.get(f.options.id)).state,'waiting');await runtime.close();f.options.journal=new AgentJournal(f.db,f.journal.now,f.environment);await f.decide('approved');await start();await f.step();assert.equal(externalCalls,1);await f.step();await f.step();assert.equal((await f.step()).outputText,'finished');assert.equal(modelTurns,2);assert.equal(externalCalls,1);assert.equal(sessions.length,2);assert.notEqual(sessions[0],sessions[1]);assert.equal(seenCalls[0],seenCalls[1]);const modelRequests=wireRequests.filter(w=>w.request);assert.equal(modelRequests.length,2);for(const request of modelRequests)assert.equal('server' in request,false);
  const saved=(await f.journal.calls(f.options.id))[0];await assert.rejects(remote.agentOperation('/v1/agents/tool',{admissionId:saved.admission_id,executionDeadlineAt:Date.now()-1,invocationId:saved.id,fingerprint:saved.fingerprint,server:{url:'https://tools.example/mcp',transport:'streamable-http'},tool:{name:'change',inputSchema:f.tool.schema},arguments:JSON.parse(saved.arguments_json)},toolSecret),error=>error.ambiguous===false);assert.equal(externalCalls,1);
 });
+
+for (const decision of ["approved", "rejected"]) test(`Codex external proposal uses the durable exact-call journal and returns ${decision}`, async t => {
+ const f = await fixture(t);
+ f.options.provider = "codex-runner";
+ f.options.progress = () => { throw new Error("A Codex turn must never be recreated by the native provider path"); };
+ f.options.externalProposal = { id: "job-thread-turn-call", name: "change", arguments: { repo: "safe" } };
+ f.options.codexInvocation = { jobId: "fixture-job", threadId: "fixture-thread", turnId: "fixture-turn", callId: "fixture-call" };
+ assert.equal((await f.step()).state,"pending");
+ assert.equal((await f.step()).waiting,true);
+ const {call,approval} = await f.approval();
+ assert.equal(call.provider_call_id,"job-thread-turn-call");
+ const evidence = await f.db.prepare("SELECT evidence_json FROM agent_execution_events WHERE invocation_id=? AND kind='proposed_call'")
+  .bind(call.id).first();
+ assert.deepEqual(JSON.parse(evidence.evidence_json).codex,f.options.codexInvocation);
+ assert.equal(approval.status,"pending");
+ assert.equal(f.executions,0);
+ await f.decide(decision);
+ f.options.journal = new AgentJournal(f.db,f.journal.now,f.environment);
+ await f.step();
+ const result = await f.step();
+ assert.equal(result.state,"tool_result");
+ assert.equal(result.success,decision==="approved");
+ assert.deepEqual(await f.step(),result);
+ assert.equal(f.executions,decision==="approved"?1:0);
+ const stored=JSON.parse(result.text);
+ if(decision==="rejected")assert.equal(stored.code,"human_rejected");
+});

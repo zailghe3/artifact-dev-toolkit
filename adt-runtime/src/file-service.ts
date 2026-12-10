@@ -286,7 +286,7 @@ export class FileService {
     [version.id, version.operation_token, version.object_key])).rowCount) throw conflict();
   }
 
-  async upload(scope: Scope, selection: FileSelection, checksum: string, source: Readable, signal: AbortSignal) {
+  async upload(scope: Scope, selection: FileSelection, checksum: string, source: Readable, signal: AbortSignal, expectedMediaType?: string) {
     const storage = this.storage;
     return this.transfer(async () => {
       const version = await this.claim(scope, selection, checksum);
@@ -295,13 +295,16 @@ export class FileService {
       try {
         await temporary(async path => {
           await spool(source, path, version.size, checksum, signal, "file_checksum_mismatch");
+          const expectedExtraction = expectedMediaType ? await extract(path,version.filename,version.size) : undefined;
+          if(expectedExtraction&&(expectedExtraction.mediaType!==expectedMediaType||expectedExtraction.extraction==="failed"))
+            throw new FileFailure("file_checksum_mismatch");
           await this.checkUploadClaim(version, signal);
           enteredStorage = true;
           await storage.put(version.object_key, path, version.size, checksum, signal);
           const observed = await storage.info(version.object_key, signal);
           if (observed.size !== version.size || observed.sha256 !== checksum) throw new FileFailure("storage_object_corrupt");
           await this.verified(version, undefined, signal);
-          const extraction = await extract(path, version.filename, version.size);
+          const extraction = expectedExtraction ?? await extract(path, version.filename, version.size);
           await this.available(scope, version, extraction);
         });
         return versionView(await this.version(scope, selection));
@@ -369,6 +372,68 @@ export class FileService {
       }
       return images;
     });
+  }
+
+  async originalsForCodex(authority: RunFileAuthority, activation: { iteration: number; attempt: number }) {
+    const versions = await this.pool.query<VersionRow>(`SELECT v.* FROM file_execution_inputs i
+      JOIN file_execution_agents a ON a.run_id=i.run_id
+      JOIN workflow_runs r ON r.id=i.run_id AND r.repository_id=i.repository_id
+      JOIN workflow_step_attempts s ON s.run_id=r.id AND s.step_id=a.node_id
+      JOIN file_versions v ON v.repository_id=i.repository_id AND v.file_id=i.file_id AND v.id=i.version_id
+      WHERE i.run_id=$1 AND a.node_id=$2 AND r.workflow_generation=$3 AND r.status='running'
+        AND r.cancel_requested_at IS NULL AND s.iteration=$4 AND s.attempt=$5 AND s.status='starting'
+        AND i.mode='original' AND NOT i.requested_excerpt AND NOT i.shortened AND v.status='available'
+      ORDER BY i.position`, [authority.runId, authority.nodeId, authority.generation, activation.iteration, activation.attempt]);
+    if (!versions.rows.length) throw missing();
+    if (versions.rows.length > 8 || versions.rows.reduce((total, version) => total + version.size, 0) > 12 * 1024 * 1024)
+      throw new FileFailure("file_size_limit");
+    return this.transfer(async () => {
+      const signal = AbortSignal.timeout(45_000);
+      const result = [];
+      for (const version of versions.rows) {
+        result.push(await temporary(async path => {
+          await this.verified(version, path, signal);
+          return { id: version.file_id, versionId: version.id, filename: version.filename,
+            sha256: version.sha256, size: version.size, base64: (await readFile(path)).toString("base64") };
+        }));
+      }
+      return result;
+    });
+  }
+
+  async registerCodexDeliverable(authority: RunFileAuthority, activation: {
+    activationId: string; iteration: number; attempt: number; jobId: string;
+  }, output: { filename: string; size: number; sha256: string; base64: string; mediaType: string }) {
+    const { rows: [run] } = await this.pool.query<{ repository_id: string; initiator_id: string }>(`SELECT r.repository_id,r.initiator_id
+      FROM workflow_runs r JOIN workflow_step_attempts s ON s.run_id=r.id
+      WHERE r.id=$1 AND r.workflow_generation=$2 AND r.status='running' AND r.cancel_requested_at IS NULL
+        AND r.initiator_id IS NOT NULL AND s.step_id=$3 AND s.graph_activation_id=$4 AND s.iteration=$5 AND s.attempt=$6
+        AND s.status='waiting_provider' AND s.provider_task_id=$7`,
+    [authority.runId, authority.generation, authority.nodeId, activation.activationId, activation.iteration, activation.attempt, activation.jobId]);
+    if (!run) throw conflict();
+    const scope = { repositoryId: Number(run.repository_id), actorId: Number(run.initiator_id) };
+    const params = [authority.runId, authority.nodeId, activation.iteration, activation.attempt, output.filename];
+    // The generated request ID is persisted before entering the usual Files
+    // reservation/upload lifecycle, so retries converge on one immutable version.
+    await this.pool.query(`INSERT INTO codex_deliverables(run_id,node_id,iteration,attempt,filename,repository_id,activation_id,job_id,
+      size,sha256,request_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING`,
+    [...params, scope.repositoryId, activation.activationId, activation.jobId, output.size, output.sha256, randomUUID()]);
+    const { rows: [entry] } = await this.pool.query<{ request_id: string; job_id: string; sha256: string; size: number; version_id: string | null }>(
+      `SELECT request_id,job_id,sha256,size,version_id FROM codex_deliverables
+        WHERE run_id=$1 AND node_id=$2 AND iteration=$3 AND attempt=$4 AND filename=$5`, params);
+    if (!entry || entry.job_id !== activation.jobId || entry.sha256 !== output.sha256 || entry.size !== output.size) throw conflict();
+    if (entry.version_id) return;
+    const reserved = await this.reserve(scope, { requestId: entry.request_id, filename: output.filename, size: output.size,
+      sha256: output.sha256, source: "library" });
+    if (reserved.status === "uploading" || reserved.status === "uncertain")
+      await this.recoverUpload(scope, reserved);
+    else if (reserved.status !== "available")
+      await this.upload(scope, reserved, output.sha256, Readable.from([Buffer.from(output.base64, "base64")]), AbortSignal.timeout(90_000),output.mediaType);
+    const version = await this.version(scope, reserved);
+    if (version.status !== "available" || version.sha256 !== output.sha256 || version.media_type !== output.mediaType) throw conflict();
+    await this.pool.query(`UPDATE codex_deliverables SET file_id=$6,version_id=$7
+      WHERE run_id=$1 AND node_id=$2 AND iteration=$3 AND attempt=$4 AND filename=$5 AND file_id IS NULL`,
+    [...params, reserved.id, reserved.versionId]);
   }
 
   private async change(scope: Scope, input:
