@@ -27,7 +27,10 @@ import { AdtDataTools } from '../../lib/adt-data-tools.ts';
 import { nativeFixture } from '../support/native-adt-fixture.mjs';
 import { run as workflowRun } from '../support/advisor-fixtures.mjs';
 import { installTsxHook } from '../render-tsx.mjs';
-import { agentDefinitionSchema, compileWorkflowV2ExecutionPlan, validateAgentConnectionOptions } from '../../lib/workflow-definitions.ts';
+import { workflowRunActivity } from "../../lib/workflow-run-activity.ts";
+import { executeJournaledWorkflowAgent } from "../../lib/workflow-agent-execution.ts";
+import { assertRunSkills } from "../../lib/skill-admission.ts";
+import { workflowDefinitionSchema, agentDefinitionSchema, compileWorkflowV2ExecutionPlan, validateAgentConnectionOptions } from '../../lib/workflow-definitions.ts';
 import { codexRunnerDescriptor } from '../../lib/workflow-connections.ts';
 import { conversationRunKey } from '../../adt-runtime/src/conversation-contract.ts';
 
@@ -548,6 +551,102 @@ test('Runtime initializes PostgreSQL and retains its scoped vault and Workflow j
   ]);
   assert.equal(installation.rootKey.fingerprint(), concurrent.rootKey.fingerprint());
   assert.equal((await stat(keyPath)).mode & 0o777, 0o600);
+  await t.test('governs initial and model-directed Skill use and keeps content out of activity', async () => {
+    const db = new PostgresWorkflowDatabase(pool);
+    const storage = new D1WorkflowRunStorage(db);
+    const vault = new D1ProviderCredentialVault(db, version => installation.rootKey.vaultKey(42, version), 1, undefined, undefined, 42);
+    const ids = ['required-skill', 'selected-skill', 'discoverable-skill'];
+    const revision = 'a'.repeat(40), commit = 'b'.repeat(40);
+    const skills = ids.map((id, index) => ({ id, revision, ...(index === 0 ? { mandatory: true } : {}) }));
+    const agent = agentDefinitionSchema.parse({ schemaVersion: 2, id: 'skill-fixture', name: 'Skill fixture', description: '', status: 'draft',
+      connectionKey: 'agents', prompt: { source: 'custom', text: 'Classify the example.' }, skills, tools: ['adt_workflow_read'] });
+    const workflow = workflowDefinitionSchema.parse({ schemaVersion: 2, id: 'skill-review', name: 'Skill review', description: '', status: 'draft',
+      nodes: [{ id: 'analyse', blockType: 'agent', blockVersion: 4, config: { agentId: agent.id, executionOverrides: ['skills'] } }],
+      edges: [], limits: { maxStepExecutions: 1 } });
+    const run = workflowRun({ workflow, agents: [agent], executionPlan: compileWorkflowV2ExecutionPlan(workflow, [agent]) });
+    run.skillSnapshot = { version: 1, catalogues: { [agent.id]: skills.map(grant => ({ ...grant, commit, description: `Description for ${grant.id}` })) },
+      selections: [{ nodeId: 'analyse', skills: { selected: [{ id: ids[1], revision }] } }] };
+    assertRunSkills(run);
+    await storage.createRun(run);
+    const activationId = 'skill-activation';
+    await storage.ensureGraphActivation(run.id, 'analyse', activationId);
+    const scope = { runId: run.id, workflowGeneration: 1, nodeId: 'analyse', activationId, iteration: 1, attempt: 1 };
+    const touched = [];
+    const skillRepository = {
+      manifest: async (id, receivedCommit, receivedRevision) => {
+        assert.equal(receivedCommit, commit);
+        assert.equal(receivedRevision, revision);
+        touched.push(id);
+        return { instructions: `PRIVATE_INSTRUCTIONS_${id}`, resources: [{ path: 'references/rules.md', size: 16, executable: false }] };
+      },
+      resource: async (id, receivedCommit, receivedRevision, path, canRead) => {
+        assert.equal(id, ids[2]); assert.equal(receivedCommit, commit); assert.equal(receivedRevision, revision);
+        assert.equal(path, 'references/rules.md'); assert.ok(canRead({ path, size: 16, executable: false }));
+        return { path, bytes: Buffer.from('PRIVATE_FIXTURE_RULE') };
+      },
+    };
+    const runtime = { agentOperation: async (path, { request }) => {
+      assert.equal(path, '/v1/agents/progress');
+      assert.match(request.conversation[0].text, /PRIVATE_INSTRUCTIONS_required-skill/);
+      assert.match(request.conversation[0].text, /PRIVATE_INSTRUCTIONS_selected-skill/);
+      assert.doesNotMatch(request.conversation[0].text, /PRIVATE_INSTRUCTIONS_discoverable-skill/);
+      assert.deepEqual(request.tools.map(tool => tool.name).sort(), ['adt_skill', 'adt_workflow_read']);
+      const propose = (name, args) => ({ version: 1, text: '', calls: [{ id: `call-${request.turn}`, name, arguments: args }] });
+      const last = request.conversation.at(-1);
+      if (request.turn === 1) return propose('adt_skill', { action: 'discover' });
+      const result = JSON.parse(last.text).result;
+      if (request.turn === 2) {
+        assert.equal(result.skills[2].id, ids[2]);
+        assert.equal(result.instructions, undefined);
+        return propose('adt_skill', { action: 'load', id: ids[2] });
+      }
+      if (request.turn === 3) {
+        assert.match(result.instructions, /PRIVATE_INSTRUCTIONS_discoverable-skill/);
+        return propose('adt_skill', { action: 'read', id: ids[2], path: 'references/rules.md' });
+      }
+      if (request.turn === 4) {
+        assert.equal(result.text, 'PRIVATE_FIXTURE_RULE');
+        return propose('adt_workflow_read', { workflowId: workflow.id });
+      }
+      assert.ok(result.matchedWorkflow || result.observation);
+      return { version: 1, text: 'Classified', calls: [] };
+    } };
+    let outcome;
+    for (let index = 0; index < 22; index++) {
+      const detail = await storage.getRun(run.id);
+      assert.deepEqual(detail.run.skillSnapshot, run.skillSnapshot);
+      outcome = await executeJournaledWorkflowAgent({ env: {}, scope, inputText: 'Review this example', detail, attempt: detail.attempts.at(-1),
+        agent: detail.run.agentSnapshots[agent.id], storage, database: db, vault, skillRepository, configuration: {}, runtime,
+        repositoryCredential: async () => ({ token: 'fixture', permissions: { contents: 'read' } }),
+        resolveConnection: async (_key, value) => ({ ...value, credential: 'test' }),
+        nativeData: { authorize: async () => {}, execute: async () => ({ matchedWorkflow: true }) } });
+      if (outcome.state !== 'pending') break;
+    }
+    assert.deepEqual(outcome, { state: 'completed', outputText: 'Classified' });
+    assert.deepEqual(touched, ids);
+    const activity = await workflowRunActivity(db, run.id);
+    const consumed = activity.entries.find(entry => entry.skills?.length).skills;
+    assert.deepEqual(consumed.map(skill => [skill.id, skill.required, skill.selected, [...skill.observations].sort()]), [
+      [ids[0], true, false, ['discovered', 'mandatory']], [ids[1], false, true, ['discovered', 'selected']], [ids[2], false, false, ['autonomous', 'discovered', 'resource']],
+    ]);
+    assert.doesNotMatch(JSON.stringify(activity), /PRIVATE_|references\/rules/);
+
+    // Simulate an already persisted Run with settings that now fail initial Skill policy.
+    const conflicted = { ...run, id: crypto.randomUUID(), executionOverrides: [{ nodeId: 'analyse', tools: [] }] };
+    assert.throws(() => assertRunSkills(conflicted), /skill_initial_tool_disabled/);
+    await storage.createRun(conflicted);
+    await pool.query('UPDATE workflow_runs SET execution_overrides=$1 WHERE id=$2', [JSON.stringify(conflicted.executionOverrides), conflicted.id]);
+    await storage.ensureGraphActivation(conflicted.id, 'analyse', activationId);
+    const detail = await storage.getRun(conflicted.id);
+    const blocked = await executeJournaledWorkflowAgent({ env: {}, scope: { ...scope, runId: conflicted.id },
+      inputText: 'Review this example', detail, attempt: detail.attempts.at(-1), agent: detail.run.agentSnapshots[agent.id],
+      storage, database: db, vault, configuration: {}, resolveConnection: async (_key, value) => ({ ...value, credential: 'test' }),
+      skillRepository: { manifest: async () => assert.fail('Conflicting initial Skill must not read a manifest') },
+      runtime: { agentOperation: async () => assert.fail('Conflicting initial Skill must not reach the model') },
+    });
+    assert.equal(blocked.state, 'failed');
+    assert.match(blocked.safeMessage, /need Skill access/);
+  });
   await verifyProductionStartup(t, keyPath, pool);
   const openVault = (root, repositoryId, version = 1) =>
     new D1ProviderCredentialVault(new PostgresWorkflowDatabase(pool),

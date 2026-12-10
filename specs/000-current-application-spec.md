@@ -30,8 +30,11 @@
 
 ## 3. Artifact Library
 
-- The library presents validated prompts, snippets, templates, and app ideas from the configured repository.
-- Users can search the loaded catalogue by relevant metadata and body text.
+- The library presents validated prompts, snippets, templates, app ideas, and Agent Skills from the configured repository.
+- Users can search artifacts by relevant metadata and body text and Skills by name and description.
+- Skills contain reusable instructions and a package of supporting resources. Authorised users can create, import, inspect, edit, export, and delete a complete package from the Artifact Library.
+- Skill imports support package directories and interoperable uncompressed archives. Archives preserve nested paths, file content, and the executable bit on supported text resources. Folder imports use known or explicitly selected executable permissions.
+- Skill management treats scripts and assets as data. Repository permission controls access to these human operations.
 - Users can open rendered artifact details and copy the reusable Markdown body without repository metadata.
 - Missing artifacts use the normal not-found experience rather than an operational failure.
 - Healthy catalogue state remains secondary to the primary content workflow; stale, degraded, or unavailable state is visible when it affects use.
@@ -41,7 +44,7 @@
 - Artifact Library Markdown has no lifecycle state. Content on the configured canonical branch is active catalogue content.
 - Users can create, preview, edit, vary, and delete artifacts.
 - Variations are ordinary same-type artifacts linked through `sourceId`.
-- Existing mutations use the exact observed source path and revision.
+- Existing mutations use the exact observed source path and revision. A Skill revision identifies the complete package, and a package mutation commits atomically.
 - Stale, conflicting, or ambiguous writes fail safely.
 - An uncertain mutation is never automatically replayed; the user is told to re-check repository state before resubmitting.
 - Successful writes invalidate stale catalogue state.

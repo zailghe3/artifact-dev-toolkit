@@ -1,3 +1,4 @@
+import { MAX_SKILL_FILES, MAX_SKILL_FILE_BYTES, MAX_SKILL_PACKAGE_BYTES, SKILL_ROOT, skillPathSegments, validateSkillPackage, type SkillPackageFile } from "./skill-package.ts";
 import {KNOWLEDGE_ROOT,parseKnowledge} from "./advisor-knowledge.ts";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -38,6 +39,47 @@ async function walkMarkdownFiles(dir: string): Promise<string[]> {
 async function walkConnectionFiles(dir:string,includeSymlinks=false):Promise<string[]>{try{const entries=await fs.readdir(dir,{withFileTypes:true});return(await Promise.all(entries.map(entry=>{const full=path.join(dir,entry.name);if(entry.isDirectory())return walkConnectionFiles(full,includeSymlinks);if(entry.isFile()||includeSymlinks&&entry.isSymbolicLink())return[full];return[]}))).flat()}catch(error){if((error as NodeJS.ErrnoException).code==="ENOENT")return[];throw error}}
 function normalizeRelative(file: string, root: string) { return path.relative(root, file).split(path.sep).join("/"); }
 
+async function validateSkills(root: string, errors: ArtifactRepositoryValidationError[]) {
+  const folder = path.join(root, SKILL_ROOT);
+  let entries;
+  try {
+    if (!(await fs.lstat(folder)).isDirectory()) throw Error();
+    entries = await fs.readdir(folder, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") errors.push({ file: SKILL_ROOT, reason: "Skills must be stored in a real directory." });
+    return;
+  }
+  if (entries.length > 100) {
+    errors.push({ file: SKILL_ROOT, reason: "Skill catalogue exceeds its package limit." });
+    return;
+  }
+  for (const entry of entries) {
+    const files: SkillPackageFile[] = [];
+    let bytes = 0;
+    let visited = 0;
+    async function scan(directory: string, prefix = "") {
+      for (const resource of await fs.readdir(directory, { withFileTypes: true })) {
+        const resourcePath = prefix + resource.name;
+        const fullPath = path.join(directory, resource.name);
+        skillPathSegments(resourcePath);
+        if (++visited > MAX_SKILL_FILES * 8) throw Error();
+        if (resource.isDirectory()) await scan(fullPath, resourcePath + "/");
+        else {
+          if (!resource.isFile() || files.length >= MAX_SKILL_FILES) throw Error();
+          const stat = await fs.lstat(fullPath);
+          if (!stat.isFile() || stat.size > MAX_SKILL_FILE_BYTES || (bytes += stat.size) > MAX_SKILL_PACKAGE_BYTES) throw Error();
+          files.push({ path: resourcePath, bytes: await fs.readFile(fullPath), executable: Boolean(stat.mode & 0o111) });
+        }
+      }
+    }
+    try {
+      if (!entry.isDirectory()) throw Error();
+      await scan(path.join(folder, entry.name));
+      validateSkillPackage(entry.name, files);
+    } catch { errors.push({ file: `${SKILL_ROOT}/${entry.name}`, reason: "Invalid Skill package structure, metadata, or resource." }); }
+  }
+}
+
 export async function validateExternalArtifactRepository(checkoutDir: string): Promise<ArtifactRepositoryValidationResult> {
   const checkoutRoot=path.resolve(checkoutDir),errors:ArtifactRepositoryValidationError[]=[],ids=new Map<string,string>();let artifactCount=0;
   const roots=ARTIFACT_DIRECTORIES.map(directory=>path.join(checkoutRoot,directory));
@@ -75,5 +117,6 @@ export async function validateExternalArtifactRepository(checkoutDir: string): P
     const displayPath=normalizeRelative(file,checkoutRoot);
     try{if((await fs.lstat(file)).isSymbolicLink()||!displayPath.startsWith(`${KNOWLEDGE_ROOT}/`))throw Error();parseKnowledge(await fs.readFile(file,"utf8"),displayPath)}catch{errors.push({file:displayPath,reason:"Knowledge must use flat advisor/knowledge/<id>.md with valid knowledge metadata and bounded Markdown."})}
   }
+  await validateSkills(checkoutRoot, errors);
   return { valid: errors.length === 0, artifactCount, errors };
 }

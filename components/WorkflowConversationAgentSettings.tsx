@@ -3,7 +3,7 @@
 import { executionOverrideFields, type ExecutionOverrideField } from "../adt-runtime/src/conversation-execution-contract";
 
 const labels: Record<ExecutionOverrideField, string> = {
-  model: "Model", reasoningEffort: "Reasoning effort", verbosity: "Verbosity", tools: "Tool selection",
+  model: "Model", reasoningEffort: "Reasoning effort", verbosity: "Verbosity", tools: "Tool selection", skills: "Skill selection",
 };
 
 export function WorkflowConversationAgentSettings({ visibility, allowed, onChange }: {

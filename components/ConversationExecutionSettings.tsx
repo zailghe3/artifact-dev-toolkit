@@ -1,5 +1,7 @@
 "use client";
 
+import { SKILL_TOOL, skillInitialPolicyMessages } from "../adt-runtime/src/skill-contract";
+
 import { apiErrorMessage } from "@/lib/api-request";
 import { useState } from "react";
 import { executionOverridesSchema, type ExecutionOverride } from "../adt-runtime/src/conversation-execution-contract";
@@ -16,6 +18,16 @@ function AgentSettings({ option, value, change }: {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const chosenTools = value.tools ?? option.tools;
+  const availableSkills = option.skills ?? [];
+  const selectedSkills = value.skills?.selected ?? [];
+  const skillInitialConflict = option.skillInitialConflict ??
+    (value.tools && !value.tools.includes(SKILL_TOOL) ? "skill_initial_tool_disabled" : undefined);
+  const isSelected = (id: string, revision: string) => selectedSkills.some(item => item.id === id && item.revision === revision);
+  const limitSkills = value.skills?.allowlist !== undefined;
+  function changeSkills(selected: NonNullable<ExecutionOverride["skills"]>["selected"], limited = limitSkills) {
+    change({ ...value, skills: selected.length || limited ? { selected,
+      ...(limited ? { allowlist: availableSkills.filter(skill => skill.mandatory || selected.some(item => item.id === skill.id)).map(skill => skill.id) } : {}) } : undefined });
+  }
   const modelList = `adt-models-${option.nodeId}`;
   async function listModels() {
     setLoading(true);
@@ -52,6 +64,19 @@ function AgentSettings({ option, value, change }: {
           ...value, tools: event.target.checked ? [...chosenTools, tool] : chosenTools.filter(value => value !== tool),
         })} />{tool}
       </label>)}
+    </fieldset>}
+    {option.eligible.includes("skills") && <fieldset className="grid gap-1">
+      <legend>Skills to load</legend>
+      {skillInitialConflict && <p className="text-sm">{skillInitialPolicyMessages[skillInitialConflict]}</p>}
+      {availableSkills.map(skill => <label key={skill.id} className="flex gap-2">
+        <input type="checkbox" disabled={skill.mandatory || Boolean(skillInitialConflict && !isSelected(skill.id, skill.revision))}
+          checked={Boolean(skill.mandatory) || isSelected(skill.id, skill.revision)}
+          onChange={event => changeSkills(event.target.checked ? [...selectedSkills.filter(item => item.id !== skill.id), { id: skill.id, revision: skill.revision }] : selectedSkills.filter(item => item.id !== skill.id))} />
+        {skill.id}{skill.mandatory && " (required)"}
+      </label>)}
+      <label className="flex gap-2"><input type="checkbox" checked={limitSkills}
+        onChange={event => changeSkills(selectedSkills, event.target.checked)} />Limit access to required and selected Skills</label>
+      {selectedSkills.some(item => !availableSkills.some(skill => skill.id === item.id && skill.revision === item.revision)) && <p role="alert">A saved selection is no longer available. Reset settings to clear it.</p>}
     </fieldset>}
     {error && <p role="alert" className="text-destructive">{error}</p>}
   </fieldset>;

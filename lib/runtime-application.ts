@@ -1,3 +1,5 @@
+import { SKILL_EXECUTION_VERSION } from "../adt-runtime/src/skill-contract.ts";
+import { assertRunSkills, sameSkillSelections, skillSelections } from "./skill-admission.ts";
 import { EVALUATOR_VERSION, usesDeterministicConditions } from "../adt-runtime/src/workflow-condition.ts";
 import { selectedAdvisorWorkflowId } from "../adt-runtime/src/operational-settings-contract.ts";
 import { fileSelectionReceipt } from "../adt-runtime/src/file-contract.ts";
@@ -450,6 +452,10 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         if (context.repositoryId !== command.repositoryId || !/^[a-f0-9-]{36}$/.test(run.id) ||
           run.workflowGeneration !== 1 || run.status !== "queued" || isLegacyRunReadOnly(run)) throw new Error("invalid_run_snapshot");
         if (run.executionOverrides !== undefined) throw new Error("invalid_run_snapshot");
+        if (run.skillSnapshot && command.skillVersion !== SKILL_EXECUTION_VERSION) throw new Error("skill_runtime_unavailable");
+        assertRunSkills(run, command.conversation?.target.kind === "agent");
+        if (command.conversation && !sameSkillSelections(run.skillSnapshot?.selections, skillSelections(command.conversation.settings)))
+          throw new Error("skill_configuration");
         assertWorkflowPolicyCommissioned(run);
         assertRunExecutionPolicy(run);
         if (run.executionPlan && "planVersion" in run.executionPlan && usesDeterministicConditions(run.executionPlan)) {
@@ -591,6 +597,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
           const saved = await scoped.createRun(run);
           if (!submission && saved.run.id !== run.id) {
             const originalFiles = await runFileInputs(database, saved.run.id);
+            if (!sameSkillSelections(saved.run.skillSnapshot?.selections, run.skillSnapshot?.selections)) throw new Error("workflow_idempotency_conflict");
             if (agentDigest(originalFiles.map(fileSelectionReceipt)) !== agentDigest(command.files ?? []))
               throw new Error("workflow_idempotency_conflict");
           }

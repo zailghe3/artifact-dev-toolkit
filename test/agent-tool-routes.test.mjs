@@ -7,6 +7,7 @@ import {AgentJournal} from '../lib/agent-journal.ts';
 import {D1McpPolicyAuthority} from '../lib/mcp-policy-authority.ts';
 import {GitHubToolDefinitionRepository} from '../lib/tool-definition-repository.ts';
 import {browserMutationRejection} from '../lib/request-origin.ts';
+import {executeSkillRead,skillTool} from '../lib/skill-execution.ts';
 const require=installTsxHook(),Module=require('node:module'),original=Module._load;let context;
 const {RuntimeManagementError}=require('../lib/runtime-service-client.ts');
 Module._load=function(request,...rest){if(request==='@/lib/auth')return{requireApiRepositoryAccess:async request=>browserMutationRejection(request)??(context.authorized?{access:{repositoryId:42},session:{login:context.actor}}:new Response(null,{status:401}))};if(request==='@/lib/workflow-services')return{workflowRuntimeCommand:async command=>{
@@ -81,4 +82,64 @@ test('sensitive native disclosure requires explicit acknowledgement at the authe
  assert.equal((await route.POST(request({...body,sensitiveDisclosureAcknowledged:false}),params)).status,409);
  context.actor='member';assert.equal((await route.POST(request({...body,sensitiveDisclosureAcknowledged:true}),params)).status,403);context.actor='reviewer';
  assert.equal((await route.POST(request({...body,sensitiveDisclosureAcknowledged:true}),params)).status,200);assert.equal((await f.approval()).approval.status,'approved');assert.equal(f.executions,0);
+});
+
+for (const decision of ['approved', 'rejected']) test(`Skill read is inspectable and stays blocked until ${decision}`, async t => {
+ const catalogue = [{ id: 'review-guide', revision: 'a'.repeat(40), commit: 'b'.repeat(40), description: 'PRIVATE_SKILL_SUMMARY' }];
+ const exactRead = { action: 'read', id: catalogue[0].id, path: 'references/review.md' };
+ const providerCallId = 'PRIVATE_PROVIDER_CALL';
+ const tool = skillTool(catalogue);
+ let reads = 0, modelResult;
+ const f = await fixture(t, { options: {
+  tools: [tool], restrictions: { requireApproval: [tool.key] },
+  progress: async ({ turn, conversation }) => {
+   if (turn === 1) return { version: 1, text: 'PRIVATE_MODEL_TEXT', calls: [{ id: providerCallId, name: tool.alias, arguments: exactRead }] };
+   modelResult = conversation.at(-1);
+   return { version: 1, text: 'Finished', calls: [] };
+  },
+  execute: async (_tool, call) => executeSkillRead(JSON.parse(call.arguments_json), catalogue, {
+   manifest: async () => assert.fail('An exact resource request must not load instructions'),
+   resource: async (id, commit, revision, path, canRead) => {
+    assert.deepEqual([id, commit, revision, path], [exactRead.id, catalogue[0].commit, catalogue[0].revision, exactRead.path]);
+    assert.equal(canRead({ path, size: 18, executable: false }), true);
+    reads++;
+    return { path, bytes: Buffer.from('PRIVATE_SKILL_DATA') };
+   },
+  }, call.execution_deadline_at),
+ } });
+ f.advance(Date.now() - f.journal.now());
+ await f.step();
+ assert.equal((await f.step()).waiting, true);
+ const { call, approval } = await f.approval();
+ const params = { params: Promise.resolve({ runId: f.options.runId }) };
+ context = { f, actor: 'reviewer', authorized: true, repositoryId: 42, wakes: 0,
+  repository: { get: async () => assert.fail('Skill approval must use native authority') } };
+ const inspect = async () => (await route.GET(new Request('https://adt.example'), params)).json();
+ const { tools: [pending] } = await inspect();
+ assert.deepEqual(pending.arguments, { ...exactRead, revision: catalogue[0].revision });
+ assert.equal(pending.id, call.id);
+ assert.equal(pending.activationId, f.options.activationId);
+ assert.equal(pending.approval.canDecide, true);
+ assert.equal(pending.approval.canReject, true);
+ assert.doesNotMatch(JSON.stringify(pending), /PRIVATE_|bbbbbbbbbbbb/);
+ context.actor = 'operator';
+ const operator = await inspect();
+ assert.equal(operator.operator, true);
+ assert.deepEqual(operator.tools[0].arguments, pending.arguments);
+ context.actor = 'reviewer';
+ assert.equal((await f.step()).waiting, true);
+ assert.equal(reads, 0);
+ const body = { action: 'approval', approvalId: approval.id, decisionId: crypto.randomUUID(), decision };
+ assert.equal((await route.POST(request(body), params)).status, 200);
+ assert.equal(reads, 0);
+ for (let index = 0; !modelResult && index < 6; index++) await f.step();
+ assert.equal(modelResult.callId, providerCallId);
+ assert.equal(reads, decision === 'approved' ? 1 : 0);
+ if (decision === 'rejected') {
+  assert.equal(modelResult.denied, true);
+  assert.equal(JSON.parse(modelResult.text).code, 'human_rejected');
+ } else assert.match(modelResult.text, /PRIVATE_SKILL_DATA/);
+ const { tools: [finished] } = await inspect();
+ assert.deepEqual(finished.result, { contentHidden: true });
+ assert.doesNotMatch(JSON.stringify(finished), /PRIVATE_/);
 });

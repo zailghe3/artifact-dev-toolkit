@@ -37,12 +37,3 @@ jobs:
       smoke_adrian_image: ${{ needs.classify.outputs.smoke_adrian_image == 'true' }}
       smoke_runner_image: ${{ needs.classify.outputs.smoke_runner_image == 'true' }}
       smoke_runner_proxy_policy: ${{ needs.classify.outputs.smoke_runner_proxy_policy == 'true' }}
-
-  validate-feature-requests:
-    name: validate-feature-requests
-    needs: classify
-    if: needs.classify.outputs.has_feature_request_changes == 'true'
-    uses: ./.github/workflows/reusable-validate-feature-requests.yml
-    with:
-      ref: ${{ github.event.pull_request.head.sha }}
-      files: ${{ needs.classify.outputs.canonical_feature_files }}

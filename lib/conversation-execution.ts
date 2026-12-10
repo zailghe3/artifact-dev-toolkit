@@ -1,3 +1,5 @@
+import { SKILL_TOOL, type SkillGrant, type SkillInitialPolicyConflict } from "../adt-runtime/src/skill-contract.ts";
+import { assertInitialSkillPolicy, blockSkillToolRestrictions, effectiveSkillGrants, initialSkillPolicy } from "./skill-admission.ts";
 import { grantKey, isAgentToolAllowed, type ExecutionLimits } from "../adt-runtime/src/agent-contract.ts";
 import { executionOverrideFields, type ExecutionOverride, type ExecutionOverrideField } from "../adt-runtime/src/conversation-execution-contract.ts";
 import type { AgentDefinitionV1, GenericWorkflowExecutionPlan } from "./workflow-definitions.ts";
@@ -11,6 +13,8 @@ export type ExecutionOption = {
   nodeId: string; name: string; connectionKey: string; adapter: string; model?: string; reasoningEffort?: string; verbosity?: string;
   eligible: ExecutionOverrideField[];
   tools: string[];
+  skills?: SkillGrant[];
+  skillInitialConflict?: SkillInitialPolicyConflict;
 };
 type SettingsRun = Pick<WorkflowRun, "executionPlan" | "agentSnapshots" | "connectionSnapshots">;
 
@@ -31,10 +35,6 @@ export function fileContextRecipients(run: SettingsRun, singleAgent: boolean): F
   });
 }
 
-function toolRestrictions(node: AgentNode) {
-  return (node.blockVersion === 4 || node.blockVersion === 5) ? node.config.toolRestrictions : undefined;
-}
-
 export function executionOptions(run: SettingsRun, singleAgent: boolean): ExecutionOption[] {
   const plan = run.executionPlan;
   if (!plan || !("planVersion" in plan)) return [];
@@ -45,13 +45,17 @@ export function executionOptions(run: SettingsRun, singleAgent: boolean): Execut
     const provider = connection && getProviderConnectionType(connection.adapter);
     if (!agent || !connection || !provider) return [];
     const allowed = singleAgent ? executionOverrideFields : (node.blockVersion === 4 || node.blockVersion === 5) ? node.config.executionOverrides ?? [] : [];
-    const tools = (agent.tools ?? []).map(grantKey).filter(key => isAgentToolAllowed(key, toolRestrictions(node)?.allowlist));
+    const skills = effectiveSkillGrants(agent.skills ?? [], node);
+    const tools = [...(agent.tools ?? []).map(grantKey), ...(skills.length ? [SKILL_TOOL] : [])]
+      .filter(key => isAgentToolAllowed(key, blockSkillToolRestrictions(node)?.allowlist));
     const supported = allowed.filter(field => field === "tools" ? provider.capabilities.agentTools === true :
-      field === "model" ? provider.model.required : provider.agentSettings === "openai-model");
+      field === "skills" ? provider.capabilities.agentTools === true && skills.length > 0 :
+        field === "model" ? provider.model.required : provider.agentSettings === "openai-model");
     if (!supported.length) return [];
     const options = (agent.adapterOptions ?? {}) as ExecutionOverride;
     return [{ nodeId: node.id, name: agent.name, connectionKey: connection.key, adapter: connection.adapter, model: connection.defaultModel, reasoningEffort: options.reasoningEffort,
-      verbosity: options.verbosity, eligible: supported, tools }];
+      verbosity: options.verbosity, eligible: supported, tools,
+      ...(skills.length ? { skills, skillInitialConflict: initialSkillPolicy(agent, blockSkillToolRestrictions(node)) } : {}) }];
   });
 }
 
@@ -80,11 +84,14 @@ export async function validateConversationExecution(run: WorkflowRun, input: Exe
       throw new Error("conversation_settings_unsupported");
     const base = run.agentSnapshots[node.config.agentId];
     const connection = run.connectionSnapshots[base.connectionKey];
+    const skills = effectiveSkillGrants(base.skills ?? [], node, value.skills);
+    assertInitialSkillPolicy(base, skills.some(skill => skill.mandatory) || Boolean(value.skills?.selected.length),
+      blockSkillToolRestrictions(node), value.tools);
     const effective = executionSettings({ ...run, executionOverrides: [value] }, node.id, base, connection);
     const agent = validateAgentAdapterOptions(effective.agent, connection.adapter);
     const journaled = usesJournaledAgentProgression(connection.adapter, base, node.blockVersion, run.executionPolicy === "read-only");
     validateProviderModelCompatibility(connection.adapter, effective.connection.defaultModel, agent.adapterOptions,
-      journaled, (value.tools ?? option.tools).length > 0);
+      journaled, (value.tools ?? option.tools).some(key => key !== SKILL_TOOL || skills.length > 0));
     if (value.model && value.model !== connection.defaultModel) await verifyModel(connection, value.model);
   }
   return input;

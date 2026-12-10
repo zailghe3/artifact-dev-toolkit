@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { readFileSync, appendFileSync } from 'node:fs';
 import {
-  isCanonicalFeaturePath,
   isDocumentationOrRequestPath,
   isGovernancePath,
   isWorkflowAutomationPath,
@@ -19,7 +18,7 @@ const exactSensitive = new Set(['package.json', 'package-lock.json', 'wrangler.j
 const exactLockfileRepairRelevant = new Set(['package.json', 'package-lock.json', '.nvmrc', '.node-version', '.npmrc', 'npm-shrinkwrap.json']);
 const rootVerificationExtras = new Set(['.node-version', 'cloudflare-env.d.ts', 'next-env.d.ts', 'eslint.config.mjs']);
 
-export { isCanonicalFeaturePath, isDocumentationOrRequestPath };
+export { isDocumentationOrRequestPath };
 
 function normalize(path) { return normalizePath(path); }
 
@@ -130,7 +129,6 @@ export function classifyChanges(files) {
     .filter((file) => file.filename);
 
   const allPaths = unique(normalized.flatMap((file) => [file.filename, file.previous_filename]));
-  const canonicalFeatureFiles = unique(allPaths.filter(isCanonicalFeaturePath));
   const sensitiveFiles = unique(allPaths.filter(isSensitivePath));
   const lockfileRepairFiles = unique(allPaths.filter(isLockfileRepairRelevantPath));
   const unclassifiedFiles = unique(allPaths.filter((path) => !isKnownPath(path)));
@@ -156,10 +154,8 @@ export function classifyChanges(files) {
 
   return {
     changed_files: allPaths.join('\n'),
-    canonical_feature_files: canonicalFeatureFiles.join('\n'),
     sensitive_files: sensitiveFiles.join('\n'),
     has_changes: allPaths.length > 0,
-    has_feature_request_changes: canonicalFeatureFiles.length > 0,
     has_sensitive_changes: sensitiveFiles.length > 0,
     lockfile_repair_files: lockfileRepairFiles.join('\n'),
     has_lockfile_repair_changes: lockfileRepairFiles.length > 0,

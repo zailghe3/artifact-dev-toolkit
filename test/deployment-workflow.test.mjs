@@ -165,7 +165,7 @@ test('Runner policy-only and stack-only changes do not build an unchanged Runner
 });
 
 test('main runs pre-mutation verification only for Cloudflare operations', () => {
-  const verifyMain = main.slice(main.indexOf('  verify-main:'), main.indexOf('  create-feature-issues:'));
+  const verifyMain = main.slice(main.indexOf('  verify-main:'), main.indexOf('  resolve-deployment-metadata:'));
   assert.match(verifyMain, /if: needs\.classify\.result == 'success' && needs\.classify\.outputs\.deploy_cloudflare == 'true'/);
   assert.match(verifyMain, /verify_app: false/);
   assert.match(verifyMain, /verify_runtime: false/);

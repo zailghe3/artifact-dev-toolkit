@@ -6,7 +6,6 @@ import { isDocumentationOrRequestPath } from '../scripts/classify-changes.mjs';
 
 const requiredSkills = new Set([
   'code-change-verification',
-  'feature-request-creation',
   'implementation-strategy',
   'spec-sync',
 ]);

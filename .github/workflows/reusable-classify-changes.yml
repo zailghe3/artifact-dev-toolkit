@@ -18,12 +18,8 @@ on:
     outputs:
       changed_files:
         value: ${{ jobs.classify.outputs.changed_files }}
-      canonical_feature_files:
-        value: ${{ jobs.classify.outputs.canonical_feature_files }}
       sensitive_files:
         value: ${{ jobs.classify.outputs.sensitive_files }}
-      has_feature_request_changes:
-        value: ${{ jobs.classify.outputs.has_feature_request_changes }}
       has_sensitive_changes:
         value: ${{ jobs.classify.outputs.has_sensitive_changes }}
       lockfile_repair_files:
@@ -83,9 +79,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       changed_files: ${{ steps.classify.outputs.changed_files }}
-      canonical_feature_files: ${{ steps.classify.outputs.canonical_feature_files }}
       sensitive_files: ${{ steps.classify.outputs.sensitive_files }}
-      has_feature_request_changes: ${{ steps.classify.outputs.has_feature_request_changes }}
       has_sensitive_changes: ${{ steps.classify.outputs.has_sensitive_changes }}
       lockfile_repair_files: ${{ steps.classify.outputs.lockfile_repair_files }}
       has_lockfile_repair_changes: ${{ steps.classify.outputs.has_lockfile_repair_changes }}
@@ -157,7 +151,6 @@ jobs:
           set -euo pipefail
           {
             echo '## Change classification'
-            echo '- Feature request changes: `${{ steps.classify.outputs.has_feature_request_changes }}`'
             echo '- Sensitive changes: `${{ steps.classify.outputs.has_sensitive_changes }}`'
             echo '- Lockfile repair relevant changes: `${{ steps.classify.outputs.has_lockfile_repair_changes }}`'
             echo '- Documentation/request only: `${{ steps.classify.outputs.documentation_request_only }}`'

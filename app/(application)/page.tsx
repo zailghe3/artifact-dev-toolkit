@@ -3,7 +3,7 @@ import Link from "next/link";
 import { ArtifactSearch } from "@/components/ArtifactSearch";
 import { ContentLoading } from "@/components/ContentLoading";
 import { OperationalState } from "@/components/OperationalState";
-import { PageHeader } from "@/components/Ui";
+import { PageHeader, buttonStyles } from "@/components/Ui";
 import { getArtifactCatalogue } from "@/lib/artifacts";
 import { requireRepositoryAccess } from "@/lib/auth";
 import { catalogueDiagnosticMessage } from "@/lib/catalogue-presentation";
@@ -30,7 +30,7 @@ async function Catalogue({ data }: { data: ReturnType<typeof getArtifactCatalogu
           <Link href="/diagnostics" prefetch={false} className="underline underline-offset-4">View Diagnostics</Link>
         </p>
       )}
-      <ArtifactSearch artifacts={catalogue.artifacts} />
+      <ArtifactSearch artifacts={catalogue.artifacts} loadSkills />
     </>
   );
 }
@@ -41,7 +41,7 @@ export default async function Home() {
   return (
     <>
       <PageHeader title="Artifacts" description="Search and manage reusable prompts, templates, snippets, and other work assets."
-        action={{ href: "/artifacts/new", label: "New artifact" }} />
+        action={<div className="flex flex-wrap gap-2"><Link href="/artifacts/new" className={buttonStyles.primary}>New artifact</Link><Link href="/artifacts/new/skill" className={buttonStyles.secondary}>New Skill</Link></div>} />
       <Suspense fallback={<ContentLoading label="Loading artifact catalogue" rows={4} cards />}>
         <Catalogue data={catalogue} />
       </Suspense>

@@ -1,3 +1,4 @@
+import { skillRestrictionsSchema } from "../adt-runtime/src/skill-contract.ts";
 import { conditionV2ConfigSchema, DEFAULT_CONDITION_V2 } from "../adt-runtime/src/workflow-condition.ts";
 import { agentOutputContractSchema } from "../adt-runtime/src/workflow-structured-data.ts";
 import { advisorProposalConfigSchema } from "../adt-runtime/src/advisor-proposal-contract.ts";
@@ -36,7 +37,7 @@ export const agentContextSchema=z.object({publishOutput:z.boolean().default(fals
 export const agentBlockV2ConfigSchema=z.object({agentId:z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80),context:agentContextSchema.optional()}).strict();
 export const agentConversationSchema=z.object({sourceNodeId:z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80)}).strict();
 export const agentBlockV3ConfigSchema=z.object({agentId:z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80),context:agentContextSchema.optional(),conversation:agentConversationSchema.optional()}).strict();
-export const agentBlockV4ConfigSchema=agentBlockV3ConfigSchema.extend({toolRestrictions:blockToolsSchema.optional(),
+export const agentBlockV4ConfigSchema=agentBlockV3ConfigSchema.extend({toolRestrictions:blockToolsSchema.optional(),skillRestrictions:skillRestrictionsSchema.optional(),
  responseVisibility:responseVisibilitySchema.optional(),executionOverrides:executionOverrideEligibilitySchema.optional()});
 export const agentBlockV5ConfigSchema = agentBlockV4ConfigSchema.extend({output:agentOutputContractSchema});
 export const selectOutputConfigSchema = z.object({sourceNodeId:agentConversationSchema.shape.sourceNodeId}).strict();
