@@ -82,8 +82,11 @@ export class CodexRunnerWorkflowGateway{
   try{
    if(input.resources){
     if(input.conversationRef)throw new RunnerGatewayError("conversation_unavailable");
-    const {value}=await this.request("/v1/capabilities");
-    if(!value||typeof value!=="object"||!("resourceExecution" in value)||value.resourceExecution!==input.resources.version)
+    const {value}=await this.request("/v1/resource-capabilities").catch(error=>{
+     if(error instanceof RunnerGatewayError&&error.code==="not_found")throw new RunnerGatewayError("operation_unavailable");
+     throw error;
+    });
+    if(!value||typeof value!=="object"||!("version" in value)||value.version!==input.resources.version)
       throw new RunnerGatewayError("operation_unavailable");
    }
    if(input.conversationRef){

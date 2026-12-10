@@ -111,7 +111,7 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
   const runnerFetcher = async (target, init) => {
     assert.equal(new Headers(init.headers).get("x-codex-runner-secret"),"fixture-runner-secret");
     const {pathname} = new URL(target);
-    if(pathname==="/v1/capabilities")return Response.json({resourceExecution:1});
+    if(pathname==="/v1/resource-capabilities")return Response.json({version:1});
     if(pathname==="/v1/jobs/resources"){
       const submitted=JSON.parse(init.body);
       const input=submitted.resources.inputs[0];

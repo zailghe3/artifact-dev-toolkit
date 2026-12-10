@@ -134,7 +134,8 @@ test("signed Controller and Executor relay exact App Server calls, copy current 
   t.after(()=>close(controller));
   const headers={"x-codex-runner-secret":config.sharedSecret,"content-type":"application/json"};
   const request=(path,body)=>fetch(base+path,{headers,...(body?{method:"POST",body:JSON.stringify(body)}:{})});
-  assert.equal((await (await request("/v1/capabilities")).json()).resourceExecution,1);
+  assert.equal("resourceExecution" in await (await request("/v1/capabilities")).json(),false);
+  assert.deepEqual(await (await request("/v1/resource-capabilities")).json(),{version:1});
   const start=await request("/v1/jobs/resources",{environmentKey:"desk",idempotencyKey:"round-2",prompt:"Summarise revenue.",resources});
   assert.equal(start.status,202,JSON.stringify(await start.clone().json()));
   const {jobId}=await start.json(),toolPath=`/v1/jobs/${jobId}/tool`;
