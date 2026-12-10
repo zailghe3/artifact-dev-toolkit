@@ -296,7 +296,11 @@ test('admission pins the selected block and native retrieval uses exact revision
   const run = { executionPlan: { planVersion: 2, nodes: [node('left', agent.id), node('right', another.id)] },
     agentSnapshots: { [agent.id]: agent, [another.id]: another }, connectionSnapshots: { native: { adapter: 'ollama-chat' } } };
   await assert.rejects(freezeRunSkills(run, [{ nodeId: 'right', skills: { selected: [grant] } }], false, repo), /skill_configuration/);
-  await assert.rejects(freezeRunSkills({ ...run, connectionSnapshots: { native: { adapter: 'codex-runner' } } }, [], false, repo), /skill_unsupported/);
+  const codex = { ...run, connectionSnapshots: { native: { adapter: 'codex-runner' } } };
+  assert.equal((await freezeRunSkills(codex, [], false, repo)).catalogues[agent.id][0].revision, grant.revision);
+  await assert.rejects(freezeRunSkills({ ...codex, agentSnapshots: { ...codex.agentSnapshots,
+    [agent.id]: { ...agent, securityProfileId: 'review' } } }, [], false, repo), /skill_initial_review_required/);
+  await assert.rejects(freezeRunSkills({ ...run, connectionSnapshots: { native: { adapter: 'work-iq-rest' } } }, [], false, repo), /skill_unsupported/);
   await assert.rejects(freezeRunSkills(run, [{ nodeId: 'left', skills: { selected: [{ id, revision: '0'.repeat(40) }] } }], false, repo), /skill_changed/);
   const requiredRun = { ...run, agentSnapshots: { ...run.agentSnapshots, [agent.id]: { ...agent, skills: [{ ...grant, mandatory: true }] } } };
   await assert.rejects(freezeRunSkills(requiredRun, [{ nodeId: 'left', skills: { selected: [], allowlist: [] } }], false, repo), /skill_configuration/);
