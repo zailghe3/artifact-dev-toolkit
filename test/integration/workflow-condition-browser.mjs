@@ -59,7 +59,7 @@ try {
     page.waitForResponse(response=>response.url().endsWith("/api/workflow-definitions/condition-editor")&&response.request().method()==="PUT"),
     save.click(),
   ]);
-  assert.equal(saved.status(),200,await saved.text());
+  assert.equal(saved.status(),200,saved.status()===200?undefined:await saved.text().catch(()=>"Workflow save response body unavailable."));
   await page.getByText("Workflow and layout saved.").waitFor();
   await page.reload();
   await condition.locator("#configure-decision").click();
