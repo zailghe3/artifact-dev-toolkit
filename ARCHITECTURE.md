@@ -61,8 +61,9 @@ Deployment config owns service topology, infrastructure trust, and recovery iden
 
 ### Artifact Library
 
-- GitHub is authoritative for reusable Markdown artifacts.
+- GitHub is authoritative for reusable Markdown artifacts and complete Agent Skill packages.
 - The application validates content before exposing it and uses revision-aware mutations so stale or ambiguous writes fail safely.
+- Skill releases identify the complete package tree. The Worker publishes package changes atomically with the authorised GitHub App and an exact branch-head condition.
 - KV may accelerate catalogue reads but is never authoritative.
 
 Current behaviour: [Current application specification](specs/000-current-application-spec.md). Repository contract: [External artifact repository contract](docs/external-artifact-repository-contract.md).
@@ -85,7 +86,8 @@ Current Workflow behaviour: [Agent Workflows specification](specs/agent-workflow
 ### Conversations and durable Workflow execution
 
 - Conversations bind a Git-backed execution target to ordered user messages and Runs. Runtime admits a turn together with its Run and freezes the assembled history at that boundary.
-- A launch freezes the validated definitions, effective Agent settings, authorised references, and authority for that Run.
+- A launch freezes the validated definitions, effective Agent settings, authorised references, and authority for that Run. Skill grants retain immutable package and repository revisions.
+- Runtime reads Skill content through the existing repository credential broker for the exact Run scope. Skill tool reads follow native Agent admission, approval, security, and result budgets.
 - Conversation branches reference a bounded prefix of immutable exchanges. Soft deletion hides a Conversation while retaining the operational ledger and admitted branch context.
 - Alternatives reuse the admitted reference revision and explicit exchange selections. The Worker checks current authority for Git resources and Runtime checks stored conversation, passage, and writing sources. Each new execution receives fresh admission.
 - Runtime projects repository-scoped search and notifications from visible content and committed execution events. The provisional response store reconciles against durable attempts, leases, and committed outputs using revisioned snapshots. Its payloads expire independently of the Run, with a payload-free cursor recording removals.
@@ -164,7 +166,7 @@ Operator/security contract: [Codex Runner](codex-runner/README.md).
 | Product behaviour and stable invariants | `specs/` |
 | Repository-wide contributor/Codex rules | `AGENTS.md` and scoped `AGENTS.md` files |
 | Repeatable Codex procedures | `.agents/skills/` |
-| Artifacts, reviewed knowledge, and non-secret executable configuration | configured GitHub repository |
+| Artifacts, Skill packages, reviewed knowledge, and non-secret executable configuration | configured GitHub repository |
 | Artifact repository layout and metadata | `docs/external-artifact-repository-contract.md` plus validation code |
 | Browser sessions | D1 |
 | Durable Conversation, Workflow, approval, tool and knowledge operations and encrypted provider/tool credentials | Runtime PostgreSQL plus Runtime key material |

@@ -1,7 +1,8 @@
+import { skillSelectionSchema } from "./skill-contract.ts";
 import { z } from "zod";
 import { openAIReasoningEfforts, openAIVerbosities } from "./openai-model-policy.ts";
 
-export const executionOverrideFields = ["model", "reasoningEffort", "verbosity", "tools"] as const;
+export const executionOverrideFields = ["model", "reasoningEffort", "verbosity", "tools", "skills"] as const;
 export const executionOverrideEligibilitySchema = z.array(z.enum(executionOverrideFields)).max(executionOverrideFields.length)
   .refine(values => new Set(values).size === values.length);
 export const responseVisibilitySchema = z.enum(["visible", "hidden"]);
@@ -12,7 +13,8 @@ export const executionOverrideSchema = z.object({
   model: z.string().trim().min(1).max(120).regex(/^[^\s\x00-\x1f\x7f]+$/u).optional(),
   reasoningEffort: z.enum(openAIReasoningEfforts).optional(),
   verbosity: z.enum(openAIVerbosities).optional(),
-  tools: z.array(z.string().min(1).max(256)).max(129).refine(keys => new Set(keys).size === keys.length).optional(),
+  skills: skillSelectionSchema.optional(),
+  tools: z.array(z.string().min(1).max(256)).max(130).refine(keys => new Set(keys).size === keys.length).optional(),
 }).strict();
 
 export const executionOverridesSchema = z.array(executionOverrideSchema).max(16)

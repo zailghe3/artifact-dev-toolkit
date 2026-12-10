@@ -1,12 +1,7 @@
-const canonicalFeatureRe = /^requests\/features\/[^/]+\.json$/;
 const staticAssetRe = /\.(?:avif|gif|ico|jpe?g|png|webp|woff2?|ttf|otf)$/i;
 
 export function normalizePath(path) {
   return String(path ?? '').replace(/^\.\//, '');
-}
-
-export function isCanonicalFeaturePath(path) {
-  return canonicalFeatureRe.test(normalizePath(path));
 }
 
 export function isGovernancePath(path) {

@@ -46,6 +46,10 @@ function ActivityRow({ entry }: { entry: RunActivity }) {
     <div className="min-w-0">
       <p className="break-words text-sm font-medium">{entry.name}</p>
       <p className="text-xs text-muted-foreground">{[label, ...meta].join(" · ")}</p>
+      {!!entry.skills?.length && <ul className="mt-1 text-xs text-muted-foreground" aria-label="Skill activity">{entry.skills.map(skill => <li key={skill.id}>
+        {skill.id} <code title={skill.revision}>{skill.revision.slice(0, 12)}</code> · {skill.required ? "Required" : skill.selected ? "Selected" : "Available"}
+        {skill.loaded.some(mode => mode !== "resource") && " · Instructions loaded"}{skill.loaded.includes("resource") && " · Resource read"}
+      </li>)}</ul>}
     </div>
     <span className="text-xs text-muted-foreground"><LocalizedTime value={entry.at} /></span>
   </li>;

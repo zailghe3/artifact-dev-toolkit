@@ -1,7 +1,11 @@
+import { z } from "zod";
+import { skillIdSchema, skillRevisionSchema, skillSnapshotSchema } from "../adt-runtime/src/skill-contract.ts";
+import { SKILL_TOOL } from "./skill-execution.ts";
 import type { PostgresWorkflowDatabase } from "../adt-runtime/src/workflow-database.ts";
 
 export type ActivityCursor = { at: string; id: string };
-export type RunActivity = {
+const skillUseSchema = z.array(z.object({ id: skillIdSchema, revision: skillRevisionSchema, mode: z.enum(["mandatory", "selected", "autonomous", "resource"]) })).max(512);
+export type RunActivity = { skills?: { id: string; revision: string; required: boolean; selected: boolean; loaded: string[] }[];
   id: string; nodeId: string; name: string; blockType: string; state: string; at: string;
   startedAt?: string; completedAt?: string; respondedAt?: string;
   iteration?: number; attempt?: number; route?: string; interactionKind?: string;
@@ -15,9 +19,14 @@ type ActivityRow = {
   started_at: string | null; completed_at: string | null; responded_at: string | null;
   iteration: number | null; attempt: number | null; route: string | null; interaction_kind: string | null;
   cursor_at: string; block_type: string; name: string; count_completed: number;
+  skill_usage: unknown; skill_snapshot: unknown; skill_allowlist: unknown; agent_id: string | null;
   condition_error:string|null; condition_iteration:number|null; visit: number; parallel: boolean; revision: string; observed_at: string;
 };
 const PAGE_SIZE = 14;
+function storedJson(input: unknown): unknown {
+  if (typeof input !== "string") return input;
+  try { return JSON.parse(input); } catch { return undefined; }
+}
 
 export async function workflowRunActivity(db: PostgresWorkflowDatabase, runId: string, before?: ActivityCursor): Promise<RunActivityPage> {
   const { results } = await db.prepare(`WITH run AS (SELECT * FROM workflow_runs WHERE id=?),
@@ -84,7 +93,9 @@ export async function workflowRunActivity(db: PostgresWorkflowDatabase, runId: s
     SELECT e.*,s.count_completed,s.revision,
       to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS observed_at,
       to_char(e.at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,
-      node->>'blockType' AS block_type,
+      node->>'blockType' AS block_type, node->'config'->>'agentId' AS agent_id,
+      node->'config'->'skillRestrictions'->'allowlist' AS skill_allowlist, r.skill_snapshot,
+      skill_evidence.usage AS skill_usage,
       COALESCE(r.agent_snapshots_json->(node->'config'->>'agentId')->>'name',origin->>'displayPath',e.node_id) AS name
     FROM snapshot s CROSS JOIN run r LEFT JOIN page e ON true
     LEFT JOIN LATERAL (
@@ -94,17 +105,43 @@ export async function workflowRunActivity(db: PostgresWorkflowDatabase, runId: s
       SELECT item AS origin FROM json_array_elements(r.composition_snapshot_json->'nodes') item
       WHERE item->>'executionNodeId'=e.node_id LIMIT 1
     ) AS provenance ON true
+    LEFT JOIN LATERAL (
+      SELECT jsonb_agg(DISTINCT evidence.value::jsonb) AS usage FROM (
+        SELECT item AS value FROM agent_continuations j JOIN agent_execution_events a ON a.continuation_id=j.id,
+          json_array_elements(COALESCE(a.evidence_json->'loadedSkills','[]'::json)) item
+          WHERE j.run_id=r.id AND j.node_id=e.node_id AND j.activation_id=COALESCE(e.activation_id,e.node_id)
+            AND j.iteration=e.iteration AND j.attempt=e.attempt AND a.kind='model_response'
+        UNION ALL
+        SELECT (i.result_json->'result'->'loaded') AS value FROM agent_continuations j
+          JOIN agent_tool_invocations i ON i.continuation_id=j.id
+          WHERE j.run_id=r.id AND j.node_id=e.node_id AND j.activation_id=COALESCE(e.activation_id,e.node_id)
+            AND j.iteration=e.iteration AND j.attempt=e.attempt AND i.tool_key=? AND i.state='completed'
+            AND i.result_json->>'ok'='true' AND i.result_json->'result'->'loaded' IS NOT NULL
+      ) evidence
+    ) skill_evidence ON r.skill_snapshot IS NOT NULL AND e.interaction_kind IS NULL
     ORDER BY e.at DESC,e.id COLLATE "C" DESC`)
-    .bind(runId, runId, ...(before ? [before.at, before.id] : []), PAGE_SIZE + 1).all<ActivityRow>();
+    .bind(runId, runId, ...(before ? [before.at, before.id] : []), PAGE_SIZE + 1, SKILL_TOOL).all<ActivityRow>();
   const rows = results.filter(row => row.id !== null);
   const page = rows.slice(0, PAGE_SIZE);
   const last = page.at(-1);
+  const snapshot = skillSnapshotSchema.safeParse(storedJson(results[0]?.skill_snapshot)).data;
+  function activitySkills(row: ActivityRow) {
+    if (!snapshot || !row.agent_id || !Object.hasOwn(snapshot.catalogues, row.agent_id) || row.interaction_kind) return undefined;
+    const selection = snapshot.selections.find(item => item.nodeId === row.node_id)?.skills;
+    const used = skillUseSchema.safeParse(storedJson(row.skill_usage)).data ?? [];
+    const allowlist = z.array(skillIdSchema).safeParse(storedJson(row.skill_allowlist)).data;
+    return snapshot.catalogues[row.agent_id].filter(skill => (!allowlist || allowlist.includes(skill.id)) &&
+      (!selection?.allowlist || selection.allowlist.includes(skill.id))).map(skill => ({ id: skill.id, revision: skill.revision,
+        required: Boolean(skill.mandatory), selected: Boolean(selection?.selected.some(item => item.id === skill.id)),
+        loaded: used.filter(use => use.id === skill.id && use.revision === skill.revision).map(use => use.mode),
+      }));
+  }
   return {
     entries: page.map(row => ({
       id: row.id, nodeId: row.node_id, name: row.name, blockType: row.block_type, state: row.state, at: row.cursor_at,
       startedAt: row.started_at ?? undefined, completedAt: row.completed_at ?? undefined, respondedAt: row.responded_at ?? undefined,
       iteration: row.condition_iteration ?? row.iteration ?? row.visit, attempt: row.attempt ?? undefined, route: row.route ?? undefined, parallel: row.parallel,
-      interactionKind: row.interaction_kind ?? undefined, conditionError:row.condition_error ?? undefined,
+      interactionKind: row.interaction_kind ?? undefined, skills: activitySkills(row), conditionError:row.condition_error ?? undefined,
     })),
     before: last && rows.length > PAGE_SIZE ? { at: last.cursor_at, id: last.id } : null,
     completed: results[0]?.count_completed ?? 0,

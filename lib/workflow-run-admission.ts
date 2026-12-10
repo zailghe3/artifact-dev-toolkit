@@ -1,3 +1,6 @@
+import type { NodeSkillSelection } from "../adt-runtime/src/skill-contract.ts";
+import { freezeRunSkills, sameSkillSelections, skillSelections } from "./skill-admission.ts";
+import { createSkillRepository } from "./skill-repository.ts";
 import { fileSelectionReceipt, type AttachmentSelection } from "../adt-runtime/src/file-contract.ts";
 import { authorizeHistoricalGitReferences, isGitReference, resolveGitReferences } from "./conversation-git-references.ts";
 import { NextResponse } from "next/server";
@@ -17,8 +20,8 @@ import { freezeAuthorizedMcpTools } from "./mcp-tool-authority.ts";
 import { noStoreHeaders } from "./auth-core.ts";
 import type { ConversationPreparation } from "./conversation-types.ts";
 
-export type WorkflowStartInput = { workflowId: string; initialInput: string; idempotencyKey: string; files?: AttachmentSelection[]; fileContextAcknowledged?: true };
-const defaults = { ...services, getArtifactWithRevision };
+export type WorkflowStartInput = { workflowId: string; initialInput: string; idempotencyKey: string; files?: AttachmentSelection[]; fileContextAcknowledged?: true; skillSelections?: NodeSkillSelection[] };
+const defaults = { ...services, getArtifactWithRevision, createSkillRepository };
 type Dependencies = Partial<typeof defaults>;
 
 export function workflowRepositoryContext(access: RepositoryAccessContext) {
@@ -28,13 +31,13 @@ export function workflowRepositoryContext(access: RepositoryAccessContext) {
 
 function assertWorkflowReplay(run: WorkflowRun, access: RepositoryAccessContext, body: WorkflowStartInput) {
   if (!sameRepositoryContext(run.repositoryContext, workflowRepositoryContext(access)) || run.initialInput !== body.initialInput ||
-      run.workflowId !== body.workflowId || run.advisorContext) throw new Error("workflow_idempotency_conflict");
+      run.workflowId !== body.workflowId || run.advisorContext || !sameSkillSelections(run.skillSnapshot?.selections, body.skillSelections)) throw new Error("workflow_idempotency_conflict");
   assertRunExecutionPolicy(run);
 }
 
 /** Resolve current Git definitions through the same admission boundary for both target types. */
 export async function resolveWorkflowRunSnapshot(access: RepositoryAccessContext, target: ConversationTarget,
-  initialInput: string, idempotencyKey: string, dependencies: Dependencies = {}, advisorShortcut?: true) {
+  initialInput: string, idempotencyKey: string, dependencies: Dependencies = {}, advisorShortcut?: true, selections: NodeSkillSelection[] = []) {
   const service = { ...defaults, ...dependencies };
   const repo = service.createWorkflowDefinitionRepository(access);
   const allWorkflows = target.kind === "workflow" ? await repo.listWorkflows() : [];
@@ -101,6 +104,8 @@ export async function resolveWorkflowRunSnapshot(access: RepositoryAccessContext
     connections, mcpToolSnapshots, securityProfileSnapshots, managedCodeRepositoryContexts,
     repositoryContext: workflowRepositoryContext(access), initialInput, clientIdempotencyKey: idempotencyKey, executionPolicy: policy,
   });
+  const skillSnapshot = await freezeRunSkills(run, selections, target.kind === "agent", service.createSkillRepository(access));
+  if (skillSnapshot) run.skillSnapshot = skillSnapshot;
   assertRunExecutionPolicy(run);
   return run;
 }
@@ -113,7 +118,7 @@ export async function launchWorkflowRun(access: RepositoryAccessContext, body: W
     if (existing && JSON.stringify(existing.files?.map(fileSelectionReceipt) ?? []) !== JSON.stringify(body.files ?? []))
       throw new Error("workflow_idempotency_conflict");
     const detail = existing ?? await storage.createRun(await resolveWorkflowRunSnapshot(access, { kind: "workflow", id: body.workflowId },
-      body.initialInput, body.idempotencyKey, dependencies), access.githubId, body.files, body.fileContextAcknowledged);
+      body.initialInput, body.idempotencyKey, dependencies, undefined, body.skillSelections), access.githubId, body.files, body.fileContextAcknowledged);
     assertWorkflowReplay(detail.run, access, body);
     return NextResponse.json({ runId: detail.run.id, url: `/workflows/runs/${detail.run.id}`, launchState: "accepted" },
       { status: existing ? 200 : 201, headers: noStoreHeaders });
@@ -122,7 +127,7 @@ export async function launchWorkflowRun(access: RepositoryAccessContext, body: W
   }
 }
 
-export async function launchConversationTurn(access: RepositoryAccessContext, submission: ConversationSubmission, dependencies: Dependencies = {}, advisorShortcut?: true) {
+export async function launchConversationTurn(access: RepositoryAccessContext, submission: ConversationSubmission, dependencies: Dependencies = {}, advisorShortcut?: true, selections: NodeSkillSelection[] = []) {
   const service = { ...defaults, ...dependencies };
   const scope = workflowRepositoryContext(access);
   const prepared = await service.workflowRuntimeCommand<ConversationPreparation>({
@@ -132,7 +137,7 @@ export async function launchConversationTurn(access: RepositoryAccessContext, su
   if (prepared && "replay" in prepared) return prepared;
   if (submission.fork && !prepared) throw new Error("conversation_runtime_unavailable");
   if (prepared) await authorizeHistoricalGitReferences(access, prepared.historicalGitReferences);
-  const run = await resolveWorkflowRunSnapshot(access, submission.target, submission.message, conversationRunKey(submission), dependencies, advisorShortcut && !submission.after && !submission.fork ? true : undefined);
+  const run = await resolveWorkflowRunSnapshot(access, submission.target, submission.message, conversationRunKey(submission), dependencies, advisorShortcut && !submission.after && !submission.fork ? true : undefined, skillSelections(submission.settings));
   const references = await resolveGitReferences(access, (submission.references ?? []).filter(isGitReference));
   return (await service.getWorkflowRunStorage(access.repositoryId)).createConversationRun(run, submission, access.githubId,
     references.length ? references : undefined, prepared?.historicalGitReferences, advisorShortcut);

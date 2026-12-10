@@ -7,6 +7,8 @@ prompts/**/*.md
 snippets/**/*.md
 templates/**/*.md
 app-ideas/**/*.md
+skills/<skill-name>/SKILL.md
+skills/<skill-name>/**
 agents/<id>.agent.json
 workflows/<id>.workflow.json
 workflows/<id>.layout.json
@@ -28,7 +30,7 @@ advisor/knowledge/<id>.md
 - A Microsoft Work IQ connection uses schema v1, runtime `work-iq-rest`, provider `microsoft-work-iq`, no model, and a strict safe `configuration` containing only `tenantId` and `clientId` UUIDs. Its logical vault reference is safe to store; client secrets, delegated tokens, OAuth state, and authorization codes are not.
 - Repository writes use exact observed Git revisions and fail closed on stale or ambiguous mutations.
 - Readers reject traversal, unsupported paths, identity mismatch, duplicate IDs, unsafe content, and oversized content.
-- Artifact search authority is bounded to the four canonical Artifact Library namespaces and cannot select arbitrary repository paths.
+- Model-facing Artifact Search authority is bounded to the four canonical Artifact Library namespaces and cannot select arbitrary repository paths.
 
 Artifact Library Markdown requires `id`, `title`, `type`, `tags`, and `aliases`; optional stable fields are `description`, `sourceId`, and `createdAt`. Top-level `status` is invalid.
 
@@ -60,6 +62,16 @@ supersedes: []
 ---
 Accepted choice and rationale. Record implementation and outcome evidence separately.
 ```
+
+### Agent Skills
+
+Skill directories follow the open [Agent Skills specification](https://agentskills.io/specification). The package directory and frontmatter `name` match. `SKILL.md` contains bounded UTF-8 YAML frontmatter and instructions. Supporting resources can be nested, including text references, templates, script source, and assets in supported types.
+
+The package revision is the Git tree object ID. ADT records the exact containing commit and package tree when admitting a Run. Package writes use GitHub's branch-head compare and commit operation. Each write covers one package and preserves content elsewhere in the repository.
+
+The library accepts package directories and uncompressed POSIX ustar archives with one named package root. Normal files are accepted. Paths use portable names and exclude aliases, collisions, Git metadata, traversal, symlinks, submodules and special files. Per-file, per-package and catalogue limits apply. Browser uploads preserve script contents as regular Git files. Export reflects modes already recorded in Git.
+
+The optional `allowed-tools` metadata is retained for interchange. ADT tool authority comes from the Agent, enclosing execution policy and trusted approval controls.
 
 Safe Work IQ connection shape:
 

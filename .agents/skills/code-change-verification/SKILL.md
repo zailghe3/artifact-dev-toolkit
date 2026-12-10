@@ -12,7 +12,7 @@ Use this Skill after implementation and before the final pull-request report for
 1. Inspect the final changed-file set and diff. Confirm every tracked change is intentional and in scope.
 2. Read `package.json`, applicable repository scripts, and relevant workflow/configuration files to determine the current canonical checks. Do not rely on remembered command versions.
 3. Run the normal repository validation expected for functional implementation: tests, linting, type checking, production application build, and other canonical build checks unless genuinely inapplicable.
-4. Run conditional validators for each governed area that changed, such as feature-request/template validation, artifact-repository validation, Runner revision validation, Runner tests, migration checks, or other repository-defined validators.
+4. Run conditional validators for each governed area that changed, such as artifact-repository validation, Runner revision validation, Runner tests, migration checks, or other repository-defined validators.
 5. When dependencies change and registry access permits, follow the dependency audit requirements in `AGENTS.md`.
 6. Verify that tests exercise the material acceptance criteria and failure paths rather than merely passing unrelated coverage.
 7. Re-check security-sensitive boundaries touched by the change: denied paths, input validation, secret handling, least privilege, stale state, ambiguous mutations, replay, and safe errors where relevant.

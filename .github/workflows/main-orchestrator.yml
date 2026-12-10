@@ -78,19 +78,6 @@ jobs:
       smoke_runner_image: false
       smoke_runner_proxy_policy: false
 
-  create-feature-issues:
-    name: create-feature-issues
-    needs: [resolve-context, classify]
-    if: needs.classify.result == 'success' && needs.classify.outputs.has_feature_request_changes == 'true'
-    uses: ./.github/workflows/reusable-create-feature-issues.yml
-    permissions:
-      contents: read
-      issues: write
-    with:
-      ref: ${{ needs.resolve-context.outputs.target_sha }}
-      mode: changed
-      files: ${{ needs.classify.outputs.canonical_feature_files }}
-
   resolve-deployment-metadata:
     name: resolve-deployment-metadata
     needs: [resolve-context, classify, verify-main]
@@ -197,7 +184,7 @@ jobs:
   summary:
     name: lifecycle-summary
     runs-on: ubuntu-latest
-    needs: [resolve-context, classify, verify-main, create-feature-issues, deploy, publish-runtime, publish-runner, publish-adrian]
+    needs: [resolve-context, classify, verify-main, deploy, publish-runtime, publish-runner, publish-adrian]
     if: always()
     permissions:
       contents: read
@@ -207,7 +194,6 @@ jobs:
           {
             echo '## Main lifecycle summary'
             echo '- Commit: `${{ needs.resolve-context.outputs.target_sha }}`'
-            echo '- Feature request changes: `${{ needs.classify.outputs.has_feature_request_changes }}`'
             echo '- Deploy Worker: `${{ needs.classify.outputs.deploy_worker }}`'
             echo '- Apply migrations: `${{ needs.classify.outputs.apply_migrations }}`'
             echo '- Publish Runtime: `${{ needs.classify.outputs.publish_runtime }}`'
@@ -216,7 +202,6 @@ jobs:
             echo '- Shared Runner release barrier: `${{ needs.classify.outputs.runner_release_barrier }}`'
             echo '- Worker actually deployed by this lifecycle: `${{ needs.deploy.outputs.worker_deployed }}`'
             echo '- Main pre-mutation verification: `${{ needs.verify-main.result }}`'
-            echo '- Feature issue creation: `${{ needs.create-feature-issues.result }}`'
             if [[ '${{ needs.classify.outputs.deploy_cloudflare }}' != true ]]; then
               echo '- Cloudflare operation: skipped — Worker and migration inputs unchanged'
             else

@@ -1,3 +1,5 @@
+import { createSkillRepository } from "./skill-repository.ts";
+import { validateCurrentSkillGrants } from "./skill-admission.ts";
 import {
   hydrateAgentDefinition, persistedAgentDefinitionSchema, validateAgentForConnection,
   workflowDefinitionSchema, validateAndComposeWorkflow, validatePublishGitHubPrAuthoringSources,
@@ -20,6 +22,7 @@ export async function writeReviewedDefinition(
     const connection = (await listWorkflowConnectionDescriptors(undefined, access)).find(item => item.key === hydrated.connectionKey);
     if (!connection || (!connection.enabled && connection.adapter !== "codex-runner")) throw new Error("connection_unavailable");
     const definition = await validateAgentMcpGrants(validateAgentForConnection(hydrated, connection), createToolDefinitionRepository(access));
+    await validateCurrentSkillGrants(definition, createSkillRepository(access));
     if (definition.securityProfileId && !await createSecurityProfileDefinitionRepository(access).get(definition.securityProfileId))
       throw new Error("security_profile_missing");
     if (connection.adapter === "codex-runner") await validateCodexRunnerAgentOptions(definition.adapterOptions, access.repositoryId);

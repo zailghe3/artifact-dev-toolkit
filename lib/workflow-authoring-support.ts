@@ -1,3 +1,4 @@
+import { SKILL_TOOL } from "../adt-runtime/src/skill-contract.ts";
 import "server-only";
 
 import { grantKey } from "@/adt-runtime/src/agent-contract";
@@ -16,7 +17,8 @@ export async function getWorkflowAuthoringAgents(access: RepositoryAccessContext
     return {
       id: definition.id,
       name: definition.name,
-      toolKeys: (definition.tools ?? []).map(grantKey),
+      toolKeys: [...(definition.tools ?? []).map(grantKey), ...(definition.skills?.length ? [SKILL_TOOL] : [])],
+      ...(definition.skills?.length ? { skills: definition.skills } : {}),
       description: definition.description,
       publishEligible: isAgentPublishAuthoringEligible(definition, connections),
       connectionKey: definition.connectionKey,

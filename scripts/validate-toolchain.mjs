@@ -54,7 +54,7 @@ for (const [group, name] of [['dependencies', 'next'], ['devDependencies', 'esli
   expectEqual(lock.packages?.[`node_modules/${name}`]?.version, nextVersion, `package-lock resolved ${name}`);
 }
 
-for (const workflow of ['.github/workflows/reusable-validate-feature-requests.yml', '.github/workflows/reusable-create-feature-issues.yml', '.github/workflows/reusable-deploy-cloudflare.yml', '.github/workflows/repair-package-lock.yml', '.github/workflows/reprocess-feature-requests.yml', '.github/workflows/reusable-verify.yml']) {
+for (const workflow of ['.github/workflows/reusable-deploy-cloudflare.yml', '.github/workflows/repair-package-lock.yml', '.github/workflows/reusable-verify.yml']) {
   const body = read(workflow);
   if (!body.includes('node-version-file: .nvmrc')) fail(`${workflow} must use node-version-file: .nvmrc.`);
   if (/node-version:\s*['\"]?\d+/.test(body)) fail(`${workflow} must not hard-code a numeric node-version.`);
@@ -65,7 +65,6 @@ for (const path of [
   'README.md',
   'AGENTS.md',
   'docs/development-workflow.md',
-  'docs/codex-create-feature-request.md',
   '.github/ISSUE_TEMPLATE/shared/codex-execution-contract.md',
   '.github/ISSUE_TEMPLATE/feature.yml',
 ]) {

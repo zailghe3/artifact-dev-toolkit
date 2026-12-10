@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { classifyChanges } from '../scripts/classify-changes.mjs';
 
-test('documentation and feature-request-only changes avoid executable verification and deployment', () => {
+test('documentation and historical request record changes avoid executable verification and deployment', () => {
   const docs = classifyChanges([{ filename: 'README.md' }, { filename: 'docs/ops.md' }, { filename: 'specs/000.md' }]);
   assert.equal(docs.documentation_request_only, true);
   assert.equal(docs.verify_root, false);
@@ -14,7 +14,6 @@ test('documentation and feature-request-only changes avoid executable verificati
   assert.equal(docs.publish_runner, false);
 
   const feature = classifyChanges([{ filename: 'requests/features/ui-001.json', status: 'added' }]);
-  assert.equal(feature.has_feature_request_changes, true);
   assert.equal(feature.documentation_request_only, true);
   assert.equal(feature.deploy_cloudflare, false);
 });

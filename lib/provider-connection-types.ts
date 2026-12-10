@@ -46,8 +46,11 @@ export class ProviderModelCompatibilityError extends Error {
   readonly code:string;
   constructor(code:string, safeMessage:string){super(safeMessage);this.code=code}
 }
-export function usesJournaledAgentProgression(adapter:string,agent:{tools?:readonly unknown[];securityProfileId?:string},blockVersion?:number,readOnly=false){
-  return supportsAgentTools(getProviderConnectionType(adapter))&&Boolean(agent.tools?.length||agent.securityProfileId||blockVersion===4||blockVersion===5||readOnly);
+export function supportsAgentSkills(adapter: string | undefined) {
+  return adapter !== undefined && supportsAgentTools(getProviderConnectionType(adapter));
+}
+export function usesJournaledAgentProgression(adapter:string,agent:{tools?:readonly unknown[];skills?:readonly unknown[];securityProfileId?:string},blockVersion?:number,readOnly=false){
+  return supportsAgentTools(getProviderConnectionType(adapter))&&Boolean(agent.tools?.length||agent.skills?.length||agent.securityProfileId||blockVersion===4||blockVersion===5||readOnly);
 }
 export function validateProviderModelCompatibility(adapter:string,model:string|undefined,options:unknown,journaled:boolean,hasTools:boolean){
   if(!model||(adapter!=="openai-agents"&&adapter!=="openai-responses"))return;

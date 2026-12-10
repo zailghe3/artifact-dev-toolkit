@@ -1,3 +1,6 @@
+import { SKILL_TOOL, skillGrantsSchema, skillRestrictionsSchema } from "../adt-runtime/src/skill-contract.ts";
+import { SkillError } from "./skill-package.ts";
+import { effectiveSkillGrants } from "./skill-admission.ts";
 import { conditionV2ConfigSchema, type ConditionV2Config } from "../adt-runtime/src/workflow-condition.ts";
 import { isProposalBlock, proposalKinds, proposalPlanNodes } from "../adt-runtime/src/advisor-proposal-contract.ts";
 import { executionOverrideEligibilitySchema, responseVisibilitySchema } from "../adt-runtime/src/conversation-execution-contract.ts";
@@ -8,7 +11,7 @@ import { z } from "zod";
 import {NATIVE_ADT_TOOLS} from "./adt-data-contract.ts";
 import { validateAdapterOptions } from "./workflow-adapter.ts";
 import {agentBlockV5ConfigSchema,selectOutputConfigSchema,workflowBlockRegistry} from "./workflow-block-registry.ts";
-import {usesJournaledAgentProgression,validateProviderModelCompatibility} from "./provider-connection-types.ts";
+import {supportsAgentSkills,usesJournaledAgentProgression,validateProviderModelCompatibility} from "./provider-connection-types.ts";
 
 export const DEFINITION_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const MAX_WORKFLOW_STEPS = 32;
@@ -23,7 +26,7 @@ export const agentToolSchema=z.union([z.enum(["artifact_search",...NATIVE_ADT_TO
 const agentBase={id,name:z.string().trim().min(1).max(120),description:z.string().max(2000),status:z.literal("draft"),connectionKey:id,executionPolicy:executionPolicySchema.optional(),securityProfileId:id.optional(),tools:z.array(agentToolSchema).max(129).superRefine((tools,ctx)=>{const keys=tools.map(tool=>typeof tool==="string"?tool:tool.type==="builtin"?tool.name:`mcp:${tool.serverId}:${tool.toolName}`);if(new Set(keys).size!==keys.length)ctx.addIssue({code:"custom",message:"Tool grants must be unique."})}).optional(),toolApproval:z.enum(["risk_based","approval"]).optional(),executionLimits:executionLimitsSchema.partial().optional(),adapterOptions:z.unknown().optional()};
 const {securityProfileId:_securityProfileId,executionPolicy:_executionPolicy,...historicalAgentBase}=agentBase;void _securityProfileId;void _executionPolicy;
 export const historicalAgentDefinitionV1Schema=z.object({schemaVersion:z.literal(1),...historicalAgentBase,masterPrompt:z.string().min(1).max(AGENT_MASTER_PROMPT_MAX_LENGTH)}).strict();
-const agentV2Schema=z.object({schemaVersion:z.literal(2),...agentBase,prompt:z.discriminatedUnion("source",[
+const agentV2Schema=z.object({schemaVersion:z.literal(2),...agentBase,skills:skillGrantsSchema.optional(),prompt:z.discriminatedUnion("source",[
   z.object({source:z.literal("custom"),text:z.string().min(1).max(AGENT_MASTER_PROMPT_MAX_LENGTH)}).strict(),
   z.object({source:z.literal("artifact"),artifactId:id}).strict(),
 ])}).strict();
@@ -176,7 +179,7 @@ const genericPlanNode=z.union([
  z.object({id,blockType:z.literal("agent"),blockVersion:z.literal(5),config:agentBlockV5ConfigSchema}).strict(),
  z.object({id,blockType:z.literal("condition"),blockVersion:z.literal(2),config:conditionV2ConfigSchema}).strict(),
  z.object({id,blockType:z.literal("select-output"),blockVersion:z.literal(1),config:selectOutputConfigSchema}).strict(),
- z.object({id,blockType:z.literal("agent"),blockVersion:z.literal(4),config:z.object({agentId:id,context:z.object({publishOutput:z.boolean(),includeRunInput:z.boolean(),includeFiles:z.boolean().optional(),includeNodeOutputs:z.array(id).max(16)}).strict().optional(),conversation:z.object({sourceNodeId:id}).strict().optional(),toolRestrictions:blockToolsSchema.optional(),responseVisibility:responseVisibilitySchema.optional(),executionOverrides:executionOverrideEligibilitySchema.optional()}).strict()}).strict(),
+ z.object({id,blockType:z.literal("agent"),blockVersion:z.literal(4),config:z.object({agentId:id,context:z.object({publishOutput:z.boolean(),includeRunInput:z.boolean(),includeFiles:z.boolean().optional(),includeNodeOutputs:z.array(id).max(16)}).strict().optional(),conversation:z.object({sourceNodeId:id}).strict().optional(),toolRestrictions:blockToolsSchema.optional(),skillRestrictions:skillRestrictionsSchema.optional(),responseVisibility:responseVisibilitySchema.optional(),executionOverrides:executionOverrideEligibilitySchema.optional()}).strict()}).strict(),
  z.object({id,blockType:z.literal("agent"),blockVersion:z.literal(1),config:z.object({agentId:id}).strict()}).strict(),
  z.object({id,blockType:z.literal("agent"),blockVersion:z.literal(2),config:z.object({agentId:id,context:z.object({publishOutput:z.boolean(),includeRunInput:z.boolean(),includeFiles:z.boolean().optional(),includeNodeOutputs:z.array(id).max(16)}).strict().optional()}).strict()}).strict(),
  z.object({id,blockType:z.literal("agent"),blockVersion:z.literal(3),config:z.object({agentId:id,context:z.object({publishOutput:z.boolean(),includeRunInput:z.boolean(),includeFiles:z.boolean().optional(),includeNodeOutputs:z.array(id).max(16)}).strict().optional(),conversation:z.object({sourceNodeId:id}).strict().optional()}).strict()}).strict(),
@@ -212,7 +215,8 @@ export function validateAgentConnectionOptions(agent:AgentDefinitionV1,connectio
 }
 export function validateAgentForConnection(agent:AgentDefinitionV1,connection:AgentConnection){
   const definition=validateAgentConnectionOptions(agent,connection);
-  validateProviderModelCompatibility(connection.adapter,connection.defaultModel,definition.adapterOptions,usesJournaledAgentProgression(connection.adapter,definition),Boolean(definition.tools?.length));
+  if (definition.skills?.length && !supportsAgentSkills(connection.adapter)) throw new SkillError("skill_unsupported");
+  validateProviderModelCompatibility(connection.adapter,connection.defaultModel,definition.adapterOptions,usesJournaledAgentProgression(connection.adapter,definition),Boolean(definition.tools?.length || definition.skills?.length));
   return definition;
 }
 export const hasArtifactSearchGrant=(tools:AgentDefinitionV1["tools"])=>tools?.some(tool=>tool==="artifact_search"||(typeof tool!=="string"&&tool.type==="builtin"&&tool.name==="artifact_search"))===true;
@@ -293,7 +297,7 @@ export function projectExecutionPlanForRuntime(plan:GenericWorkflowExecutionPlan
 
 export async function validateWorkflowReferences(workflow: WorkflowDefinition, agents: readonly AgentDefinitionV1[], availableConnections: ReadonlySet<string>) {
   const plan=compileWorkflowV2ExecutionPlan(workflow,agents);
-  for(const node of workflow.nodes){if(node.blockType!=="agent"||node.blockVersion<4)continue;const config=workflowBlockRegistry.validate("agent",node.blockVersion,node.config) as {agentId:string;toolRestrictions?:z.infer<typeof blockToolsSchema>};const grants=new Set((agents.find(agent=>agent.id===config.agentId)?.tools??[]).map(grantKey));for(const key of [...(config.toolRestrictions?.allowlist??[]),...(config.toolRestrictions?.requireApproval??[])])if(!grants.has(key))throw new Error("workflow_tool_expansion");}
+  for(const node of workflow.nodes){if(node.blockType!=="agent"||node.blockVersion<4)continue;const config=workflowBlockRegistry.validate("agent",node.blockVersion,node.config) as {agentId:string;toolRestrictions?:z.infer<typeof blockToolsSchema>};const agent=agents.find(item=>item.id===config.agentId);const grants=new Set([...(agent?.tools??[]).map(grantKey),...(agent?.skills?.length?[SKILL_TOOL]:[])]);for(const key of [...(config.toolRestrictions?.allowlist??[]),...(config.toolRestrictions?.requireApproval??[])])if(!grants.has(key))throw new Error("workflow_tool_expansion");}
 
   const byId = new Map(agents.map((agent) => [agent.id, agent]));
   for (const agentId of workflowAgentReferences(workflow)) {
@@ -315,8 +319,9 @@ export function validateWorkflowAgentModels(plan:GenericWorkflowExecutionPlan,ag
     if(!connection)throw new Error(`connection_unavailable:${agent.connectionKey}`);
     const allowlist=(node.blockVersion===4||node.blockVersion===5)?node.config.toolRestrictions?.allowlist:undefined;
     const definition=validateAgentConnectionOptions(agent,connection);
+    const skills=effectiveSkillGrants(definition.skills ?? [], node);
     const hasTools=definition.tools?.some(tool=>isAgentToolAllowed(grantKey(tool),allowlist))===true;
-    validateProviderModelCompatibility(connection.adapter,connection.defaultModel,definition.adapterOptions,usesJournaledAgentProgression(connection.adapter,definition,node.blockVersion,readOnly),hasTools);
+    validateProviderModelCompatibility(connection.adapter,connection.defaultModel,definition.adapterOptions,usesJournaledAgentProgression(connection.adapter,definition,node.blockVersion,readOnly),hasTools || skills.length > 0 && isAgentToolAllowed(SKILL_TOOL,allowlist));
   }
 }
 
