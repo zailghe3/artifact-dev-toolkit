@@ -21,6 +21,10 @@ type VersionRow = { id: string; file_id: string; version: number; filename: stri
   creator_id: string; source: FileVersion["source"]; failure: FileFailureCode | null; object_key: string; operation_token: string | null; operation_expires_at: Date | null;
   extracted_bytes?: number; extraction_revision?: number };
 type Extraction = Awaited<ReturnType<typeof extractFile>>;
+type CodexDeliverable={filename:string;mediaType:string;size:number;sha256:string;base64:string};
+type CodexDelivery={status:"ready";files:CodexDeliverable[];digest:string}|{status:"collection_failed"};
+type CodexActivation = { activationId: string; iteration: number; attempt: number; jobId: string };
+type CodexDeliveryReceipt = { manifest_sha256: string; registered_at: Date | null; file_count: number };
 type Query = Pick<Pool, "query">;
 
 const versionView = (v: VersionRow): FileVersion => ({
@@ -401,35 +405,100 @@ export class FileService {
     });
   }
 
-  async registerCodexDeliverable(authority: RunFileAuthority, activation: {
-    activationId: string; iteration: number; attempt: number; jobId: string;
-  }, output: { filename: string; size: number; sha256: string; base64: string; mediaType: string }) {
+  private codexDeliveryScope(authority: RunFileAuthority, activation: CodexActivation) {
+    return [authority.runId, authority.nodeId, activation.iteration, activation.attempt, authority.generation,
+      activation.activationId, activation.jobId] as const;
+  }
+
+  async codexDeliveryReceipt(authority: RunFileAuthority, activation: CodexActivation, repositoryId: number) {
+    const {rows:[receipt]}=await this.pool.query<CodexDeliveryReceipt>(`SELECT manifest_sha256,registered_at,file_count FROM codex_delivery_receipts
+      WHERE run_id=$1 AND node_id=$2 AND iteration=$3 AND attempt=$4 AND generation=$5 AND activation_id=$6 AND job_id=$7 AND repository_id=$8`,
+    [...this.codexDeliveryScope(authority,activation),repositoryId]);
+    return receipt;
+  }
+
+  async registerCodexDelivery(authority: RunFileAuthority, activation: CodexActivation, delivery: CodexDelivery, recoveryRepositoryId?: number) {
+    const params=this.codexDeliveryScope(authority,activation);
     const { rows: [run] } = await this.pool.query<{ repository_id: string; initiator_id: string }>(`SELECT r.repository_id,r.initiator_id
       FROM workflow_runs r JOIN workflow_step_attempts s ON s.run_id=r.id
-      WHERE r.id=$1 AND r.workflow_generation=$2 AND r.status='running' AND r.cancel_requested_at IS NULL
-        AND r.initiator_id IS NOT NULL AND s.step_id=$3 AND s.graph_activation_id=$4 AND s.iteration=$5 AND s.attempt=$6
-        AND s.status='waiting_provider' AND s.provider_task_id=$7`,
-    [authority.runId, authority.generation, authority.nodeId, activation.activationId, activation.iteration, activation.attempt, activation.jobId]);
-    if (!run) throw conflict();
-    const scope = { repositoryId: Number(run.repository_id), actorId: Number(run.initiator_id) };
+      WHERE s.run_id=$1 AND s.step_id=$2 AND s.iteration=$3 AND s.attempt=$4 AND s.graph_activation_id=$6 AND s.provider_task_id=$7
+        AND r.initiator_id IS NOT NULL AND s.provider_state IN ('codex_collection_pending','codex_collection_recoverable','codex_collection_failed','codex_collection_complete')
+        AND (($8::bigint IS NULL AND r.workflow_generation=$5 AND r.status IN ('running','waiting_approval') AND r.cancel_requested_at IS NULL
+          AND s.status='waiting_provider') OR ($8::bigint=r.repository_id AND r.workflow_generation >= $5
+          AND s.output_text IS NOT NULL AND COALESCE(s.codex_completed_generation,r.workflow_generation)=$5))`, [...params,recoveryRepositoryId??null]);
+    if(!run)throw conflict();
+    const scope={repositoryId:Number(run.repository_id),actorId:Number(run.initiator_id)};
+    const receipt=await this.codexDeliveryReceipt(authority,activation,scope.repositoryId);
+    const persistState=async(state:string)=>this.pool.query(`UPDATE workflow_step_attempts SET provider_state=$8
+      WHERE run_id=$1 AND step_id=$2 AND iteration=$3 AND attempt=$4 AND graph_activation_id=$5 AND provider_task_id=$6
+      AND provider_state IN ('codex_collection_pending','codex_collection_recoverable','codex_collection_failed') AND EXISTS (
+        SELECT 1 FROM workflow_runs WHERE id=$1 AND repository_id=$7)`,
+    [...params.slice(0,4),activation.activationId,activation.jobId,scope.repositoryId,state]);
+    if(delivery.status==="collection_failed"){
+      if(receipt?.registered_at)return {status:"registered" as const,digest:receipt.manifest_sha256,count:receipt.file_count};
+      await persistState("codex_collection_lost");
+      return {status:"lost" as const};
+    }
+    const manifest=delivery.digest;
+    await this.pool.query(`INSERT INTO codex_delivery_receipts(run_id,node_id,iteration,attempt,generation,activation_id,job_id,
+      repository_id,manifest_sha256,file_count) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`,
+    [...params,scope.repositoryId,manifest,delivery.files.length]);
+    const bound=await this.codexDeliveryReceipt(authority,activation,scope.repositoryId);
+    if(!bound)throw conflict();
+    if(bound.manifest_sha256!==manifest){
+      await persistState("codex_collection_lost");
+      return {status:"lost" as const};
+    }
+    if(!bound.registered_at){
+      try {
+        for(const file of delivery.files)await this.registerCodexDeliverable(authority,activation,file,scope);
+      } catch(error) {
+        if(error instanceof FileFailure&&["file_checksum_mismatch","file_size_limit"].includes(error.code)){
+          await persistState("codex_collection_lost");
+          return {status:"lost" as const};
+        }
+        throw error;
+      }
+      await this.pool.query(`UPDATE codex_delivery_receipts SET registered_at=COALESCE(registered_at,now()) WHERE
+        run_id=$1 AND node_id=$2 AND iteration=$3 AND attempt=$4 AND generation=$5 AND activation_id=$6 AND job_id=$7
+        AND repository_id=$8 AND manifest_sha256=$9`,[...params,scope.repositoryId,manifest]);
+    }
+    await persistState("codex_collection_complete");
+    return {status:"registered" as const,digest:manifest,count:delivery.files.length};
+  }
+
+  private async registerCodexDeliverable(authority: RunFileAuthority, activation: CodexActivation, output: CodexDeliverable, scope: Scope) {
     const params = [authority.runId, authority.nodeId, activation.iteration, activation.attempt, output.filename];
     // The generated request ID is persisted before entering the usual Files
     // reservation/upload lifecycle, so retries converge on one immutable version.
     await this.pool.query(`INSERT INTO codex_deliverables(run_id,node_id,iteration,attempt,filename,repository_id,activation_id,job_id,
       size,sha256,request_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING`,
     [...params, scope.repositoryId, activation.activationId, activation.jobId, output.size, output.sha256, randomUUID()]);
-    const { rows: [entry] } = await this.pool.query<{ request_id: string; job_id: string; sha256: string; size: number; version_id: string | null }>(
-      `SELECT request_id,job_id,sha256,size,version_id FROM codex_deliverables
+    const { rows: [entry] } = await this.pool.query<{ request_id: string; job_id: string; repository_id: string; activation_id: string; sha256: string; size: number; version_id: string | null }>(
+      `SELECT request_id,job_id,repository_id,activation_id,sha256,size,version_id FROM codex_deliverables
         WHERE run_id=$1 AND node_id=$2 AND iteration=$3 AND attempt=$4 AND filename=$5`, params);
-    if (!entry || entry.job_id !== activation.jobId || entry.sha256 !== output.sha256 || entry.size !== output.size) throw conflict();
+    if (!entry || entry.job_id !== activation.jobId || Number(entry.repository_id)!==scope.repositoryId || entry.activation_id!==activation.activationId || entry.sha256 !== output.sha256 || entry.size !== output.size) throw conflict();
     if (entry.version_id) return;
     const reserved = await this.reserve(scope, { requestId: entry.request_id, filename: output.filename, size: output.size,
       sha256: output.sha256, source: "library" });
     if (reserved.status === "uploading" || reserved.status === "uncertain")
       await this.recoverUpload(scope, reserved);
-    else if (reserved.status !== "available")
-      await this.upload(scope, reserved, output.sha256, Readable.from([Buffer.from(output.base64, "base64")]), AbortSignal.timeout(90_000),output.mediaType);
-    const version = await this.version(scope, reserved);
+    let version = await this.version(scope, reserved);
+    if(version.status==="failed"&&["storage_object_missing","storage_object_corrupt"].includes(version.failure??"")){
+      // Recovery established that the previous object cannot be used. Reuse the
+      // exact reservation and allocate a fresh object key for the retained bytes.
+      await this.pool.query(`UPDATE file_versions SET status='pending',failure=NULL,object_key=$4,modified_at=now()
+        WHERE repository_id=$1 AND id=$2 AND request_id=$3 AND status='failed'
+          AND failure IN ('storage_object_missing','storage_object_corrupt')
+          AND NOT EXISTS(SELECT 1 FROM file_execution_inputs WHERE version_id=$2)`,
+      [scope.repositoryId,version.id,entry.request_id,this.attemptKey(scope,version.id)]);
+      version=await this.version(scope,reserved);
+    }
+    if (version.status === "pending"){
+      await this.upload(scope,reserved,output.sha256,Readable.from([Buffer.from(output.base64,"base64")]),
+        AbortSignal.timeout(90_000),output.mediaType);
+      version=await this.version(scope,reserved);
+    }
     if (version.status !== "available" || version.sha256 !== output.sha256 || version.media_type !== output.mediaType) throw conflict();
     await this.pool.query(`UPDATE codex_deliverables SET file_id=$6,version_id=$7
       WHERE run_id=$1 AND node_id=$2 AND iteration=$3 AND attempt=$4 AND filename=$5 AND file_id IS NULL`,

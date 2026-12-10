@@ -64,9 +64,10 @@ export function createExecutorServer(configuration:RunnerConfiguration,app:AppSe
   if(req.method==="POST"&&path==="/internal/v1/workspace/diagnostics"){const v=object(value,["environmentKey","cwd","sandbox"]);if(typeof v.environmentKey!=="string"||v.environmentKey.length>80||!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(v.environmentKey)||typeof v.cwd!=="string"||v.cwd.length>4096||(v.sandbox!=="read-only"&&v.sandbox!=="workspace-write"))throw new SafeError("invalid_request",400);const cwd=await safeCwd(v.cwd,configuration.workspaceRoot??"/workspaces"),ready=v.sandbox==="workspace-write"&&await workspaceReadiness(cwd,"workspace-write");return json(res,200,{generation,diagnostics:await diagnoseWorkspace({key:v.environmentKey,name:"Executor workspace",cwd,enabled:true,ready,sandbox:v.sandbox})})}
   if(req.method==="POST"&&(path==="/internal/v1/executions"||path==="/internal/v1/executions/resources")){gate.reserveExecution();let retained=false;try{if(active)throw new SafeError("runner_busy",409);const v=object(value,["cwd","sandbox","prompt","model","reasoningEffort","managedTaskId","expectedManagedBranch","resumeThreadId",...(path.endsWith("/resources")?["resources"]:[])]),resources=path.endsWith("/resources")?parseCodexResources(v.resources):undefined;if(resources&&v.resumeThreadId)throw new SafeError("invalid_request",400);if(typeof v.cwd!=="string"||typeof v.prompt!=="string"||Buffer.byteLength(v.prompt)>524_320||v.sandbox!=="workspace-write"||(v.model!==undefined&&(typeof v.model!=="string"||v.model.length>120))||(v.reasoningEffort!==undefined&&(typeof v.reasoningEffort!=="string"||v.reasoningEffort.length>40))||(v.resumeThreadId!==undefined&&(typeof v.resumeThreadId!=="string"||v.resumeThreadId.length<1||v.resumeThreadId.length>256)))throw new SafeError(v.sandbox==="read-only"?"read_only_not_supported": "invalid_request",v.sandbox==="read-only"?409:400);const cwd=await safeCwd(v.cwd,configuration.workspaceRoot??"/workspaces"),managed=typeof v.managedTaskId==="string"&&/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(v.managedTaskId)&&typeof v.expectedManagedBranch==="string"&&/^adt\/codex\/[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(v.expectedManagedBranch);if((v.managedTaskId!==undefined||v.expectedManagedBranch!==undefined)&&!managed)throw new SafeError("invalid_request",400);if(managed)await managedWorkspaceInvariant(cwd);if(!await workspaceReadiness(cwd,"workspace-write"))throw new SafeError("environment_not_ready",409);const id=randomUUID(),now=new Date().toISOString(),record:Execution={state:"running",cancellationRequested:false,interruptSent:false,startedAt:now,updatedAt:now,activityCount:0,activityCategory:"model",lastActivityAt:now,...(resources?.tools.length?{mailbox:new CodexToolMailbox()}: {})},activityLogged={value:false},log=(event:string,extra:Record<string,unknown>={})=>console.log(JSON.stringify({level:"info",event,generation,executionId:id,elapsedMs:Math.max(0,Date.now()-Date.parse(record.startedAt)),...extra}));executions.set(id,record);active=id;log("runner_execution_admitted");
    const execute=async()=>{
+    let context:Awaited<ReturnType<typeof prepareCodexResources>>|undefined;
     try{
      await clearCodexResources(resourceRoot);
-     const context=resources?await prepareCodexResources(resources,resourceRoot):undefined;
+     context=resources?await prepareCodexResources(resources,resourceRoot):undefined;
      if(context)record.resourcesPrepared=true;
      if(record.cancellationRequested)return {ok:false,reason:"turn_failed"} as const;
      const result=await app.runWorkflowTurn!({cwd,sandbox:"workspace-write",
@@ -81,6 +82,7 @@ export function createExecutorServer(configuration:RunnerConfiguration,app:AppSe
      return result;
     }finally{
      record.mailbox?.close();
+     await context?.close().catch(()=>gate.failClosed());
      await clearCodexResources(resourceRoot).catch(()=>gate.failClosed());
     }
    };
@@ -89,8 +91,10 @@ export function createExecutorServer(configuration:RunnerConfiguration,app:AppSe
   if(integration){
    const execution=executions.get(integration[1]!);
    if(!execution)throw new SafeError("not_found",404);
-   if(integration[2]==="deliverables"&&req.method==="GET"&&execution.state==="completed"&&execution.delivery)
+   if(integration[2]==="deliverables"&&req.method==="GET"&&execution.state==="completed"){
+    if(!execution.delivery)throw new SafeError("not_found",404);
     return json(res,200,{generation,executionId:integration[1],delivery:execution.delivery});
+   }
    if(integration[2]==="deliverables"&&req.method==="POST"&&value===undefined&&execution.state==="completed"){
     delete execution.delivery;
     return json(res,200,{generation,executionId:integration[1]});

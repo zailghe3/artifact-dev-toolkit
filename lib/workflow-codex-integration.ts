@@ -1,7 +1,7 @@
 import { isAgentToolAllowed } from "../adt-runtime/src/agent-contract.ts";
 import type { RunFileAuthority } from "../adt-runtime/src/file-contract.ts";
 import {
-  CODEX_RESOURCES_VERSION, parseCodexResources, resourceBytes, type CodexResources, type CodexToolCall, type CodexInvocationIdentity,
+  CODEX_RESOURCES_VERSION, ResourceContractError, codexDeliveryDigest, parseCodexResources, resourceBytes, type CodexResources, type CodexToolCall, type CodexInvocationIdentity,
 } from "../codex-runner/src/agent-resources-contract.ts";
 import { ToolPermissionStore } from "./tool-permission-store.ts";
 import { AgentJournal, agentDigest } from "./agent-journal.ts";
@@ -17,12 +17,14 @@ type ToolContextInput = Parameters<typeof workflowAgentToolContext>[0];
 type Observation = Awaited<ReturnType<AgentProviderAdapter["check"]>>;
 export type WorkflowCodexIntegration = {
   prepare(): Promise<CodexResources>;
+  suspendedMs(): Promise<number>;
   observe(gateway: CodexRunnerWorkflowGateway, job: RunnerJob): Promise<Observation | undefined>;
 };
 
 export function workflowCodexIntegration(input: ToolContextInput & {
   attachments: AdmittedFile[];
-  fileService?: Pick<import("../adt-runtime/src/file-service.ts").FileService,"originalsForCodex"|"registerCodexDeliverable">;
+  recordToolResult?:AgentJournal["finish"];
+  fileService?: Pick<import("../adt-runtime/src/file-service.ts").FileService,"originalsForCodex"|"registerCodexDelivery" | "codexDeliveryReceipt">;
 }): WorkflowCodexIntegration {
   const { scope, attempt, storage, detail, agent } = input;
   const deliverables = (agent.adapterOptions as { collectDeliverables?: boolean }).collectDeliverables === true;
@@ -36,7 +38,7 @@ export function workflowCodexIntegration(input: ToolContextInput & {
       : undefined);
   const activationId = scope.activationId ?? scope.nodeId;
   const id = agentDigest([scope.runId, scope.workflowGeneration, scope.nodeId, scope.activationId, scope.iteration, scope.attempt]);
-  const journalContext = { journal, id, initialize: true };
+  const journalContext = { journal, id, initialize: true, recordToolResult:input.recordToolResult };
   const pending = (providerState: string, outputText?: string): Observation => ({state:"pending", pollAfterMs:3000, providerState, outputText});
 
   async function checkActive() {
@@ -54,12 +56,19 @@ export function workflowCodexIntegration(input: ToolContextInput & {
   async function observeTool(gateway: CodexRunnerWorkflowGateway, job: RunnerJob, call: CodexToolCall) {
     const proposal = { id: agentDigest([job.jobId,call.threadId,call.turnId,call.callId]), name: call.tool, arguments: call.arguments };
     const identity={jobId:job.jobId,threadId:call.threadId,turnId:call.turnId,callId:call.callId};
+    async function approval() {
+      const existing=(await journal.calls(id)).find(item=>item.provider_call_id===proposal.id);
+      return existing?journal.approval(existing):undefined;
+    }
+    const previous=await approval();
+    if(previous&&previous.status!=="pending")await gateway.toolApprovalWait(job.jobId,call,null);
     const execution = await availableTools({ identity, proposal, verify: async () => {
       const current = await checkActive();
       const bound = current.attempts.find(item => item.stepId === scope.nodeId && item.iteration === scope.iteration &&
         item.attempt === scope.attempt && item.graphActivationId === scope.activationId);
       if (bound?.status !== "waiting_provider" || bound.providerTaskId !== job.jobId ||
           agentDigest(await gateway.toolCall(job.jobId)) !== agentDigest(call)) throw new Error("tool_call_unavailable");
+      if((await approval())?.status==="approved")await gateway.toolApprovalWait(job.jobId,call,null);
     }});
     const outcome = await execution.execute();
     if (outcome.state === "failed") {
@@ -71,10 +80,16 @@ export function workflowCodexIntegration(input: ToolContextInput & {
       await gateway.toolResult(job.jobId,{threadId,turnId,callId,text:outcome.text,success:outcome.success});
       return pending("codex_tool_result_submitted");
     }
-    return pending(outcome.state === "pending" && outcome.waiting ? "codex_tool_waiting" : "codex_tool_proposed");
+    const waiting=await approval();
+    if(waiting?.status==="pending"&&waiting.expires_at>journal.now()){
+      await gateway.toolApprovalWait(job.jobId,call,waiting.expires_at);
+      return pending("codex_tool_waiting");
+    }
+    return pending("codex_tool_proposed");
   }
 
   return {
+    suspendedMs:()=>journal.codexApprovalWaitMs(id),
     async prepare() {
       try {
         await checkActive();
@@ -122,6 +137,10 @@ export function workflowCodexIntegration(input: ToolContextInput & {
     },
 
     async observe(gateway,job) {
+      if (job.state === "failed" || job.state === "cancelled") {
+        await journal.closeCodexTurn(scope.runId,job.state,{generation:scope.workflowGeneration,nodeId:scope.nodeId,
+          iteration:scope.iteration,attempt:scope.attempt});
+      }
       if (job.state === "running" && agent.tools?.length) {
         try {
           const call = await gateway.toolCall(job.jobId);
@@ -132,26 +151,41 @@ export function workflowCodexIntegration(input: ToolContextInput & {
         }
       }
       if (job.state === "completed" && deliverables) {
+        const activation={activationId,iteration:scope.iteration,attempt:scope.attempt,jobId:job.jobId};
+        const marked=await database.prepare(`UPDATE workflow_step_attempts SET codex_completed_generation=?,
+          provider_state=CASE WHEN provider_state IN ('codex_collection_complete','codex_collection_lost') THEN provider_state ELSE 'codex_collection_pending' END,
+          output_text=? WHERE run_id=? AND step_id=? AND graph_activation_id=? AND iteration=? AND attempt=? AND provider_task_id=?
+          AND status='waiting_provider' AND EXISTS(SELECT 1 FROM workflow_runs WHERE id=? AND workflow_generation=?
+            AND status IN ('running','waiting_approval') AND cancel_requested_at IS NULL AND failure_code IS NULL)`)
+          .bind(scope.workflowGeneration,job.outputText,scope.runId,scope.nodeId,activationId,scope.iteration,scope.attempt,job.jobId,scope.runId,scope.workflowGeneration).run();
+        if(marked.meta?.changes!==1)return pending("codex_collection_pending",job.outputText);
         try {
-          const delivery = await gateway.delivery(job.jobId);
-          if (delivery.status === "collection_failed") {
-            await storage.persistProviderProgress(scope.runId,scope.nodeId,scope.iteration,scope.attempt,"codex_collection_failed",3000);
-          } else {
-            for (const file of delivery.files) {
-              await checkActive();
-              await input.fileService!.registerCodexDeliverable(fileAuthority,{
-                activationId, iteration:scope.iteration, attempt:scope.attempt, jobId:job.jobId,
-              },file);
-            }
-            await storage.persistProviderProgress(scope.runId,scope.nodeId,scope.iteration,scope.attempt,"codex_collection_complete",3000);
-          }
-        } catch(error) {
-          const code=error&&typeof error==="object"&&"code" in error?error.code:undefined;
-          if(code==="file_size_limit"||code==="file_checksum_mismatch"){
-            await storage.persistProviderProgress(scope.runId,scope.nodeId,scope.iteration,scope.attempt,"codex_collection_failed",3000);
-          }else return pending("codex_collection_pending",job.outputText);
+          const registered=await input.fileService!.registerCodexDelivery(fileAuthority,activation,await exactCodexDelivery(gateway,job.jobId));
+          if(registered.status==="registered")await acknowledgeCodexRegistration(gateway,job.jobId,registered.digest);
+        } catch {
+          return pending("codex_collection_pending",job.outputText);
         }
       }
     },
   };
+}
+
+
+export async function exactCodexDelivery(gateway: CodexRunnerWorkflowGateway, jobId: string) {
+  try {
+    const delivery=await gateway.delivery(jobId);
+    return delivery.status==="ready"?{...delivery,digest:codexDeliveryDigest(delivery)}:delivery;
+  }
+  catch(error) {
+    if(error instanceof ResourceContractError||error instanceof RunnerGatewayError&&error.code==="not_found")
+      return {status:"collection_failed" as const};
+    throw error;
+  }
+}
+
+export async function acknowledgeCodexRegistration(gateway:CodexRunnerWorkflowGateway,jobId:string,digest:string) {
+  for(let attempt=0;attempt<2;attempt++){
+    try { await gateway.acknowledgeDelivery(jobId,digest); return; }
+    catch { /* The registration receipt can acknowledge the original delivery again. */ }
+  }
 }

@@ -216,7 +216,7 @@ export function runtimeControlOperationErrorResponse(code: string) {
 // are classified at the boundary, without sending upstream exception messages.
 export const runtimeControlErrorCodeSchema = z.enum([
   "runtime_unavailable", "runtime_authentication_failed", "protocol_incompatible", "invalid_request",
-  "permission_denied", "knowledge_settings_conflict", "embedding_settings_invalid", "run_not_found", "github_broker_unavailable", "legacy_run_read_only",
+  "codex_delivery_not_recoverable", "permission_denied", "knowledge_settings_conflict", "embedding_settings_invalid", "run_not_found", "github_broker_unavailable", "legacy_run_read_only",
   "invalid_run_snapshot", "invalid_retry", "invalid_cancellation", "invalid_launch_state", "invalid_step_claim",
   "invalid_attempt_state", "invalid_run_state", "invalid_graph_activation", "invalid_conversation_source",
   "workflow_generation_conflict", "workflow_idempotency_conflict", "workflow_instance_conflict",
@@ -352,6 +352,12 @@ export const providerReadinessSchema = z.object({
 export type ProviderReadiness = z.infer<typeof providerReadinessSchema>;
 export type ProviderReadinessCause = NonNullable<ProviderReadiness["readinessCause"]>;
 
+export const codexDeliveryRecoverySchema=z.object({
+  nodeId:z.string().min(1).max(128),
+  iteration:z.number().int().positive().max(2147483647),
+  attempt:z.number().int().positive().max(2147483647),
+}).strict();
+
 export const runtimeControlSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("runs.health"), repositoryId, scope: repositoryContextSchema }).strict(),
   z.object({ operation: z.literal("runs.diagnose"), repositoryId, scope: repositoryContextSchema,
@@ -419,6 +425,8 @@ export const runtimeControlSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("runs.display"), repositoryId, scope: repositoryContextSchema, runId,
     activationId: z.string().min(1).max(256) }).strict(),
   z.object({ operation: z.literal("runs.inspection"), repositoryId, runId, actor, actorId: githubUserIdSchema.optional() }).strict(),
+  z.object({ operation: z.literal("runs.codex-delivery"), repositoryId, runId,
+    actorId: githubUserIdSchema, target:codexDeliveryRecoverySchema }).strict(),
   z.object({ operation: z.literal("runs.tools"), repositoryId, runId, actor, actorId: githubUserIdSchema.optional(), decision: toolDecisionSchema.optional() }).strict(),
   publicationInput.extend({ operation: z.literal("runs.publish"), repositoryId }).strict(),
   z.object({ operation: z.literal("broker.claim"), nonce: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/),

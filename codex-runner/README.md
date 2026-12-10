@@ -129,7 +129,8 @@ For ordinary environments omit `repository`. Exact schema validation and path ru
 - The Runner installs Python, openpyxl, python-docx, python-pptx, Pillow, and ReportLab for routine document work. Scripts in the job resource directory can be invoked through an installed interpreter when the mount disallows direct execution.
 - Codex App Server exposes the admitted schemas through its client-hosted tool mechanism. Runtime polls authenticated proposals through the Controller and returns exact-call outcomes through the same connection. Executor-local commands hold no authority to mint Controller requests.
 - The Controller saves completed deliverable bundles separately from text. Runtime retries retrieval and registration against the same job identity. A lost Executor turn cannot be recreated from an approval or tool result. Collection failure and previously admitted external outcomes remain visible.
-- Restart rules for resource executions use the existing single-active-job capacity, generation fencing, and emergency latch. A Controller restart can observe its correlated live Executor job. An Executor restart can terminate that turn and require reconciliation of an already admitted tool operation.
+- Restart rules for resource executions use the existing single-active-job capacity, generation fencing, and emergency latch. A Controller restart can observe its correlated live Executor job and retain its active-time deadline. Only a verified ADT approval with a bounded expiry pauses that deadline. An Executor restart can terminate the turn and leave an admitted tool operation for Runtime reconciliation.
+- The Controller keeps unacknowledged deliverables on its protected job state volume. Files acknowledges the exact manifest after every file is registered. Until then, the Runner retains the content, with capacity for 64 outstanding deliveries. Full capacity blocks new deliverable jobs while operators recover earlier deliveries. A storage reset requires an explicit decision to dispose of any remaining unregistered delivery.
 
 ## Authentication and readiness
 
@@ -228,7 +229,7 @@ ADT and Runner Git commits do not need to match. Compatibility is determined by 
 
 Job details and the operations catalogue expose bounded diagnostic evidence to clients that request it. The current Runner reads historical job records and stores new failure evidence with the corresponding job revision. A failed durable write is reported as a live observation, with the observed execution outcome shown separately.
 
-Use a Runner build that understands version 2 job records when reopening a volume with persisted failure evidence. Preserve the Runner state volume as part of the recovery set. It also contains the emergency latch and its latest restart observation. Restore the corresponding volume backup if an operator rolls back to an older state reader.
+Use a Runner build that understands version 3 job records when reopening a volume with resource execution budgets. Historical active resource records without timing evidence are interrupted on recovery. Preserve the Runner state volume as part of the recovery set. It also contains the emergency latch and its latest restart observation. Restore the corresponding volume backup if an operator rolls back to an older state reader.
 
 `release.json` is also a shared application/Runner production input because ADT embeds the expected Runner release. When it changes, the Worker carrying the new expectation must deploy successfully before publication of the corresponding Runner image. Exact ordering is enforced by the trusted main lifecycle.
 

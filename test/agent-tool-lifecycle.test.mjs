@@ -30,3 +30,53 @@ test('generic retry cannot restart journaled activations or reset their tool bud
 test('one Agent waiting for approval does not block another admitted parallel branch',async t=>{const{waitForAgentTools}=await import('../lib/agent-tool-wait.ts');const f=await fixture(t);await f.step();await f.step();await f.db.prepare("INSERT INTO workflow_step_attempts(run_id,step_id,iteration,attempt,agent_id,connection_key,status) VALUES(?,'parallel',1,1,'other','connection','pending')").bind(f.options.runId).run();const storage={getRun:async()=>({run:{status:'running',workflowGeneration:1}})};await waitForAgentTools({runId:f.options.runId,db:f.db,storage,wait:async()=>assert.fail('Independent branch must progress before waiting')});assert.equal(f.executions,0)});
 test('cancellation winning model-result persistence admits no tool and records no false completed-response event',async t=>{const f=await fixture(t);f.options.progress=async()=>{await f.db.prepare("UPDATE workflow_runs SET status='cancelling',cancel_requested_at='now' WHERE id=?").bind(f.options.runId).run();return{version:1,text:'',calls:[{id:'late-model-call',name:'change',arguments:{repo:'safe'}}]}};await f.step();assert.equal(f.executions,0);const events=(await f.db.prepare("SELECT kind FROM agent_execution_events WHERE continuation_id=? AND kind='model_response_persisted'").bind(f.options.id).all()).results;assert.equal(events.length,0);assert.equal((await f.journal.calls(f.options.id)).length,0);await f.journal.cancelPending(f.options.runId);assert.equal((await f.journal.get(f.options.id)).state,'cancelled')});
 test('trusted Runtime capability diagnostics remain actionable while arbitrary provider errors stay private',async t=>{const{RemoteRuntimeFailure}=await import('../lib/adt-runtime-client.ts');const message='The Ollama server/model does not advertise tool support. Select a tool-capable model.',f=await fixture(t,{options:{progress:async()=>{throw new RemoteRuntimeFailure('configuration_invalid',message)}}});assert.equal((await f.step()).failure.safeMessage,message);const g=await fixture(t,{options:{progress:async()=>{throw Object.assign(Error('private provider payload'),{safeMessage:'private provider payload'})}}});assert.doesNotMatch((await g.step()).failure.safeMessage,/private provider payload/)});
+
+test("the Codex terminal observation fences proposals and approval while preserving admission and late evidence",async t=>{
+ const {workflowCodexIntegration}=await import("../lib/workflow-codex-integration.ts");
+ for(const stage of ["proposed","waiting","admitted","completed","ambiguous"]){
+  const f=await fixture(t,{options:{provider:"codex-runner",
+   externalProposal:{id:"exact-call",name:"change",arguments:{repo:"safe"}}}});
+  await f.step();
+  let call=(await f.journal.calls(f.options.id))[0];
+  let admission;
+  if(stage==="waiting")await f.step();
+  if(["admitted","completed","ambiguous"].includes(stage)){
+   const continuation=await f.journal.get(f.options.id);
+   await f.journal.setCall(call,"proposed","eligible");
+   admission=await f.journal.admit(continuation,await f.journal.call(call.id),4);
+   assert.ok(admission);
+   call=await f.journal.call(call.id);
+   if(stage==="completed")await f.journal.finish(call,admission,{ok:true,result:"authoritative"});
+   if(stage==="ambiguous")await f.journal.markUnknown(call,"transport_or_remote_uncertainty");
+  }
+  const scope={runId:f.options.runId,nodeId:f.options.nodeId,activationId:f.options.activationId,
+   workflowGeneration:1,iteration:1,attempt:1};
+  const integration=workflowCodexIntegration({database:f.db,detail:{run:{}},agent:{adapterOptions:{}},scope,
+    env:{},attachments:[]});
+  await integration.observe({toolCall:()=>assert.fail("the mailbox is unavailable")},{jobId:"b".repeat(48),state:"failed",reason:"runner_restarted"});
+  await f.db.prepare("UPDATE workflow_runs SET status='failed',failure_code='provider_timeout' WHERE id=?").bind(scope.runId).run();
+  const replacement=new AgentJournal(f.db,()=>Date.now());
+  const closed=await replacement.call(call.id);
+  assert.equal(closed.admission_id,admission??null);
+  if(stage==="waiting")assert.equal((await replacement.approval(closed)).status,"cancelled");
+  if(stage==="completed")assert.equal(JSON.parse(closed.result_json).result,"authoritative");
+  if(stage==="admitted"){
+   assert.equal(closed.state,"unknown");
+   await replacement.finish(closed,admission,{ok:true,result:"late authoritative result"});
+   assert.equal(JSON.parse((await replacement.call(call.id)).result_json).result,"late authoritative result");
+  }
+  if(stage==="ambiguous"){
+   assert.equal(closed.state,"unknown");
+   const decision={runId:scope.runId,invocationId:closed.id,admissionId:admission,decision:"not_executed",decisionId:crypto.randomUUID(),
+    basis:"Verified original admission against the fixture target’s audit records",actor:"operator"};
+   await replacement.reconcile(decision);
+   await replacement.reconcile(decision);
+   const reviewed=await replacement.call(call.id);
+   assert.equal(reviewed.state,"cancelled");
+   assert.equal(reviewed.admission_id,admission);
+  }
+  f.options.journal=replacement;
+  assert.equal((await f.step()).state,"failed");
+  assert.equal(f.executions,0);
+ }
+});

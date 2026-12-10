@@ -77,7 +77,7 @@ export function createRunnerServer(configuration:RunnerConfiguration,appServer:A
   if(request.method==="GET"&&path==="/v1/capabilities")return json(response,200,capabilities(configuration.runnerVersion,await appServer.readiness(),configuration.deviceAuthCompatible));
   if(request.method==="GET"&&path==="/v1/resource-capabilities"){
    if(configuration.role!=="controller"||!await appServer.resourceExecutionAvailable?.())throw new SafeError("operation_unavailable",409);
-   return json(response,200,{version:1});
+   return json(response,200,{version:1,approvalBudget:true,deliveryAcknowledgement:true});
   }
   if(request.method==="GET"&&path==="/v1/environments"){const value=await workflowResources();for(const environment of value.environments)await refreshEnvironment(environment);return json(response,200,{environments:value.environments.map(environment=>publicEnvironment(environment,request.headers["x-adt-runner-evidence"]==="1"))})}
   const managedDescriptor=/^\/v1\/environments\/([a-z0-9]+(?:-[a-z0-9]+)*)\/managed-repository$/.exec(path);if(request.method==="GET"&&managedDescriptor){const value=await workflowResources(),environment=value.environments.find(item=>item.key===managedDescriptor[1]);if(!environment)throw new SafeError("unknown_environment",404);if(!environment.repository)throw new SafeError("managed_repository_unavailable",409);return json(response,200,{environmentKey:environment.key,managed:true,owner:environment.repository.owner,repository:environment.repository.repo,baseBranch:environment.repository.baseBranch})}
@@ -91,13 +91,32 @@ export function createRunnerServer(configuration:RunnerConfiguration,appServer:A
   if(request.method==="POST"&&path==="/v1/repositories/cleanup"){if(!repositoryClient)throw new SafeError("operation_unavailable",409);let value:unknown;try{value=JSON.parse(body.text)}catch{throw new SafeError("invalid_request",400)}return json(response,200,await repositoryClient.cleanup(value))}
   if(request.method==="GET"&&path==="/v1/jobs"){if(body.size)throw new SafeError("invalid_request",400);return json(response,200,(await workflowResources()).jobs.list(jobListLimit(url),request.headers["x-adt-runner-diagnostics"]==="1"))}
   const lookup=/^\/v1\/jobs\/by-idempotency\/([a-f0-9]{64})$/.exec(path);if(request.method==="GET"&&lookup){const value=await workflowResources();const found=value.jobs.lookup(lookup[1]!,includeDiagnostics);return found?json(response,200,found):json(response,404,{error:"not_found"})}
-  const integration=/^\/v1\/jobs\/([a-f0-9]{48})\/(tool|deliverables)$/.exec(path);
+  const integration=/^\/v1\/jobs\/([a-f0-9]{48})\/(tool|approval-wait|deliverables)$/.exec(path);
   if(integration){
    if(configuration.role!=="controller")throw new SafeError("operation_unavailable",409);
-   if((await emergency).snapshot().emergencyStopped)throw new SafeError("emergency_stopped",503);
+   if(integration[2]!=="deliverables"&&(await emergency).snapshot().emergencyStopped)throw new SafeError("emergency_stopped",503);
    const {jobs}=await workflowResources(),jobId=integration[1]!;
    if(integration[2]==="deliverables"&&request.method==="GET")return json(response,200,{jobId,delivery:await jobs.delivery(jobId)});
+   if(integration[2]==="deliverables"&&request.method==="POST"){
+    let value:unknown;
+    try{value=JSON.parse(body.text)}catch{throw new SafeError("invalid_request",400)}
+    if(!value||typeof value!=="object"||Object.keys(value).length!==1||!("digest" in value)||typeof value.digest!=="string")
+     throw new SafeError("invalid_request",400);
+    await jobs.acknowledgeDelivery(jobId,value.digest);
+    return json(response,200,{jobId});
+   }
    if(integration[2]==="tool"&&request.method==="GET")return json(response,200,{jobId,call:await jobs.toolCall(jobId)});
+   if(integration[2]==="approval-wait"&&request.method==="POST"){
+    let value:Record<string,unknown>;
+    try{value=JSON.parse(body.text)}catch{throw new SafeError("invalid_request",400)}
+    if(!value||typeof value!=="object"||Object.keys(value).length!==4||
+      !Object.hasOwn(value,"until")||value.until!==null&&!Number.isSafeInteger(value.until))
+     throw new SafeError("invalid_request",400);
+    const {until,...identity}=value;
+    const call=parseCodexToolResult({...identity,text:"",success:false});
+    await jobs.toolApprovalWait(jobId,call,until as number|null);
+    return json(response,200,{jobId});
+   }
    if(integration[2]==="tool"&&request.method==="POST"){
     let value:unknown;try{value=JSON.parse(body.text)}catch{throw new SafeError("invalid_request",400)}
     await jobs.toolResult(jobId,parseCodexToolResult(value));

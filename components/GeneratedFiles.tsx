@@ -5,7 +5,7 @@ export function GeneratedFiles({ files, collectionFailed }: { files?: GeneratedF
   if (!files?.length && !collectionFailed) return null;
   return <section className="my-3 space-y-1" aria-label="Generated deliverables">
     <h4 className="text-sm font-semibold">Deliverables</h4>
-    {collectionFailed && <p role="status" className="text-sm">Codex completed its response, but ADT could not collect the final files.</p>}
+    {collectionFailed && <p role="status" className="text-sm">Codex completed its response. Some deliverables could not be registered. See the Run for delivery status.</p>}
     <ul className="grid gap-1">
       {files?.map(file => <li key={file.versionId} className="text-sm">
         <a className="break-all underline" href={fileHref(file)}>{file.filename}</a>

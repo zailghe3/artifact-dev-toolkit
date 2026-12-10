@@ -1,5 +1,5 @@
 import { MAX_CODEX_RESOURCE_WIRE, parseCodexDelivery, parseCodexToolCall,
- type CodexResources, type CodexToolResult } from "../codex-runner/src/agent-resources-contract.ts";
+ type CodexResources, type CodexToolCall, type CodexToolResult } from "../codex-runner/src/agent-resources-contract.ts";
 import { validateRunnerTransport, type CodexRunnerTransportConfiguration } from "./codex-runner-transport.ts";
 import {jobFailureReasons,parseRunnerJobDiagnostic,readRunnerFailureEvidence,type JobFailureReason,type RunnerFailureCause,type RunnerFailureEvidence,type RunnerJobDiagnostic} from "../codex-runner/src/runner-failure-contract.ts";
 import {readResponseJson,ResponseJsonError} from "./bounded-json.ts";
@@ -86,7 +86,9 @@ export class CodexRunnerWorkflowGateway{
      if(error instanceof RunnerGatewayError&&error.code==="not_found")throw new RunnerGatewayError("operation_unavailable");
      throw error;
     });
-    if(!value||typeof value!=="object"||!("version" in value)||value.version!==input.resources.version)
+    if(!value||typeof value!=="object"||!("version" in value)||value.version!==input.resources.version||
+      input.resources.tools.length&&(!("approvalBudget" in value)||value.approvalBudget!==true)||
+      input.resources.deliverables&&(!("deliveryAcknowledgement" in value)||value.deliveryAcknowledgement!==true))
       throw new RunnerGatewayError("operation_unavailable");
    }
    if(input.conversationRef){
@@ -135,9 +137,20 @@ export class CodexRunnerWorkflowGateway{
    throw new RunnerGatewayError("invalid_response");
   return value.call===null?null:parseCodexToolCall(value.call);
  }
+ async toolApprovalWait(id:string,call:CodexToolCall,until:number|null){
+  if(!JOB_ID.test(id))throw new RunnerGatewayError("invalid_response");
+  const {threadId,turnId,callId}=call;
+  const {value}=await this.request(`/v1/jobs/${id}/approval-wait`,{method:"POST",body:JSON.stringify({threadId,turnId,callId,until})});
+  if(!value||typeof value!=="object"||!("jobId" in value)||value.jobId!==id)throw new RunnerGatewayError("invalid_response");
+ }
  async toolResult(id:string,result:CodexToolResult){
   if(!JOB_ID.test(id))throw new RunnerGatewayError("invalid_response");
   const {value}=await this.request(`/v1/jobs/${id}/tool`,{method:"POST",body:JSON.stringify(result)});
+  if(!value||typeof value!=="object"||!("jobId" in value)||value.jobId!==id)throw new RunnerGatewayError("invalid_response");
+ }
+ async acknowledgeDelivery(id:string,digest:string){
+  if(!JOB_ID.test(id)||!/^[a-f0-9]{64}$/.test(digest))throw new RunnerGatewayError("invalid_response");
+  const {value}=await this.request(`/v1/jobs/${id}/deliverables`,{method:"POST",body:JSON.stringify({digest})});
   if(!value||typeof value!=="object"||!("jobId" in value)||value.jobId!==id)throw new RunnerGatewayError("invalid_response");
  }
  async delivery(id:string){

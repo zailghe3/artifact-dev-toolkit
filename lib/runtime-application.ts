@@ -1,3 +1,5 @@
+import {CodexRunnerWorkflowGateway,RunnerGatewayError} from "./codex-runner-workflow-gateway.ts";
+import {acknowledgeCodexRegistration,exactCodexDelivery} from "./workflow-codex-integration.ts";
 import { CODEX_INTEGRATION_VERSION, requiresCodexIntegration } from "./codex-integration-admission.ts";
 import { SKILL_EXECUTION_VERSION } from "../adt-runtime/src/skill-contract.ts";
 import { assertRunSkills, sameSkillSelections, skillSelections } from "./skill-admission.ts";
@@ -79,7 +81,7 @@ export { createWorkflowCoordinator };
 
 export type RuntimeApplicationOptions = {
   pool: Pool;
-  files?: Pick<import("../adt-runtime/src/file-service.ts").FileService, "imagesForRun" | "originalsForCodex" | "registerCodexDeliverable">;
+  files?: Pick<import("../adt-runtime/src/file-service.ts").FileService, "imagesForRun" | "originalsForCodex" | "registerCodexDelivery" | "codexDeliveryReceipt">;
   rootKey: RuntimeRootKey;
   activeKeyVersion: number;
   env: Record<string, string | undefined>;
@@ -696,6 +698,41 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
       case "runs.inspection": {
         const operator = await permissions.has(command.actorId, "operator");
         return { approval: await approvals.active(run.id) ?? null, tools: await journal.inspect(run.id, operator, command.actor, command.actorId), operator };
+      }
+      case "runs.codex-delivery": {
+        if (!await permissions.has(command.actorId,"operator")) throw new Error("permission_denied");
+        const {target}=command;
+        const attempt=detail.attempts.find(item=>item.stepId===target.nodeId&&item.iteration===target.iteration&&item.attempt===target.attempt);
+        const optionsAtAdmission=attempt&&run.agentSnapshots[attempt.agentId]?.adapterOptions as {collectDeliverables?:boolean}|undefined;
+        if(!attempt?.providerTaskId||!attempt.graphActivationId||attempt.outputText===undefined||
+          run.connectionSnapshots[attempt.connectionKey]?.adapter!=="codex-runner"||!optionsAtAdmission?.collectDeliverables||
+          !["codex_collection_pending","codex_collection_recoverable","codex_collection_lost","codex_collection_failed","codex_collection_complete"].includes(attempt.providerState??""))
+          throw new Error("codex_delivery_not_recoverable");
+        const files=options.files;
+        if(!files)return {status:"deferred"};
+        const authority={runId:run.id,nodeId:attempt.stepId,generation:attempt.codexCompletedGeneration??run.workflowGeneration};
+        const activation={activationId:attempt.graphActivationId,iteration:attempt.iteration,attempt:attempt.attempt,jobId:attempt.providerTaskId};
+        const gateway=new CodexRunnerWorkflowGateway(runnerTransportFromEnvironment(env),options.runnerFetcher);
+        const receipt=await files.codexDeliveryReceipt(authority,activation,context.repositoryId);
+        if(receipt?.registered_at){
+          await acknowledgeCodexRegistration(gateway,activation.jobId,receipt.manifest_sha256);
+          return {status:"registered",count:receipt.file_count};
+        }
+        if(attempt.providerState==="codex_collection_lost")return {status:"lost"};
+        try {
+          const job=await gateway.get(activation.jobId).catch(error=>{
+            if(error instanceof RunnerGatewayError&&error.code==="not_found")return undefined;
+            throw error;
+          });
+          if(job&&(job.state!=="completed"||job.outputText!==attempt.outputText))throw new Error("codex_delivery_not_recoverable");
+          const delivery=job?await exactCodexDelivery(gateway,job.jobId):{status:"collection_failed" as const};
+          const result=await files.registerCodexDelivery(authority,activation,delivery,context.repositoryId);
+          if(result.status==="registered")await acknowledgeCodexRegistration(gateway,activation.jobId,result.digest);
+          return {status:result.status,...(result.status==="registered"?{count:result.count}:{})};
+        } catch(error) {
+          if(error instanceof Error&&error.message==="codex_delivery_not_recoverable")throw error;
+          return {status:"deferred"};
+        }
       }
       case "runs.tools":
         return operateRuntimeTools({ ...command, journal, repository: toolRepository(context),

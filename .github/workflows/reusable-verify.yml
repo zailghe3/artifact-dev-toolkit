@@ -173,13 +173,21 @@ jobs:
         if: inputs.smoke_runner_image
         run: codex-runner/scripts/smoke-image.sh adt-codex-runner:pr-verified
 
+      - name: Exercise the packaged Codex App Server
+        if: inputs.smoke_runner_image
+        run: |
+          docker run --rm --entrypoint node \
+            --mount "type=bind,src=$PWD/codex-runner/test,dst=/app/test,readonly" \
+            -e ADT_TEST_CODEX_BINARY=/usr/local/bin/codex \
+            adt-codex-runner:pr-verified --test test/packaged-agent-resources.test.mjs
+
       - name: Smoke-test Codex Runner proxy policy
         if: inputs.smoke_runner_proxy_policy
         run: codex-runner/scripts/smoke-proxy-policy.sh
 
       - name: Test control-plane and ADT Runtime integration using existing Runtime build
         if: inputs.verify_integration && inputs.verify_runtime
-        run: node --test test/integration/workflow-runtime-integration.test.mjs
+        run: node --test test/integration/workflow-runtime-integration.test.mjs test/integration/agent-tool-runtime-integration.test.mjs
 
       - name: Build Runtime and test control-plane integration
         if: inputs.verify_integration && !inputs.verify_runtime

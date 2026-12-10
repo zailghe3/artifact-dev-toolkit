@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { StdioAppServerClient, executorCodexConfigOverrides } from "../dist/app-server-client.js";
-import { parseCodexResources, resourceBytes, skillTreeId } from "../dist/agent-resources-contract.js";
+import { codexDeliveryDigest, parseCodexResources, resourceBytes, skillTreeId } from "../dist/agent-resources-contract.js";
 import { collectCodexDeliverables, prepareCodexResources } from "../dist/agent-resources.js";
 import { createExecutorServer } from "../dist/executor.js";
 import { createRunnerServer } from "../dist/server.js";
@@ -50,6 +50,9 @@ test("collection rejects symlinks, hardlinks, and a replaced destination directo
   const root = await mkdtemp(join(tmpdir(),"adt-deliverables-fixture-"));
   t.after(()=>rm(root,{recursive:true,force:true}));
   const context = await prepareCodexResources({...emptyResources,deliverables:true},join(root,"resources"));
+  t.after(()=>context.close());
+  const original=context.outputs.handles.at(-1);
+  const originalIdentity=await original.stat({bigint:true});
   const privateFile=join(root,"private.txt"),out=join(context.outputs.path,"result.txt");
   await writeFile(privateFile,"private fixture");
   await symlink(privateFile,out);
@@ -59,7 +62,21 @@ test("collection rejects symlinks, hardlinks, and a replaced destination directo
   await assert.rejects(collectCodexDeliverables(context.outputs));
   await rm(context.outputs.path,{recursive:true});
   await mkdir(context.outputs.path);
-  await assert.rejects(collectCodexDeliverables(context.outputs));
+  assert.equal((await original.stat({bigint:true})).nlink,0n);
+  assert.notEqual((await stat(context.outputs.path,{bigint:true})).ino,originalIdentity.ino);
+  await assert.rejects(collectCodexDeliverables(context.outputs),/deliverable_directory_replaced/);
+});
+
+test("collection rejects a replacement ancestor even when it contains the original deliverables directory", async t => {
+  const root = await mkdtemp(join(tmpdir(),"adt-deliverables-fixture-"));
+  const context = await prepareCodexResources({...emptyResources,deliverables:true},join(root,"resources"));
+  t.after(async()=>{await context.close();await rm(root,{recursive:true,force:true});});
+  const job = dirname(context.outputs.path);
+  await rename(job,job+"-old");
+  await mkdir(job);
+  await rename(join(job+"-old","deliverables"),context.outputs.path);
+  await writeFile(join(context.outputs.path,"result.txt"),"fixture");
+  await assert.rejects(collectCodexDeliverables(context.outputs),/deliverable_directory_replaced/);
 });
 
 test("signed Controller and Executor relay exact App Server calls, copy current files, and keep one durable result", {timeout:15_000}, async t=>{
@@ -135,7 +152,7 @@ test("signed Controller and Executor relay exact App Server calls, copy current 
   const headers={"x-codex-runner-secret":config.sharedSecret,"content-type":"application/json"};
   const request=(path,body)=>fetch(base+path,{headers,...(body?{method:"POST",body:JSON.stringify(body)}:{})});
   assert.equal("resourceExecution" in await (await request("/v1/capabilities")).json(),false);
-  assert.deepEqual(await (await request("/v1/resource-capabilities")).json(),{version:1});
+  assert.deepEqual(await (await request("/v1/resource-capabilities")).json(),{version:1,approvalBudget:true,deliveryAcknowledgement:true});
   const start=await request("/v1/jobs/resources",{environmentKey:"desk",idempotencyKey:"round-2",prompt:"Summarise revenue.",resources});
   assert.equal(start.status,202,JSON.stringify(await start.clone().json()));
   const {jobId}=await start.json(),toolPath=`/v1/jobs/${jobId}/tool`;
@@ -146,6 +163,11 @@ test("signed Controller and Executor relay exact App Server calls, copy current 
   assert.equal((await fetch(executorBase+"/internal/v1/resource-capabilities")).status,401);
   assert.deepEqual(serverReplies,[]);
   const result={threadId:call.threadId,turnId:call.turnId,callId:call.callId,text:"verified",success:true};
+  const approvalPath=`/v1/jobs/${jobId}/approval-wait`;
+  const identity={threadId:call.threadId,turnId:call.turnId,callId:call.callId};
+  assert.equal((await request(approvalPath,{...identity,callId:"other",until:Date.now()+2000})).status,409);
+  assert.equal((await request(approvalPath,{...identity,until:Date.now()+2000})).status,200);
+  assert.equal((await request(approvalPath,{...identity,until:null})).status,200);
   assert.equal((await request(toolPath,{...result,turnId:"wrong-turn"})).status,409);
   assert.equal((await request(toolPath,result)).status,200);
   let status;
@@ -166,5 +188,11 @@ test("signed Controller and Executor relay exact App Server calls, copy current 
   assert.deepEqual(delivery,second);
   assert.deepEqual(delivery.delivery.files.map(file=>[file.filename,Buffer.from(file.base64,"base64").toString("utf8")]),
     [["summary.csv","measure,total\nrevenue,9\n"]]);
+  const proof=codexDeliveryDigest(delivery.delivery);
+  const acknowledge=digest=>fetch(restoredBase+`/v1/jobs/${jobId}/deliverables`,{method:"POST",headers,body:JSON.stringify({digest})});
+  assert.equal((await acknowledge("a".repeat(64))).status,409);
+  assert.equal((await acknowledge(proof)).status,200);
+  assert.equal((await acknowledge(proof)).status,200);
+  await assert.rejects(stat(join(config.stateDirectory,`${jobId}.json.delivery`)),{code:"ENOENT"});
   assert.equal((await request("/v1/jobs/resources",{environmentKey:"desk",idempotencyKey:"resume",prompt:"p",conversationRef:jobId,resources})).status,409);
 });

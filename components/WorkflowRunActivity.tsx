@@ -64,7 +64,9 @@ const codexActivityLabels:Record<string,string> = {
   codex_tool_result_submitted:"Tool result submitted",
   codex_tool_status_unavailable:"Checking tool status",
   codex_collection_pending:"Collecting deliverables",
-  codex_collection_failed:"Deliverable collection failed",
+  codex_collection_failed:"Deliverable registration incomplete",
+  codex_collection_recoverable:"Deliverables available for recovery if retained",
+  codex_collection_lost:"Original deliverables unavailable",
   codex_collection_complete:"Deliverable collection complete",
 };
 

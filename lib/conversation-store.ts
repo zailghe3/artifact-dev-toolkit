@@ -454,7 +454,7 @@ export class ConversationStore {
         row.status === "succeeded" ? actions.sections(row.run_id, row.final_output) : [],
         row.interactive ? contentStore.page(row.run_id, undefined, row.id === focus && before === undefined ? section : undefined) : undefined,
         runFileDeliverables(this.db,row.run_id),
-        this.db.prepare("SELECT 1 FROM workflow_step_attempts WHERE run_id=? AND provider_state='codex_collection_failed' LIMIT 1")
+        this.db.prepare("SELECT 1 FROM workflow_step_attempts WHERE run_id=? AND provider_state IN ('codex_collection_failed','codex_collection_recoverable','codex_collection_lost') LIMIT 1")
           .bind(row.run_id).first(),
       ]);
       const hasDisplayedTerminal = content?.items.some(item => item.kind === "display" && item.section.terminal);

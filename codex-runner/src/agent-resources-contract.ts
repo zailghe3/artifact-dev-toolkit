@@ -176,6 +176,12 @@ export function parseCodexDelivery(value: unknown): CodexDelivery {
   }
   return v as CodexDelivery;
 }
+export function codexDeliveryDigest(delivery: Extract<CodexDelivery,{status:"ready"}>) {
+  const manifest=delivery.files.map(({filename,mediaType,size,sha256})=>[filename,mediaType,size,sha256])
+    .sort(([a],[b])=>String(a)<String(b)?-1:String(a)>String(b)?1:0);
+  return createHash("sha256").update(JSON.stringify(manifest)).digest("hex");
+}
+
 export function parseCodexToolCall(value: unknown, upstream = false): CodexToolCall {
   const v = exact(value, ["threadId", "turnId", "callId", "tool", "arguments", ...(upstream ? ["namespace"] : [])]);
   if (![v.threadId, v.turnId, v.callId].every(item => matches(item, identity)) || !matches(v.tool, alias) ||

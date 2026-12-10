@@ -4,6 +4,7 @@ CREATE TABLE agent_continuations (
  generation INTEGER NOT NULL, node_id TEXT NOT NULL, activation_id TEXT NOT NULL,
  iteration INTEGER NOT NULL, attempt INTEGER NOT NULL, version INTEGER NOT NULL DEFAULT 1,
  revision INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL CHECK(state IN ('ready','model_running','tools','waiting','reconciliation','completed','failed','cancelled')),
+ codex_turn_lost_at INTEGER,
  provider TEXT NOT NULL, model TEXT NOT NULL, conversation_json TEXT NOT NULL,
  model_turns INTEGER NOT NULL DEFAULT 0, tool_proposals INTEGER NOT NULL DEFAULT 0,
  tool_executions INTEGER NOT NULL DEFAULT 0, tool_result_bytes INTEGER NOT NULL DEFAULT 0, tool_result_limit INTEGER NOT NULL DEFAULT 128000, tokens_used INTEGER NOT NULL DEFAULT 0, active_ms INTEGER NOT NULL DEFAULT 0,

@@ -109,7 +109,7 @@ function schedulerDiagnostic(lease:WorkflowLease,{cause,execution}:ProgressionFa
 
 export type WorkflowExecutionOptions = {
   pool: Pool;
-  fileService?: Pick<import("../adt-runtime/src/file-service.ts").FileService,"originalsForCodex"|"registerCodexDeliverable">;
+  fileService?: Pick<import("../adt-runtime/src/file-service.ts").FileService,"originalsForCodex"|"registerCodexDelivery" | "codexDeliveryReceipt">;
   fileImages?: (authority: import("../adt-runtime/src/file-contract.ts").RunFileAuthority) => Promise<import("../adt-runtime/src/file-contract.ts").ProviderImage[]>;
   env: WorkflowExecutionEnvironment;
   runnerFetcher?: typeof fetch;
@@ -122,6 +122,7 @@ export type WorkflowExecutionOptions = {
 
 export function createWorkflowCoordinator(options: WorkflowExecutionOptions) {
   const leases = workflowLeases(options.pool);
+  const codexResults = new AgentJournal(new PostgresWorkflowDatabase(options.pool));
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let tick: Promise<void> | undefined;
@@ -146,6 +147,8 @@ export function createWorkflowCoordinator(options: WorkflowExecutionOptions) {
     const suspended = await approvals.suspendedMs(run.id) + await journal.suspendedMs(run.id);
     if (Date.now() - Date.parse(run.createdAt) - suspended > MAX_WORKFLOW_RUN_MS) {
       await storage.failRun(run.id, "provider_timeout", "The workflow run exceeded its time limit.");
+      if(run.repositoryContext)await cancelRuntimeWorkflow(options.env,detail,storage,
+        options.vaultFor(database,run.repositoryContext.repositoryId),options.runnerFetcher,true);
       return 0;
     }
     const waiting = await checkAgentToolWait({ runId: run.id, db: database, storage });
@@ -171,7 +174,7 @@ export function createWorkflowCoordinator(options: WorkflowExecutionOptions) {
         const result = await executeWorkflowGraphNode(options.env, scope, inputText, {
           database, vault, nativeData: options.nativeDataFor?.(database), suspendedRunMs: suspended,
           repositoryCredential: options.credential, managedCredential: options.managedCredential, fileImages: options.fileImages, fileService: options.fileService,
-          runnerFetcher: options.runnerFetcher,
+          runnerFetcher: options.runnerFetcher, recordCodexToolResult:codexResults.finish.bind(codexResults),
         });
         return Response.json(result, { status: result.state === "failed" ? 422 : 200 });
       } catch (error) {

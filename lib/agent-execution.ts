@@ -9,7 +9,7 @@ import {AgentJournal,agentDigest,type ToolInvocation} from "./agent-journal.ts";
 import {approvalPolicySchema,blockToolsSchema,conversationSchema,evaluateToolPolicy,isAgentToolAllowed,modelProgressResultSchema,narrowLimits,validateToolArguments,type ApprovalPolicy,type Conversation,type ModelProgress,type ToolProposal} from "../adt-runtime/src/agent-contract.ts";
 import type {AgentDefinitionV1} from "./workflow-definitions.ts";
 export type AgentTool={key:string;alias:string;description:string;schema:Record<string,unknown>;target:string;policy:ApprovalPolicy;frozen:unknown};
-export type AgentExecutionDependencies={journal:AgentJournal;id:string;runId:string;generation:number;nodeId:string;activationId:string;iteration:number;attempt:number;agent:AgentDefinitionV1;provider:ModelProgress["provider"]|"codex-runner";model:string;input:string;initialSkills?:SkillUsage[];configuration?:Record<string,string>;timeoutMs:number;presentation?:boolean;restrictions?:unknown;tools:AgentTool[];initialize:boolean;admissionAuthority?:(tool:AgentTool)=>McpAdmissionAuthority|undefined;progress?:(request:ModelProgress)=>Promise<unknown>;externalProposal?:ToolProposal;codexInvocation?:CodexInvocationIdentity;beforeAdmission?:()=>Promise<void>;authorize:(tool:AgentTool,call:ToolProposal)=>Promise<ApprovalPolicy[]>;security:(conversation:Conversation,call:ToolProposal,identity:string)=>Promise<unknown>;execute:(tool:AgentTool,call:ToolInvocation,admissionId:string)=>Promise<unknown>};
+export type AgentExecutionDependencies={journal:AgentJournal;id:string;runId:string;generation:number;nodeId:string;activationId:string;iteration:number;attempt:number;agent:AgentDefinitionV1;provider:ModelProgress["provider"]|"codex-runner";model:string;input:string;initialSkills?:SkillUsage[];configuration?:Record<string,string>;timeoutMs:number;presentation?:boolean;restrictions?:unknown;tools:AgentTool[];initialize:boolean;admissionAuthority?:(tool:AgentTool)=>McpAdmissionAuthority|undefined;progress?:(request:ModelProgress)=>Promise<unknown>;externalProposal?:ToolProposal;codexInvocation?:CodexInvocationIdentity;beforeAdmission?:()=>Promise<void>;recordToolResult?:AgentJournal["finish"];authorize:(tool:AgentTool,call:ToolProposal)=>Promise<ApprovalPolicy[]>;security:(conversation:Conversation,call:ToolProposal,identity:string)=>Promise<unknown>;execute:(tool:AgentTool,call:ToolInvocation,admissionId:string)=>Promise<unknown>};
 export type AgentProgressOutcome={state:"pending";waiting?:boolean}|{state:"tool_result";text:string;success:boolean}|{state:"completed";outputText:string}|{state:"failed";failure:JournaledAgentFailure};
 const denial=(reason:ToolDiagnosticCode)=>({ok:false,denied:true,code:reason});
 export async function progressDurableAgent(input:AgentExecutionDependencies):Promise<AgentProgressOutcome>{
@@ -145,10 +145,11 @@ export async function progressDurableAgent(input:AgentExecutionDependencies):Pro
   const approvalDeadline=approval?Math.min(approval.expires_at,approval.created_at+Math.min(...policies.map(policy=>policy.expirySeconds))*1000):undefined;
   await input.beforeAdmission?.();
   const admissionId=await journal.admit(c,call,limits.toolExecutions,approvalDeadline,input.admissionAuthority?.(tool),approval);if(!admissionId)return pending();await journal.event(id,"execution_admitted",call.id,{admissionId});call=(await journal.call(call.id))!;if(call.state!=="admitted"||call.admission_id!==admissionId)return pending();
+  const finish=input.recordToolResult??journal.finish.bind(journal);
   let externalReturned=false;
   try{const result=await input.execute(tool,call,admissionId);externalReturned=true;
    const reportedFailure=tool.frozen&&tool.key.startsWith("mcp:")?reportedMcpFailure(result):undefined;
-   await journal.finish(call,admissionId,reportedFailure?{ok:false,code:reportedFailure,origin:"mcp_tool"}:{ok:true,result})}
+   await finish(call,admissionId,reportedFailure?{ok:false,code:reportedFailure,origin:"mcp_tool"}:{ok:true,result})}
   catch(error){
    const ambiguous=externalReturned||!!error&&typeof error==="object"&&"ambiguous" in error&&error.ambiguous===true;
    if(ambiguous){
@@ -159,7 +160,7 @@ export async function progressDurableAgent(input:AgentExecutionDependencies):Pro
    }
    const category=error instanceof RemoteRuntimeFailure?error.category:undefined;
    const code=category?toolFailureCodes[category]??"tool_execution_failed":"tool_execution_failed";
-   try{await journal.finish(call,admissionId,{ok:false,code})}
+   try{await finish(call,admissionId,{ok:false,code})}
    catch{await journal.markUnknown(call,"result_persistence",false,{code,category});return pending(true)}
    if(error instanceof AgentOperationFailure)await journal.event(id,"runtime_operation_failed",call.id,error.diagnostics);
   }

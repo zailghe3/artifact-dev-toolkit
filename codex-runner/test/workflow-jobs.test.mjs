@@ -86,3 +86,59 @@ test("repository preparation evidence survives restart and stays opt-in on the j
     assert.doesNotMatch(JSON.stringify(historical), /private prompt/);
   } finally { await rm(base.root, { recursive: true, force: true }); }
 });
+
+test("resource recovery charges time already spent and retains cancellation escalation",async t=>{
+  const root=await mkdtemp(join(tmpdir(),"adt-recovered-budget-"));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const execution=deferred();
+  let interrupts=0,hardStops=0;
+  const app={
+    ...fakeApp(),observeWorkflowTurn:()=>execution.promise,
+    interruptWorkflowTurn:async()=>{interrupts++},
+  };
+  const jobId="a".repeat(48),admitted=Date.now()-5000;
+  const snapshot={schemaVersion:3,revision:4,jobId,idempotencyDigest:"b".repeat(64),fingerprint:"c".repeat(64),
+    state:"running",environmentKey:"fixture",threadId:"generation",turnId:"executor-job",resourceExecution:true,
+    activeDeadlineAt:admitted+1000,createdAt:new Date(admitted).toISOString(),updatedAt:new Date(admitted+100).toISOString()};
+  const path=join(root,jobId+".json");
+  await writeFile(path,JSON.stringify(snapshot));
+  const reopen=()=>PersistentCodexJobRunner.create(app,[],root,60_000,20,undefined,true,true,async()=>{hardStops++});
+  const first=await reopen();
+  await until(async()=>JSON.parse(await readFile(path,"utf8")).state==="cancelling","recovered resource exceeded its original budget");
+  const cancelled=JSON.parse(await readFile(path,"utf8"));
+  const second=await reopen();
+  await until(()=>second.get(jobId).state==="failed"&&hardStops>0,"recovered escalation did not run");
+  assert.equal(second.get(jobId).reason,"timeout");
+  assert.equal(second.list(1).capacity.activeJobId,jobId);
+  assert.equal(cancelled.activeDeadlineAt,snapshot.activeDeadlineAt);
+  assert.ok(interrupts>=1);
+  execution.resolve({ok:false,reason:"turn_failed"});
+  await until(()=>second.list(1).capacity.activeJobId===null&&first.list(1).capacity.activeJobId===null,"execution slot did not quiesce");
+});
+
+test("recovered approval wait uses its original expiry and active time resumes before tool execution",async t=>{
+  const root=await mkdtemp(join(tmpdir(),"adt-recovered-wait-"));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const execution=deferred(),jobId="d".repeat(48),admitted=Date.now()-5000;
+  const call={threadId:"thread",turnId:"turn",callId:"call",tool:"tool",arguments:{}};
+  const identity=idempotencyDigest(JSON.stringify([call.threadId,call.turnId,call.callId]));
+  const snapshot={schemaVersion:3,revision:4,jobId,idempotencyDigest:"e".repeat(64),fingerprint:"f".repeat(64),
+    state:"running",environmentKey:"fixture",threadId:"generation",turnId:"executor-job",resourceExecution:true,
+    activeDeadlineAt:admitted+1000,approvalWait:{call:identity,startedAt:admitted+800,until:Date.now()+60_000},
+    createdAt:new Date(admitted).toISOString(),updatedAt:new Date(admitted+800).toISOString()};
+  const path=join(root,jobId+".json");
+  await writeFile(path,JSON.stringify(snapshot));
+  const app={...fakeApp(),observeWorkflowTurn:()=>execution.promise,codexToolCall:async()=>call,interruptWorkflowTurn:async()=>{
+    execution.resolve({ok:false,reason:"turn_failed"});
+  }};
+  const recovered=await PersistentCodexJobRunner.create(app,[],root,60_000,20,undefined,true,true);
+  assert.equal(recovered.get(jobId).state,"running");
+  await assert.rejects(recovered.toolApprovalWait(jobId,{...call,callId:"different"},null),/tool_call_unavailable/);
+  const resumedAt=Date.now();
+  await recovered.toolApprovalWait(jobId,call,null);
+  const resumed=JSON.parse(await readFile(path,"utf8"));
+  assert.equal(resumed.approvalWait,undefined);
+  assert.ok(resumed.activeDeadlineAt>=resumedAt+200&&resumed.activeDeadlineAt<resumedAt+400);
+  await until(()=>recovered.get(jobId).state==="failed"&&recovered.list(1).capacity.activeJobId===null,"resumed tool work escaped the remaining budget");
+  assert.equal(recovered.get(jobId).reason,"timeout");
+});

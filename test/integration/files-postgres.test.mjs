@@ -107,11 +107,13 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
       choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content } }] });
   };
   const codexStarts = [], codexJobs = new Map();
-  let loseDeliveryOnce = true, loseRegistrationOnce = true;
+  let loseDeliveryOnce = true, loseRegistrationOnce = true, retainedMode;
+  let filesOffline=false;
+  const deliveryAcknowledgements=new Map();
   const runnerFetcher = async (target, init) => {
     assert.equal(new Headers(init.headers).get("x-codex-runner-secret"),"fixture-runner-secret");
     const {pathname} = new URL(target);
-    if(pathname==="/v1/resource-capabilities")return Response.json({version:1});
+    if(pathname==="/v1/resource-capabilities")return Response.json({version:1,approvalBudget:true,deliveryAcknowledgement:true});
     if(pathname==="/v1/jobs/resources"){
       const submitted=JSON.parse(init.body);
       const input=submitted.resources.inputs[0];
@@ -120,16 +122,26 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
       const output=revenueWorkbook(total);
       const jobId=sha(submitted.idempotencyKey).slice(0,48);
       codexStarts.push({submitted,jobId});
-      codexJobs.set(jobId,{output,outputText:`The total revenue is ${total}.`});
+      codexJobs.set(jobId,{output,mode:retainedMode,outputText:`The total revenue is ${total}.`});
       return Response.json({jobId,state:"queued"},{status:202});
     }
     const [,jobId,suffix]=/^\/v1\/jobs\/([a-f0-9]{48})(?:\/(deliverables))?$/.exec(pathname)??[];
     const job=codexJobs.get(jobId);
     if(!job)return Response.json({error:"not_found"},{status:404});
     if(suffix==="deliverables"){
+      if(init.method==="POST"){
+        const {digest}=JSON.parse(init.body);
+        const prior=deliveryAcknowledgements.get(jobId);
+        if(prior)assert.equal(digest,prior);
+        deliveryAcknowledgements.set(jobId,digest);
+        return Response.json({jobId});
+      }
+      if(job.mode==="missing")return Response.json({jobId,delivery:{status:"collection_failed"}});
+      if(job.mode==="invalid")return Response.json({jobId,delivery:{status:"ready",files:[{filename:"bad.txt",mediaType:"text/plain",base64:"WA==",size:1,sha256:"a".repeat(64)}]}});
       if(loseDeliveryOnce){loseDeliveryOnce=false;throw new TypeError("simulated lost delivery response")}
       return Response.json({jobId,delivery:{status:"ready",files:[{filename:"analysis.xlsx",mediaType:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        base64:job.output.toString("base64"),size:job.output.length,sha256:sha(job.output)}]}});
+        base64:job.output.toString("base64"),size:job.output.length,sha256:sha(job.output)},
+        ...(job.mode==="partial"?[{filename:"notes.txt",mediaType:"text/plain",base64:"WA==",size:1,sha256:sha("X")}]:[])]}});
     }
     return Response.json({jobId,state:"completed",resourcesPrepared:true,outputText:job.outputText});
   };
@@ -139,6 +151,12 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
     service = new FileService(pool, configuration);
     const register = service.registerCodexDeliverable.bind(service);
     service.registerCodexDeliverable = async (...args) => {
+      const [authority,activation,file]=args;
+      if(codexJobs.get(activation.jobId)?.mode==="partial"&&file.filename==="notes.txt"&&filesOffline){
+        await pool.query("UPDATE workflow_step_attempts SET provider_poll_count=720 WHERE run_id=$1 AND provider_task_id=$2",
+          [authority.runId,activation.jobId]);
+        throw new Error("simulated temporary loss of the Files service");
+      }
       const result = await register(...args);
       if (loseRegistrationOnce) {
         loseRegistrationOnce = false;
@@ -461,6 +479,47 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
   assert.equal(codexStarts.length,2);
   assert.equal(loseRegistrationOnce,false);
   assert.equal((await pool.query("SELECT count(*)::int AS count FROM codex_deliverables")).rows[0].count,2);
+
+  const recover=async(mode,verify)=>{
+    retainedMode=mode;
+    const workflow={...definition,id:`recovery-${mode}`};
+    const submission={conversationId:randomUUID(),turnId:randomUUID(),after:null,exactTurnIds:[],
+      message:"Calculate total revenue",target:{kind:"workflow",id:workflow.id},files:[{...dataset,original:true}]};
+    const snapshot=run({workflow,executionPlan:compileWorkflowV2ExecutionPlan(workflow,[codexAgent]),
+      agents:[codexAgent],connections:[codexRunnerDescriptor(true)],initialInput:submission.message,clientIdempotencyKey:conversationRunKey(submission)});
+    const admitted=await runtimeControl(config,{operation:"runs.launch",repositoryId:scope.repositoryId,snapshot,
+      initiatorId:scope.actorId,codexIntegrationVersion:1,conversation:submission});
+    assert.match((await completed(admitted.runId)).output,/total revenue is 20/);
+    const getDetail=()=>runtimeControl(config,{operation:"runs.detail",repositoryId:scope.repositoryId,runId:admitted.runId});
+    const detail=await getDetail(),attempt=detail.attempts.find(value=>value.providerTaskId);
+    assert.equal(detail.run.status,"succeeded");
+    const command={operation:"runs.codex-delivery",repositoryId:scope.repositoryId,actorId:scope.actorId,
+      runId:admitted.runId,target:{nodeId:attempt.stepId,iteration:attempt.iteration,attempt:attempt.attempt}};
+    await assert.rejects(runtimeControl(config,{...command,actorId:111}),error=>error.code==="permission_denied");
+    await verify({command,detail,attempt,getDetail});
+  };
+  filesOffline=true;
+  await recover("partial",async({command,detail,attempt,getDetail})=>{
+    assert.equal(attempt.providerState,"codex_collection_recoverable");
+    assert.equal(detail.deliverables.length,1);
+    const original=detail.deliverables[0].versionId;
+    assert.deepEqual(await runtimeControl(config,command),{status:"deferred"});
+    filesOffline=false;
+    assert.deepEqual(await runtimeControl(config,command),{status:"registered",count:2});
+    assert.deepEqual(await runtimeControl(config,command),{status:"registered",count:2});
+    const recovered=await getDetail();
+    assert.equal(recovered.deliverables.length,2);
+    assert.equal(recovered.deliverables.find(file=>file.filename==="analysis.xlsx").versionId,original);
+    assert.equal(recovered.attempts.find(item=>item.providerTaskId===attempt.providerTaskId).providerState,"codex_collection_complete");
+    assert.match(deliveryAcknowledgements.get(attempt.providerTaskId),/^[a-f0-9]{64}$/);
+  });
+  for(const mode of ["missing","invalid"]){
+    await recover(mode,async({command,detail,attempt})=>{
+      assert.equal(attempt.providerState,"codex_collection_lost");
+      assert.equal(detail.deliverables,undefined);
+      assert.deepEqual(await runtimeControl(config,command),{status:"lost"});
+    });
+  }
 
   const removable = await checked(await command({ action: "get", id: large.id }));
   const archivedLarge = await checked(await command({ action: "archive", id: large.id, revision: removable.revision }));
