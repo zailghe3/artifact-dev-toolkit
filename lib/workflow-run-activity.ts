@@ -4,8 +4,8 @@ import { SKILL_TOOL } from "./skill-execution.ts";
 import type { PostgresWorkflowDatabase } from "../adt-runtime/src/workflow-database.ts";
 
 export type ActivityCursor = { at: string; id: string };
-const skillUseSchema = z.array(z.object({ id: skillIdSchema, revision: skillRevisionSchema, mode: z.enum(["mandatory", "selected", "autonomous", "resource"]) })).max(512);
-export type RunActivity = { skills?: { id: string; revision: string; required: boolean; selected: boolean; loaded: string[] }[];
+const skillUseSchema = z.array(z.object({ id: skillIdSchema, revision: skillRevisionSchema, mode: z.enum(["mandatory", "selected", "autonomous", "resource", "discovered"]) })).max(512);
+export type RunActivity = { skills?: { id: string; revision: string; required: boolean; selected: boolean; observations: string[] }[];
   id: string; nodeId: string; name: string; blockType: string; state: string; at: string;
   startedAt?: string; completedAt?: string; respondedAt?: string;
   iteration?: number; attempt?: number; route?: string; interactionKind?: string;
@@ -116,11 +116,19 @@ export async function workflowRunActivity(db: PostgresWorkflowDatabase, runId: s
           JOIN agent_tool_invocations i ON i.continuation_id=j.id
           WHERE j.run_id=r.id AND j.node_id=e.node_id AND j.activation_id=COALESCE(e.activation_id,e.node_id)
             AND j.iteration=e.iteration AND j.attempt=e.attempt AND i.tool_key=? AND i.state='completed'
-            AND i.result_json->>'ok'='true' AND i.result_json->'result'->'loaded' IS NOT NULL
+            AND i.result_json->>'ok'='true' AND i.result_json->>'reconciled' IS DISTINCT FROM 'true'
+            AND i.result_json->'result'->'loaded' IS NOT NULL
+        UNION ALL
+        SELECT json_build_object('id',item->>'id','revision',item->>'revision','mode','discovered') AS value
+          FROM agent_continuations j JOIN agent_tool_invocations i ON i.continuation_id=j.id,
+            json_array_elements(COALESCE(i.result_json->'result'->'skills','[]'::json)) item
+          WHERE j.run_id=r.id AND j.node_id=e.node_id AND j.activation_id=COALESCE(e.activation_id,e.node_id)
+            AND j.iteration=e.iteration AND j.attempt=e.attempt AND i.tool_key=? AND i.state='completed' AND i.result_json->>'ok'='true'
+            AND i.result_json->>'reconciled' IS DISTINCT FROM 'true'
       ) evidence
     ) skill_evidence ON r.skill_snapshot IS NOT NULL AND e.interaction_kind IS NULL
     ORDER BY e.at DESC,e.id COLLATE "C" DESC`)
-    .bind(runId, runId, ...(before ? [before.at, before.id] : []), PAGE_SIZE + 1, SKILL_TOOL).all<ActivityRow>();
+    .bind(runId, runId, ...(before ? [before.at, before.id] : []), PAGE_SIZE + 1, SKILL_TOOL, SKILL_TOOL).all<ActivityRow>();
   const rows = results.filter(row => row.id !== null);
   const page = rows.slice(0, PAGE_SIZE);
   const last = page.at(-1);
@@ -133,7 +141,7 @@ export async function workflowRunActivity(db: PostgresWorkflowDatabase, runId: s
     return snapshot.catalogues[row.agent_id].filter(skill => (!allowlist || allowlist.includes(skill.id)) &&
       (!selection?.allowlist || selection.allowlist.includes(skill.id))).map(skill => ({ id: skill.id, revision: skill.revision,
         required: Boolean(skill.mandatory), selected: Boolean(selection?.selected.some(item => item.id === skill.id)),
-        loaded: used.filter(use => use.id === skill.id && use.revision === skill.revision).map(use => use.mode),
+        observations: used.filter(use => use.id === skill.id && use.revision === skill.revision).map(use => use.mode),
       }));
   }
   return {

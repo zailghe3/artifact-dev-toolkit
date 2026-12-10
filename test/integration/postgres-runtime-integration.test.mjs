@@ -626,8 +626,8 @@ test('Runtime initializes PostgreSQL and retains its scoped vault and Workflow j
     assert.deepEqual(touched, ids);
     const activity = await workflowRunActivity(db, run.id);
     const consumed = activity.entries.find(entry => entry.skills?.length).skills;
-    assert.deepEqual(consumed.map(skill => [skill.id, skill.required, skill.selected, [...skill.loaded].sort()]), [
-      [ids[0], true, false, ['mandatory']], [ids[1], false, true, ['selected']], [ids[2], false, false, ['autonomous', 'resource']],
+    assert.deepEqual(consumed.map(skill => [skill.id, skill.required, skill.selected, [...skill.observations].sort()]), [
+      [ids[0], true, false, ['discovered', 'mandatory']], [ids[1], false, true, ['discovered', 'selected']], [ids[2], false, false, ['autonomous', 'discovered', 'resource']],
     ]);
     assert.doesNotMatch(JSON.stringify(activity), /PRIVATE_|references\/rules/);
   });
