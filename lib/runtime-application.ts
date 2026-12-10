@@ -706,6 +706,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         const optionsAtAdmission=attempt&&run.agentSnapshots[attempt.agentId]?.adapterOptions as {collectDeliverables?:boolean}|undefined;
         if(!attempt?.providerTaskId||!attempt.graphActivationId||attempt.outputText===undefined||
           run.connectionSnapshots[attempt.connectionKey]?.adapter!=="codex-runner"||!optionsAtAdmission?.collectDeliverables||
+          (["pending","starting","waiting_provider"].includes(attempt.status)&&!["succeeded","failed","cancelled","rejected"].includes(run.status))||
           !["codex_collection_pending","codex_collection_recoverable","codex_collection_lost","codex_collection_failed","codex_collection_complete"].includes(attempt.providerState??""))
           throw new Error("codex_delivery_not_recoverable");
         const files=options.files;
@@ -715,6 +716,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         const gateway=new CodexRunnerWorkflowGateway(runnerTransportFromEnvironment(env),options.runnerFetcher);
         const receipt=await files.codexDeliveryReceipt(authority,activation,context.repositoryId);
         if(receipt?.registered_at){
+          await files.registerCodexDelivery(authority,activation,{status:"collection_failed"},context.repositoryId);
           await acknowledgeCodexRegistration(gateway,activation.jobId,receipt.manifest_sha256);
           return {status:"registered",count:receipt.file_count};
         }

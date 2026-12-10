@@ -435,7 +435,10 @@ export class FileService {
         SELECT 1 FROM workflow_runs WHERE id=$1 AND repository_id=$7)`,
     [...params.slice(0,4),activation.activationId,activation.jobId,scope.repositoryId,state]);
     if(delivery.status==="collection_failed"){
-      if(receipt?.registered_at)return {status:"registered" as const,digest:receipt.manifest_sha256,count:receipt.file_count};
+      if(receipt?.registered_at){
+        await persistState("codex_collection_complete");
+        return {status:"registered" as const,digest:receipt.manifest_sha256,count:receipt.file_count};
+      }
       await persistState("codex_collection_lost");
       return {status:"lost" as const};
     }

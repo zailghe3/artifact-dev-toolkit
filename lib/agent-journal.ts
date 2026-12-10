@@ -211,9 +211,9 @@ export class AgentJournal{
  async cancelPending(runId:string){await this.db.batch([
   ...this.closeCodexTurnWrites(runId,"run_cancelled"),
   this.db.prepare("UPDATE agent_tool_approvals SET status='cancelled',decided_at=? WHERE status='pending' AND invocation_id IN (SELECT i.id FROM agent_tool_invocations i JOIN agent_continuations c ON c.id=i.continuation_id WHERE c.run_id=?)").bind(this.now(),runId),
-  this.db.prepare("UPDATE agent_tool_invocations SET state=CASE WHEN state='admitted' THEN 'unknown' ELSE 'cancelled' END,revision=revision+1 WHERE state NOT IN ('completed','denied','unknown') AND continuation_id IN (SELECT id FROM agent_continuations WHERE run_id=? AND codex_turn_lost_at IS NULL)").bind(runId),
-  this.db.prepare("INSERT INTO agent_execution_events(continuation_id,kind,actor,evidence_json,created_at) SELECT id,'cancellation','adt','{}',? FROM agent_continuations WHERE run_id=? AND codex_turn_lost_at IS NULL AND state NOT IN ('completed','failed','cancelled')").bind(this.now(),runId),
-  this.db.prepare(`UPDATE agent_continuations SET state='cancelled',revision=revision+1,suspended_ms=suspended_ms+${this.greatest}(0,?-COALESCE(waiting_started_at,?)),waiting_started_at=NULL,updated_at=? WHERE run_id=? AND codex_turn_lost_at IS NULL AND state NOT IN ('completed','failed','cancelled')`).bind(this.now(),this.now(),this.now(),runId)
+  this.db.prepare("UPDATE agent_tool_invocations SET state=CASE WHEN state='admitted' THEN 'unknown' ELSE 'cancelled' END,revision=revision+1 WHERE state NOT IN ('completed','denied','unknown') AND continuation_id IN (SELECT id FROM agent_continuations WHERE run_id=? AND provider!='codex-runner' AND codex_turn_lost_at IS NULL)").bind(runId),
+  this.db.prepare("INSERT INTO agent_execution_events(continuation_id,kind,actor,evidence_json,created_at) SELECT id,'cancellation','adt','{}',? FROM agent_continuations WHERE run_id=? AND provider!='codex-runner' AND codex_turn_lost_at IS NULL AND state NOT IN ('completed','failed','cancelled')").bind(this.now(),runId),
+  this.db.prepare(`UPDATE agent_continuations SET state='cancelled',revision=revision+1,suspended_ms=suspended_ms+${this.greatest}(0,?-COALESCE(waiting_started_at,?)),waiting_started_at=NULL,updated_at=? WHERE run_id=? AND provider!='codex-runner' AND codex_turn_lost_at IS NULL AND state NOT IN ('completed','failed','cancelled')`).bind(this.now(),this.now(),this.now(),runId)
  ])}
  async codexApprovalWaitMs(id:string){
   const least=this.db.dialect==="postgres"?"LEAST":"MIN";

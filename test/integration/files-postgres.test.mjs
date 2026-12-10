@@ -506,6 +506,9 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
     assert.deepEqual(await runtimeControl(config,command),{status:"deferred"});
     filesOffline=false;
     assert.deepEqual(await runtimeControl(config,command),{status:"registered",count:2});
+    // A durable Files receipt can outlive the acknowledgement and status write.
+    await pool.query("UPDATE workflow_step_attempts SET provider_state='codex_collection_recoverable' WHERE run_id=$1 AND provider_task_id=$2",
+      [command.runId,attempt.providerTaskId]);
     assert.deepEqual(await runtimeControl(config,command),{status:"registered",count:2});
     const recovered=await getDetail();
     assert.equal(recovered.deliverables.length,2);

@@ -139,6 +139,8 @@ test("recovered approval wait uses its original expiry and active time resumes b
   const resumed=JSON.parse(await readFile(path,"utf8"));
   assert.equal(resumed.approvalWait,undefined);
   assert.ok(resumed.activeDeadlineAt>=resumedAt+200&&resumed.activeDeadlineAt<resumedAt+400);
+  await recovered.toolApprovalWait(jobId,call,Date.now()+60000);
+  assert.equal(JSON.parse(await readFile(path,"utf8")).approvalWait,undefined);
   await until(()=>recovered.get(jobId).state==="failed"&&recovered.list(1).capacity.activeJobId===null,"resumed tool work escaped the remaining budget");
   assert.equal(recovered.get(jobId).reason,"timeout");
 });
