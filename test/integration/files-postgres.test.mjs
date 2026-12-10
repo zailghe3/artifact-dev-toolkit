@@ -107,7 +107,7 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
       choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content } }] });
   };
   const codexStarts = [], codexJobs = new Map();
-  let loseDeliveryOnce = true;
+  let loseDeliveryOnce = true, loseRegistrationOnce = true;
   const runnerFetcher = async (target, init) => {
     assert.equal(new Headers(init.headers).get("x-codex-runner-secret"),"fixture-runner-secret");
     const {pathname} = new URL(target);
@@ -137,6 +137,15 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
   async function start(configuration = storageConfiguration()) {
     storage = configuration.adapter;
     service = new FileService(pool, configuration);
+    const register = service.registerCodexDeliverable.bind(service);
+    service.registerCodexDeliverable = async (...args) => {
+      const result = await register(...args);
+      if (loseRegistrationOnce) {
+        loseRegistrationOnce = false;
+        throw new Error("simulated lost registration response after commit");
+      }
+      return result;
+    };
     application = createRuntimeApplication({ pool, ...installation, env, files: service, providerFetcher: provider,runnerFetcher,
       permissionFetcher: async () => Response.json({ id: scope.actorId, login: "fixture-user" }) });
     runtime = await createRuntimeServer({ files: service, host: "127.0.0.1", port: 0, authSecret, privateKeyPem: keys.privateKey,
@@ -450,6 +459,8 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
     assert.equal(conversation.turns[0].deliverables[0].versionId,delivery.versionId);
   }
   assert.equal(codexStarts.length,2);
+  assert.equal(loseRegistrationOnce,false);
+  assert.equal((await pool.query("SELECT count(*)::int AS count FROM codex_deliverables")).rows[0].count,2);
 
   const removable = await checked(await command({ action: "get", id: large.id }));
   const archivedLarge = await checked(await command({ action: "archive", id: large.id, revision: removable.revision }));
