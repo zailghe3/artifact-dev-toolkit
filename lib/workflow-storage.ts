@@ -1,3 +1,4 @@
+import { agentHasCodexIntegration } from "./codex-integration-admission.ts";
 import type { SkillSnapshot } from "../adt-runtime/src/skill-contract.ts";
 import {cancellationDiagnosticsSchema,workflowOperationDiagnosticSchema,type StepFailure,type WorkflowOperationDiagnostic,type CancellationDiagnostic} from "./workflow-operation-diagnostics.ts";
 import type { RunContentPage } from "./workflow-run-content.ts";
@@ -96,7 +97,9 @@ export function newLangGraphWorkflowRun(input:{advisorContext?:AdvisorRunContext
 
 /** Journaled activations are resumed in place; recreating them could repeat completed tools. */
 export function journaledAgentRetryRestricted(run:WorkflowRun,attempt:StepAttempt){const plan=run.executionPlan;if(!plan||!("agentExecutionContract" in plan)||plan.agentExecutionContract!==1)return false;const agent=run.agentSnapshots[attempt.agentId],node=plan.nodes.find(node=>node.id===attempt.stepId);if(node?.blockType==="agent"&&node.blockVersion===5&&attempt.failureCategory?.startsWith("structured_output_")&&!agent?.tools?.length&&!agent?.skills?.length)return false;
- return Boolean(agent&&["openai-agents","anthropic-messages","ollama-chat"].includes(run.connectionSnapshots[agent.connectionKey]?.adapter)&&(agent.tools?.length||agent.skills?.length||agent.securityProfileId||node?.blockVersion===4||node?.blockVersion===5||hasReadOnlyExecution(run)))}
+ const adapter=agent&&run.connectionSnapshots[agent.connectionKey]?.adapter;
+ if(adapter==="codex-runner")return agentHasCodexIntegration(agent);
+ return Boolean(agent&&["openai-agents","anthropic-messages","ollama-chat"].includes(adapter??"")&&(agent.tools?.length||agent.skills?.length||agent.securityProfileId||node?.blockVersion===4||node?.blockVersion===5||hasReadOnlyExecution(run)))}
 export function manualRetryEligibility(detail:RunDetail|undefined){if(detail&&isLegacyRunReadOnly(detail.run))return {eligible:false as const,reason:"Legacy runs are read only."};if(!detail||detail.run.status!=="failed")return {eligible:false as const,reason:"The run is not failed."};const attempt=detail.attempts.filter(item=>item.status==="failed").at(-1);if(!attempt)return {eligible:false as const,reason:"No failed step is available."};const node=detail.run.executionPlan&&"planVersion" in detail.run.executionPlan?
  detail.run.executionPlan.nodes.find(node=>node.id===attempt.stepId):undefined;
  if(node?.blockType==="publish-github-pr"&&["provider_publish_ambiguous","provider_start_ambiguous"].includes(attempt.failureCategory??""))

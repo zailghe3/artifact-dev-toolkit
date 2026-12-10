@@ -321,7 +321,7 @@ export function validateWorkflowAgentModels(plan:GenericWorkflowExecutionPlan,ag
     const allowlist=(node.blockVersion===4||node.blockVersion===5)?node.config.toolRestrictions?.allowlist:undefined;
     const definition=validateAgentConnectionOptions(agent,connection);
     const skills=effectiveSkillGrants(definition.skills ?? [], node);
-    assertInitialSkillPolicy(definition, skills.some(skill => skill.mandatory), blockSkillToolRestrictions(node));
+    assertInitialSkillPolicy(definition, skills.some(skill => connection.adapter === "codex-runner" || skill.mandatory), blockSkillToolRestrictions(node));
     const hasTools=definition.tools?.some(tool=>isAgentToolAllowed(grantKey(tool),allowlist))===true;
     validateProviderModelCompatibility(connection.adapter,connection.defaultModel,definition.adapterOptions,usesJournaledAgentProgression(connection.adapter,definition,node.blockVersion,readOnly),hasTools || skills.length > 0 && isAgentToolAllowed(SKILL_TOOL,allowlist));
   }
@@ -329,7 +329,7 @@ export function validateWorkflowAgentModels(plan:GenericWorkflowExecutionPlan,ag
 
 export function validatePublishGitHubPrAuthoringSources(workflow:WorkflowDefinition,agents:readonly AgentDefinitionV1[],connections:readonly {key:string;adapter:string}[]){
  const agentsById=new Map(agents.map(agent=>[agent.id,agent])),connectionsByKey=new Map(connections.map(connection=>[connection.key,connection]));
- for(const node of workflow.nodes){if(node.blockType!=="agent"||node.blockVersion<4)continue;const config=node.config as {agentId:string;toolRestrictions?:unknown};if(config.toolRestrictions&&!["openai-agents","anthropic-messages","ollama-chat"].includes(connectionsByKey.get(agentsById.get(config.agentId)?.connectionKey??"")?.adapter??""))throw new Error("agent_tool_runtime_unsupported");}
+ for(const node of workflow.nodes){if(node.blockType!=="agent"||node.blockVersion<4)continue;const config=node.config as {agentId:string;toolRestrictions?:unknown};if(config.toolRestrictions&&!["openai-agents","anthropic-messages","ollama-chat","codex-runner"].includes(connectionsByKey.get(agentsById.get(config.agentId)?.connectionKey??"")?.adapter??""))throw new Error("agent_tool_runtime_unsupported");}
  for(const node of workflow.nodes){if(node.blockType!=="agent"||node.blockVersion<3)continue;const config=node.config as {agentId:string;conversation?:{sourceNodeId:string}};if(!config.conversation)continue;const source=workflow.nodes.find(value=>value.id===config.conversation!.sourceNodeId),targetAgent=agentsById.get(config.agentId),sourceAgent=source?.blockType==="agent"?agentsById.get((source.config as {agentId:string}).agentId):undefined;if(!targetAgent||!sourceAgent)throw new Error("conversation_source_invalid");const targetConnection=connectionsByKey.get(targetAgent.connectionKey),sourceConnection=connectionsByKey.get(sourceAgent.connectionKey),targetOptions=targetAgent.adapterOptions as {environmentKey?:string;managedGit?:boolean;continueFrom?:unknown}|undefined,sourceOptions=sourceAgent.adapterOptions as {environmentKey?:string;managedGit?:boolean}|undefined;if(targetConnection?.adapter!=="codex-runner"||sourceConnection?.adapter!=="codex-runner"||targetAgent.connectionKey!==sourceAgent.connectionKey||targetOptions?.environmentKey!==sourceOptions?.environmentKey||Boolean(targetOptions?.managedGit)!==Boolean(sourceOptions?.managedGit)||targetOptions?.continueFrom)throw new Error("conversation_source_incompatible")}
  for(const node of workflow.nodes){
   if(node.blockType!=="publish-github-pr")continue;
