@@ -35,7 +35,7 @@ export async function PUT(request: Request, context: Context) {
   try {
     const { id } = await context.params;
     const change = payload.parse(await readBoundedJson(request, 2 * MAX_SKILL_PACKAGE_BYTES));
-    const files = change.files?.map(file => ({ path: file.path, bytes: decodeSkillBase64(file.contents) })) ?? null;
+    const files = change.files?.map(file => ({ path: file.path, bytes: decodeSkillBase64(file.contents), executable: file.executable })) ?? null;
     const result = await createSkillRepository(auth.access).write(id, change.revision, files, auth.session.login);
     return Response.json(result, { headers: noStoreHeaders });
   } catch (error) {

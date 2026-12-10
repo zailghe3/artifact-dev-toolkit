@@ -1,4 +1,4 @@
-import { SKILL_EXECUTION_VERSION } from "./skill-contract.ts";
+import { SKILL_EXECUTION_VERSION, skillInitialPolicyMessages } from "./skill-contract.ts";
 import { EVALUATOR_VERSION } from "./workflow-condition.ts";
 import { fileSelections } from "./file-contract.ts";
 import { executionFailureEvidenceSchema, repositoryBrokerCauseSchema } from "./provider-execution.ts";
@@ -128,6 +128,8 @@ const runtimeControlOperationErrors = {
   conversation_retry_superseded: { status: 409, error: "Only the latest conversation turn can be retried." },
   conversation_branch_unavailable: { status: 409, error: "The selected exchange is unavailable for this operation." },
   skill_configuration: { status: 422, error: "The Skill selection conflicts with the effective grants for this Agent block." },
+  skill_initial_tool_disabled: { status: 422, error: skillInitialPolicyMessages.skill_initial_tool_disabled },
+  skill_initial_review_required: { status: 422, error: skillInitialPolicyMessages.skill_initial_review_required },
   skill_unsupported: { status: 422, error: "This connection or execution contract does not support native Skills." },
   skill_runtime_unavailable: { status: 503, error: "Update ADT Runtime before launching an execution that uses Skills." },
   skill_missing: { status: 422, error: "A referenced Skill no longer exists." },
@@ -136,6 +138,7 @@ const runtimeControlOperationErrors = {
   skill_unavailable: { status: 503, error: "The Skill repository is unavailable." },
   skill_conflict: { status: 409, error: "The Skill or repository changed. Refresh before saving." },
   skill_mutation_uncertain: { status: 503, error: "GitHub may have saved the change. Refresh the library and verify the package before trying again." },
+  skill_mode_publish_denied: { status: 403, error: "GitHub denied the package update. Check whether the installation and branch rules permit publishing a commit that preserves executable modes." },
   skill_read_denied: { status: 403, error: "The repository denied the requested Skill access." },
   conversation_settings_unsupported: { status: 422, error: "One or more requested execution settings are unavailable for the selected node." },
   unsupported_model_option: { status: 422, error: "The selected model does not support one of the requested execution options." },

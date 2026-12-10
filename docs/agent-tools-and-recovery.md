@@ -76,6 +76,8 @@ Rejection produces a correlated denial rather than executing the call. Calls wit
 
 Use the run inspector's **Agent tool activity** panel for an invocation whose external outcome is unknown. Only a delegated tool operator may reconcile it.
 
+For a Skill invocation, the panel shows the action, frozen Skill and revision, and exact resource path where applicable, with the activation and invocation identities. The same scope is available when deciding a pending Skill approval. The panel keeps Skill instructions, resource contents, and model reasoning private.
+
 1. Inspect the recorded invocation/admission identity, target, arguments, and audit history.
 2. Investigate the target system's independent audit/idempotency evidence.
 3. Record one of the supported conclusions: verified success with a result, confirmed non-execution, still unresolved, or terminate without asserting an external outcome.

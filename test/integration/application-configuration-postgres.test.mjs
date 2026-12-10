@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { cp, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after, before } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { initializeRuntimeDatabase, runtimePostgresPool } from "../../adt-runtime/dist/postgres.js";
 import { PostgresWorkflowDatabase } from "../../adt-runtime/dist/workflow-database.js";
 import { createRuntimeApplication } from "../../adt-runtime/dist/workflow-application.js";
@@ -28,13 +28,21 @@ before(async () => {
   if (!url) return;
   keyDirectory = await mkdtemp(join(tmpdir(), "adt-config-postgres-"));
   const prior = join(keyDirectory, "prior-migrations");
-  await cp(fileURLToPath(new URL("../../adt-runtime/migrations/", import.meta.url)), prior, {
-    recursive: true, filter: name => !name.endsWith("0023_application_configuration.sql"),
-  });
+  const migrationSource = new URL("../../adt-runtime/migrations/", import.meta.url);
+  const historical = (await readdir(migrationSource)).filter(name =>
+    /^\d{4}_[a-z0-9_]+\.sql$/.test(name) && Number(name.slice(0, 4)) <= 22).sort();
+  assert.deepEqual(historical.map(name => Number(name.slice(0, 4))), Array.from({ length: 22 }, (_, index) => index + 1));
+  await mkdir(prior);
+  await Promise.all(historical.map(name => copyFile(new URL(name, migrationSource), join(prior, name))));
   pool = runtimePostgresPool({ connectionString: url });
   const keyPath = join(keyDirectory, "root.json");
   const previous = await initializeRuntimeDatabase(pool, keyPath, pathToFileURL(prior + "/"));
+  const historicalMigrations = await pool.query("SELECT name, checksum FROM schema_migrations ORDER BY name");
   installation = await initializeRuntimeDatabase(pool, keyPath);
+  const upgradedMigrations = await pool.query("SELECT name, checksum FROM schema_migrations ORDER BY name");
+  assert.deepEqual(upgradedMigrations.rows.slice(0, historical.length), historicalMigrations.rows);
+  assert.ok(upgradedMigrations.rows.some(row => row.name === "0024_skill_snapshots.sql"));
+  assert.equal((await pool.query("SELECT skill_snapshot FROM workflow_runs LIMIT 0")).fields[0].name, "skill_snapshot");
   assert.equal(installation.rootKey.vaultKey(scope.repositoryId, 1), previous.rootKey.vaultKey(scope.repositoryId, 1));
   db = new PostgresWorkflowDatabase(pool);
 });

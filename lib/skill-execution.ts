@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { SKILL_TOOL, skillIdSchema, type FrozenSkill, type SkillUsage } from "../adt-runtime/src/skill-contract.ts";
+import { SKILL_GRANT_LIMIT, SKILL_TOOL, skillIdSchema, skillInvocationProvenanceSchema, skillRevisionSchema, type FrozenSkill, type SkillUsage } from "../adt-runtime/src/skill-contract.ts";
 import { approvalPolicySchema } from "../adt-runtime/src/agent-contract.ts";
 import type { AgentTool } from "./agent-execution.ts";
 import type { GitHubSkillRepository } from "./skill-repository.ts";
@@ -9,6 +9,29 @@ export { SKILL_TOOL };
 const MAX_INLINE_BYTES = 32 * 1024;
 const MAX_RESOURCE_BYTES = 16 * 1024;
 const argumentsSchema = z.object({ action: z.enum(["discover", "load", "read"]), id: skillIdSchema.optional(), path: z.string().max(MAX_SKILL_PATH).optional() }).strict();
+const frozenInvocationSchema = z.object({ version: z.literal(1), packages: z.array(z.object({
+  id: skillIdSchema, revision: skillRevisionSchema, commit: skillRevisionSchema,
+}).strict()).min(1).max(SKILL_GRANT_LIMIT).refine(packages => new Set(packages.map(item => item.id)).size === packages.length) }).strict();
+
+export function skillInvocationProvenance(frozen: unknown, args: unknown) {
+  const catalogue = frozenInvocationSchema.safeParse(frozen);
+  const request = argumentsSchema.safeParse(args);
+  if (!catalogue.success || !request.success) return undefined;
+  const { action, id, path } = request.data;
+  const grant = catalogue.data.packages.find(item => item.id === id);
+  if (action === "discover") return id === undefined && path === undefined ? { action } : undefined;
+  if (!grant) return undefined;
+  if (action === "load") return path === undefined ? { action, id: grant.id, revision: grant.revision } : undefined;
+  if (!path) return undefined;
+  try { skillPathSegments(path); } catch { return undefined; }
+  return { action, id: grant.id, revision: grant.revision, path };
+}
+
+export function readSkillInvocation(frozen: string, args: string): z.infer<typeof skillInvocationProvenanceSchema> | undefined {
+  try { return skillInvocationProvenance(JSON.parse(frozen), JSON.parse(args)); }
+  catch { return undefined; }
+}
+
 type Catalogue = { catalogue: FrozenSkill[]; selected: string[] };
 type Reader = Pick<GitHubSkillRepository, "manifest" | "resource">;
 

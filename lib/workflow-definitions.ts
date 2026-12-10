@@ -1,6 +1,6 @@
 import { SKILL_TOOL, skillGrantsSchema, skillRestrictionsSchema } from "../adt-runtime/src/skill-contract.ts";
 import { SkillError } from "./skill-package.ts";
-import { effectiveSkillGrants } from "./skill-admission.ts";
+import { assertInitialSkillPolicy, blockSkillToolRestrictions, effectiveSkillGrants } from "./skill-admission.ts";
 import { conditionV2ConfigSchema, type ConditionV2Config } from "../adt-runtime/src/workflow-condition.ts";
 import { isProposalBlock, proposalKinds, proposalPlanNodes } from "../adt-runtime/src/advisor-proposal-contract.ts";
 import { executionOverrideEligibilitySchema, responseVisibilitySchema } from "../adt-runtime/src/conversation-execution-contract.ts";
@@ -216,6 +216,7 @@ export function validateAgentConnectionOptions(agent:AgentDefinitionV1,connectio
 export function validateAgentForConnection(agent:AgentDefinitionV1,connection:AgentConnection){
   const definition=validateAgentConnectionOptions(agent,connection);
   if (definition.skills?.length && !supportsAgentSkills(connection.adapter)) throw new SkillError("skill_unsupported");
+  assertInitialSkillPolicy(definition, definition.skills?.some(skill => skill.mandatory) ?? false);
   validateProviderModelCompatibility(connection.adapter,connection.defaultModel,definition.adapterOptions,usesJournaledAgentProgression(connection.adapter,definition),Boolean(definition.tools?.length || definition.skills?.length));
   return definition;
 }
@@ -320,6 +321,7 @@ export function validateWorkflowAgentModels(plan:GenericWorkflowExecutionPlan,ag
     const allowlist=(node.blockVersion===4||node.blockVersion===5)?node.config.toolRestrictions?.allowlist:undefined;
     const definition=validateAgentConnectionOptions(agent,connection);
     const skills=effectiveSkillGrants(definition.skills ?? [], node);
+    assertInitialSkillPolicy(definition, skills.some(skill => skill.mandatory), blockSkillToolRestrictions(node));
     const hasTools=definition.tools?.some(tool=>isAgentToolAllowed(grantKey(tool),allowlist))===true;
     validateProviderModelCompatibility(connection.adapter,connection.defaultModel,definition.adapterOptions,usesJournaledAgentProgression(connection.adapter,definition,node.blockVersion,readOnly),hasTools || skills.length > 0 && isAgentToolAllowed(SKILL_TOOL,allowlist));
   }

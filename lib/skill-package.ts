@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { skillIdSchema } from "../adt-runtime/src/skill-contract.ts";
+import { MAX_SKILL_PATH, skillIdSchema, type SkillInitialPolicyConflict } from "../adt-runtime/src/skill-contract.ts";
 import { parseMarkdownFrontMatter } from "./markdown-front-matter.ts";
 
 export const SKILL_ROOT = "skills";
@@ -8,7 +8,7 @@ export const MAX_SKILL_FILES = 48;
 export const MAX_SKILL_FILE_BYTES = 256 * 1024;
 export const MAX_SKILL_PACKAGE_BYTES = 1024 * 1024;
 export const MAX_SKILL_ENTRY_BYTES = 24 * 1024;
-export const MAX_SKILL_PATH = 176;
+export { MAX_SKILL_PATH };
 
 const textExtension = /\.(?:md|mdx|txt|rst|json|jsonl|ya?ml|toml|ini|xml|csv|tsv|html?|css|svg|sql|sh|bash|zsh|ps1|bat|cmd|py|rb|pl|lua|r|go|rs|java|c|cpp|h|cs|js|mjs|cjs|jsx|ts|tsx)$/i;
 const binaryExtension = /\.(?:png|gif|jpe?g|webp|avif|ico|pdf|woff2?|ttf|otf|docx|xlsx|pptx)$/i;
@@ -18,7 +18,7 @@ const scriptExtension = /\.(?:sh|bash|zsh|ps1|bat|cmd|py|rb|pl|lua|r|m?js|cjs)$/
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
 export class SkillError extends Error {
-  readonly code: "skill_invalid" | "skill_missing" | "skill_changed" | "skill_unavailable" | "skill_conflict" | "skill_unsupported" | "skill_configuration" | "skill_mutation_uncertain" | "skill_read_denied";
+  readonly code: SkillInitialPolicyConflict | "skill_invalid" | "skill_missing" | "skill_changed" | "skill_unavailable" | "skill_conflict" | "skill_unsupported" | "skill_configuration" | "skill_mutation_uncertain" | "skill_read_denied" | "skill_mode_publish_denied";
   constructor(code: SkillError["code"]) {
     super(code);
     this.code = code;

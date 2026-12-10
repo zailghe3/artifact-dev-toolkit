@@ -156,12 +156,13 @@
 ### Agent Skill consumption
 
 - An Agent's explicit Skill grants identify the maximum catalogue and exact package revisions. Workflow block and execution settings can narrow this catalogue. Execution selections apply to one Agent node.
-- Required and explicitly selected Skills load their instructions as untrusted reference context. Other authorised Skills are discoverable during native execution by name, description, and revision. The Agent can request instructions and bounded text resources as needed.
-- Skill reads use the native Agent journal and remain subject to authorised repository access, tool restrictions, approval and security policy, and execution budgets. Skill content carries no independent authority.
+- Required and explicitly selected Skills load their frozen instructions as untrusted reference context during preparation. Initial loading requires repository read authority, compliance with all effective Skill and tool restrictions, and a configuration that permits access without exact-call approval or security review. ADT rejects conflicting required or selected Skills before model execution.
+- Other authorised Skills are discoverable during native execution by name, description, and revision. Model-directed discovery, instruction loading, and bounded text reads use the native Agent journal, exact-call approval and security policy, and execution budgets. Skill content carries no independent authority.
 - Run admission freezes the effective catalogue and selections. A later repository change leaves the admitted package revision in use while that immutable revision remains accessible. A new Conversation turn receives fresh admission against the current configuration.
 - Missing, changed or invalid references and conflicting selections produce explicit feedback. Native Skill reads support eligible OpenAI Agents, Anthropic and Ollama connections. Other connections reject Skill configuration.
 - Scripts and binary assets are available for human inspection and export. Native Skill consumption is limited to instructions and supported text resources.
 - Conversation and Run activity identify available, required and selected Skills, with recorded discoveries, instruction loads and resource reads by revision. This evidence reports content access and remains independent of task success.
+- The Agent tool inspector identifies the exact action, package revision and resource path when applicable, alongside the invocation and activation. It keeps instruction and resource contents private.
 - Artifact Search remains restricted to its Markdown artifact namespaces.
 
 ## 9. Codex execution boundary

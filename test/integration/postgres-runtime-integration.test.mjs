@@ -551,7 +551,7 @@ test('Runtime initializes PostgreSQL and retains its scoped vault and Workflow j
   ]);
   assert.equal(installation.rootKey.fingerprint(), concurrent.rootKey.fingerprint());
   assert.equal((await stat(keyPath)).mode & 0o777, 0o600);
-  await t.test('journals mandatory, selected, and autonomous Skill usage without recording content in activity', async () => {
+  await t.test('governs initial and model-directed Skill use and keeps content out of activity', async () => {
     const db = new PostgresWorkflowDatabase(pool);
     const storage = new D1WorkflowRunStorage(db);
     const vault = new D1ProviderCredentialVault(db, version => installation.rootKey.vaultKey(42, version), 1, undefined, undefined, 42);
@@ -630,6 +630,22 @@ test('Runtime initializes PostgreSQL and retains its scoped vault and Workflow j
       [ids[0], true, false, ['discovered', 'mandatory']], [ids[1], false, true, ['discovered', 'selected']], [ids[2], false, false, ['autonomous', 'discovered', 'resource']],
     ]);
     assert.doesNotMatch(JSON.stringify(activity), /PRIVATE_|references\/rules/);
+
+    // Simulate an already persisted Run with settings that now fail initial Skill policy.
+    const conflicted = { ...run, id: crypto.randomUUID(), executionOverrides: [{ nodeId: 'analyse', tools: [] }] };
+    assert.throws(() => assertRunSkills(conflicted), /skill_initial_tool_disabled/);
+    await storage.createRun(conflicted);
+    await pool.query('UPDATE workflow_runs SET execution_overrides=$1 WHERE id=$2', [JSON.stringify(conflicted.executionOverrides), conflicted.id]);
+    await storage.ensureGraphActivation(conflicted.id, 'analyse', activationId);
+    const detail = await storage.getRun(conflicted.id);
+    const blocked = await executeJournaledWorkflowAgent({ env: {}, scope: { ...scope, runId: conflicted.id },
+      inputText: 'Review this example', detail, attempt: detail.attempts.at(-1), agent: detail.run.agentSnapshots[agent.id],
+      storage, database: db, vault, configuration: {}, resolveConnection: async (_key, value) => ({ ...value, credential: 'test' }),
+      skillRepository: { manifest: async () => assert.fail('Conflicting initial Skill must not read a manifest') },
+      runtime: { agentOperation: async () => assert.fail('Conflicting initial Skill must not reach the model') },
+    });
+    assert.equal(blocked.state, 'failed');
+    assert.match(blocked.safeMessage, /need Skill access/);
   });
   await verifyProductionStartup(t, keyPath, pool);
   const openVault = (root, repositoryId, version = 1) =>

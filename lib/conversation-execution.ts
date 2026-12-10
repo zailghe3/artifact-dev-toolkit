@@ -1,5 +1,5 @@
-import { SKILL_TOOL, type SkillGrant } from "../adt-runtime/src/skill-contract.ts";
-import { effectiveSkillGrants } from "./skill-admission.ts";
+import { SKILL_TOOL, type SkillGrant, type SkillInitialPolicyConflict } from "../adt-runtime/src/skill-contract.ts";
+import { assertInitialSkillPolicy, blockSkillToolRestrictions, effectiveSkillGrants, initialSkillPolicy } from "./skill-admission.ts";
 import { grantKey, isAgentToolAllowed, type ExecutionLimits } from "../adt-runtime/src/agent-contract.ts";
 import { executionOverrideFields, type ExecutionOverride, type ExecutionOverrideField } from "../adt-runtime/src/conversation-execution-contract.ts";
 import type { AgentDefinitionV1, GenericWorkflowExecutionPlan } from "./workflow-definitions.ts";
@@ -14,6 +14,7 @@ export type ExecutionOption = {
   eligible: ExecutionOverrideField[];
   tools: string[];
   skills?: SkillGrant[];
+  skillInitialConflict?: SkillInitialPolicyConflict;
 };
 type SettingsRun = Pick<WorkflowRun, "executionPlan" | "agentSnapshots" | "connectionSnapshots">;
 
@@ -34,10 +35,6 @@ export function fileContextRecipients(run: SettingsRun, singleAgent: boolean): F
   });
 }
 
-function toolRestrictions(node: AgentNode) {
-  return (node.blockVersion === 4 || node.blockVersion === 5) ? node.config.toolRestrictions : undefined;
-}
-
 export function executionOptions(run: SettingsRun, singleAgent: boolean): ExecutionOption[] {
   const plan = run.executionPlan;
   if (!plan || !("planVersion" in plan)) return [];
@@ -50,14 +47,15 @@ export function executionOptions(run: SettingsRun, singleAgent: boolean): Execut
     const allowed = singleAgent ? executionOverrideFields : (node.blockVersion === 4 || node.blockVersion === 5) ? node.config.executionOverrides ?? [] : [];
     const skills = effectiveSkillGrants(agent.skills ?? [], node);
     const tools = [...(agent.tools ?? []).map(grantKey), ...(skills.length ? [SKILL_TOOL] : [])]
-      .filter(key => isAgentToolAllowed(key, toolRestrictions(node)?.allowlist));
+      .filter(key => isAgentToolAllowed(key, blockSkillToolRestrictions(node)?.allowlist));
     const supported = allowed.filter(field => field === "tools" ? provider.capabilities.agentTools === true :
       field === "skills" ? provider.capabilities.agentTools === true && skills.length > 0 :
         field === "model" ? provider.model.required : provider.agentSettings === "openai-model");
     if (!supported.length) return [];
     const options = (agent.adapterOptions ?? {}) as ExecutionOverride;
     return [{ nodeId: node.id, name: agent.name, connectionKey: connection.key, adapter: connection.adapter, model: connection.defaultModel, reasoningEffort: options.reasoningEffort,
-      verbosity: options.verbosity, eligible: supported, tools, ...(skills.length ? { skills } : {}) }];
+      verbosity: options.verbosity, eligible: supported, tools,
+      ...(skills.length ? { skills, skillInitialConflict: initialSkillPolicy(agent, blockSkillToolRestrictions(node)) } : {}) }];
   });
 }
 
@@ -87,6 +85,8 @@ export async function validateConversationExecution(run: WorkflowRun, input: Exe
     const base = run.agentSnapshots[node.config.agentId];
     const connection = run.connectionSnapshots[base.connectionKey];
     const skills = effectiveSkillGrants(base.skills ?? [], node, value.skills);
+    assertInitialSkillPolicy(base, skills.some(skill => skill.mandatory) || Boolean(value.skills?.selected.length),
+      blockSkillToolRestrictions(node), value.tools);
     const effective = executionSettings({ ...run, executionOverrides: [value] }, node.id, base, connection);
     const agent = validateAgentAdapterOptions(effective.agent, connection.adapter);
     const journaled = usesJournaledAgentProgression(connection.adapter, base, node.blockVersion, run.executionPolicy === "read-only");

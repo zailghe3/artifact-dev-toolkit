@@ -36,7 +36,8 @@ export function SkillPackageEditor({ initial }: { initial?: Initial }) {
   const isText = resource && skillFileKind(resource.path) === "text";
 
   function replaceFile(file: BrowserFile) {
-    setFiles(current => [...current.filter(item => item.path !== file.path), file]);
+    setFiles(current => [...current.filter(item => item.path !== file.path),
+      { ...file, executable: file.executable ?? current.find(item => item.path === file.path)?.executable }]);
     setActive(file.path);
   }
 
@@ -82,7 +83,8 @@ export function SkillPackageEditor({ initial }: { initial?: Initial }) {
       const folder = entries[0].webkitRelativePath.split("/")[0];
       const resources = await Promise.all(entries.map(async entry => {
         if (!entry.webkitRelativePath.startsWith(`${folder}/`) || entry.size > MAX_SKILL_FILE_BYTES) throw new Error();
-        return { path: entry.webkitRelativePath.slice(folder.length + 1), bytes: new Uint8Array(await entry.arrayBuffer()) };
+        const path = entry.webkitRelativePath.slice(folder.length + 1);
+        return { path, bytes: new Uint8Array(await entry.arrayBuffer()), executable: files.find(file => file.path === path)?.executable };
       }));
       loadPackage(validateSkillPackage(folder, resources));
     } catch { setMessage("Choose a valid Skill directory containing SKILL.md, with no unsupported or oversized files."); }
@@ -90,7 +92,7 @@ export function SkillPackageEditor({ initial }: { initial?: Initial }) {
 
   async function save(remove = false) {
     if (!remove) {
-      try { validateSkillPackage(id, files.map(file => ({ path: file.path, bytes: decode(file.contents) }))); }
+      try { validateSkillPackage(id, files.map(file => ({ path: file.path, bytes: decode(file.contents), executable: file.executable }))); }
       catch { setMessage("Check the Skill ID, required SKILL.md metadata, and package paths and limits."); return; }
     }
     setBusy(true);
@@ -98,7 +100,7 @@ export function SkillPackageEditor({ initial }: { initial?: Initial }) {
     try {
       const result = await conversationRequest<{ revision: string | null }>(`/api/skills/${encodeURIComponent(id)}`, {
         method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ revision,
-          files: remove ? null : files.map(({ path, contents }) => ({ path, contents })) }),
+          files: remove ? null : files }),
       });
       setRevision(result.revision);
       if (remove) router.push("/");
@@ -122,12 +124,17 @@ export function SkillPackageEditor({ initial }: { initial?: Initial }) {
           const file = event.target.files?.[0]; event.target.value = ""; if (file) void importTar(file);
         }} /></label>
       </div>
+      <p className="text-sm text-muted-foreground">Git preserves the executable bit. Import a TAR archive to supply it, or set it on text resources below.</p>
       <label>Package resource<select value={active} className="adt-field" onChange={event => setActive(event.target.value)}>
         {[...files].sort((a, b) => a.path.localeCompare(b.path)).map(file => <option key={file.path}>{file.path}</option>)}
       </select></label>
       {resource && <>
         {isText ? <label>{resource.path}<textarea className="adt-field min-h-64 font-mono" value={new TextDecoder().decode(decode(resource.contents))} maxLength={MAX_SKILL_FILE_BYTES}
           onChange={event => replaceFile({ ...resource, contents: text(event.target.value) })} /></label> : <p>Binary resource · {decode(resource.contents).length} bytes</p>}
+        {isText && active !== SKILL_ENTRY && <label className="flex items-center gap-2">
+          <input type="checkbox" checked={resource.executable ?? false} onChange={event =>
+            replaceFile({ ...resource, executable: event.target.checked })} /> Executable in Git
+        </label>}
         <label>Replace {resource.path}<input type="file" className="adt-field" onChange={event => {
           const file = event.target.files?.[0]; event.target.value = ""; if (file) void upload(file, resource.path);
         }} /></label>

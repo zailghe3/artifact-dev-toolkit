@@ -1,4 +1,5 @@
-import { SKILL_EXECUTION_VERSION, skillSnapshotSchema, type FrozenSkill, type NodeSkillSelection, type SkillGrant, type SkillSelection } from "../adt-runtime/src/skill-contract.ts";
+import { SKILL_EXECUTION_VERSION, SKILL_TOOL, skillSnapshotSchema, type SkillInitialPolicyConflict, type FrozenSkill, type NodeSkillSelection, type SkillGrant, type SkillSelection } from "../adt-runtime/src/skill-contract.ts";
+import { isAgentToolAllowed } from "../adt-runtime/src/agent-contract.ts";
 import { supportsAgentSkills } from "./provider-connection-types.ts";
 import type { AgentDefinitionV1, GenericWorkflowExecutionPlan } from "./workflow-definitions.ts";
 import type { WorkflowRun } from "./workflow-storage.ts";
@@ -6,6 +7,24 @@ import type { GitHubSkillRepository } from "./skill-repository.ts";
 import { SkillError } from "./skill-package.ts";
 
 type AgentNode = Extract<GenericWorkflowExecutionPlan["nodes"][number], { blockType: "agent" }>;
+export const blockSkillToolRestrictions = (node: AgentNode) =>
+  node.blockVersion === 4 || node.blockVersion === 5 ? node.config.toolRestrictions : undefined;
+
+export function initialSkillPolicy(agent: Pick<AgentDefinitionV1, "toolApproval" | "securityProfileId">,
+  tools?: { allowlist?: string[]; requireApproval?: string[] }, executionTools?: string[]): SkillInitialPolicyConflict | undefined {
+  if (!isAgentToolAllowed(SKILL_TOOL, tools?.allowlist) || !isAgentToolAllowed(SKILL_TOOL, executionTools))
+    return "skill_initial_tool_disabled";
+  if (agent.toolApproval === "approval" || agent.securityProfileId || tools?.requireApproval?.includes(SKILL_TOOL))
+    return "skill_initial_review_required";
+}
+
+export function assertInitialSkillPolicy(agent: Pick<AgentDefinitionV1, "toolApproval" | "securityProfileId">, required: boolean,
+  tools?: Parameters<typeof initialSkillPolicy>[1], executionTools?: string[]) {
+  if (!required) return;
+  const conflict = initialSkillPolicy(agent, tools, executionTools);
+  if (conflict) throw new SkillError(conflict);
+}
+
 export const skillOverrideAllowed = (node: AgentNode, single: boolean) => single || (
   (node.blockVersion === 4 || node.blockVersion === 5) && (node.config.executionOverrides?.includes("skills") ?? false));
 
@@ -40,7 +59,15 @@ function skillNodes(plan: WorkflowRun["executionPlan"]) {
   return plan && "planVersion" in plan ? plan.nodes.filter((node): node is AgentNode => node.blockType === "agent") : [];
 }
 
-type SkillRun = Pick<WorkflowRun, "agentSnapshots" | "executionPlan" | "connectionSnapshots" | "skillSnapshot">;
+type SkillRun = Pick<WorkflowRun, "agentSnapshots" | "executionPlan" | "connectionSnapshots" | "skillSnapshot" | "executionOverrides">;
+
+function validateBlockSkills(run: SkillRun, node: AgentNode, selections: NodeSkillSelection[]) {
+  const agent = run.agentSnapshots[node.config.agentId];
+  const selection = selections.find(item => item.nodeId === node.id)?.skills;
+  const skills = effectiveSkillGrants(agent?.skills ?? [], node, selection);
+  if (agent) assertInitialSkillPolicy(agent, skills.some(skill => skill.mandatory) || Boolean(selection?.selected.length),
+    blockSkillToolRestrictions(node), run.executionOverrides?.find(item => item.nodeId === node.id)?.tools);
+}
 
 /** Revalidate persisted authority before any execution. No current editable data participates. */
 export function assertRunSkills(run: SkillRun, single = false) {
@@ -65,8 +92,7 @@ export function assertRunSkills(run: SkillRun, single = false) {
     const node = nodes.find(item => item.id === selection.nodeId);
     if (!node || !skillOverrideAllowed(node, single)) throw new SkillError("skill_configuration");
   }
-  for (const node of nodes) effectiveSkillGrants(run.agentSnapshots[node.config.agentId]?.skills ?? [], node,
-    selections.find(item => item.nodeId === node.id)?.skills);
+  for (const node of nodes) validateBlockSkills(run, node, selections);
 }
 
 export async function freezeRunSkills(run: SkillRun, selections: NodeSkillSelection[], single: boolean,
@@ -79,8 +105,7 @@ export async function freezeRunSkills(run: SkillRun, selections: NodeSkillSelect
     if (!node || !skillOverrideAllowed(node, single) || !run.agentSnapshots[node.config.agentId]?.skills?.length)
       throw new SkillError("skill_configuration");
   }
-  for (const node of nodes) effectiveSkillGrants(run.agentSnapshots[node.config.agentId]?.skills ?? [], node,
-    selections.find(item => item.nodeId === node.id)?.skills);
+  for (const node of nodes) validateBlockSkills(run, node, selections);
   if (!agents.length) return undefined;
   for (const agent of agents) {
     if (!supportsAgentSkills(run.connectionSnapshots[agent.connectionKey]?.adapter)) throw new SkillError("skill_unsupported");

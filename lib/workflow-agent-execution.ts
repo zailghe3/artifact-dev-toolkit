@@ -1,5 +1,6 @@
-import { executeSkillRead, loadInitialSkills, skillPreloads, skillTool, SKILL_TOOL } from "./skill-execution.ts";
-import { skillsForNode } from "./skill-admission.ts";
+import { executeSkillRead, loadInitialSkills, skillInvocationProvenance, skillPreloads, skillTool, SKILL_TOOL } from "./skill-execution.ts";
+import { skillInitialPolicyMessages } from "../adt-runtime/src/skill-contract.ts";
+import { assertInitialSkillPolicy, skillsForNode } from "./skill-admission.ts";
 import { GitHubSkillRepository } from "./skill-repository.ts";
 import { SkillError } from "./skill-package.ts";
 import { agentOutputFailure, InvalidWorkflowAgentPlan, withAgentOutputInstructions, workflowAgentOutput } from "./workflow-agent-output.ts";
@@ -117,20 +118,23 @@ export async function executeJournaledWorkflowAgent(input:{env:import("./workflo
     restrictions.allowlist = restrictions.allowlist.filter(key => key !== SKILL_TOOL);
   const turnInput=attempt.inputText??input.inputText;
   const limits=narrowLimits(agent.executionLimits,restrictions.limits);
+  const initialSkills=skillPreloads(skills);
+  assertInitialSkillPolicy(agent,initialSkills.length>0,restrictions);
   const withSkills=skillRepository&&!existingContinuation
     ? await loadInitialSkills(turnInput,skills,skillRepository,Math.min(limits.toolResultBytes,limits.totalTokens))
     : turnInput;
   const policyAuthority=new D1McpPolicyAuthority(database),admissionAuthorities=new Map<string,McpAdmissionAuthority>();
   const {GitHubToolDefinitionRepository}=await import("./tool-definition-repository.ts");
   const toolRepository=input.toolRepository??new GitHubToolDefinitionRepository(async(path,init)=>{const credential=await access().installationCredentialProvider("read"),url=new URL(`https://api.github.com/repos/${repository!.owner}/${repository!.repository}${path}`);url.searchParams.set("ref",repository!.branch);return fetch(url,{...init,headers:{accept:"application/vnd.github+json",authorization:`Bearer ${credential.token}`,"user-agent":"artifact-dev-toolkit"}})});
-  outcome=await progressDurableAgent({journal,id,runId:scope.runId,generation:scope.workflowGeneration,nodeId:scope.nodeId,activationId:scope.activationId??scope.nodeId,iteration:scope.iteration,attempt:scope.attempt,agent:outputContract?.mode==="json"?{...agent,masterPrompt:withAgentOutputInstructions(agent.masterPrompt,outputContract)}:agent,provider:connection.adapter as ModelProgress["provider"],model:connection.defaultModel!,input:withSkills,initialSkills:skillPreloads(skills),configuration:connection.providerConfiguration,presentation:database.dialect==="postgres",timeoutMs:providerExecutionTimeoutMs(connection.adapter,agent.adapterOptions)??30000,restrictions,tools,initialize,
+  outcome=await progressDurableAgent({journal,id,runId:scope.runId,generation:scope.workflowGeneration,nodeId:scope.nodeId,activationId:scope.activationId??scope.nodeId,iteration:scope.iteration,attempt:scope.attempt,agent:outputContract?.mode==="json"?{...agent,masterPrompt:withAgentOutputInstructions(agent.masterPrompt,outputContract)}:agent,provider:connection.adapter as ModelProgress["provider"],model:connection.defaultModel!,input:withSkills,initialSkills,configuration:connection.providerConfiguration,presentation:database.dialect==="postgres",timeoutMs:providerExecutionTimeoutMs(connection.adapter,agent.adapterOptions)??30000,restrictions,tools,initialize,
    admissionAuthority:tool=>{if(tool.key===SKILL_TOOL||tool.key==="artifact_search"||isAdtDataTool(tool.key))return undefined;const proof=admissionAuthorities.get(tool.alias);if(!proof)throw Error("mcp_policy_unverified");return proof},
    progress:request=>remote.agentOperation("/v1/agents/progress",{request:outputContract?.mode==="json"&&!request.tools.length?{...request,outputSchema:outputContract.schema}:request,...(input.fileInputAuthority?{fileInputAuthority:input.fileInputAuthority}:{})},connection.credential),
-   authorize:async(tool)=>{
+   authorize:async(tool,proposal)=>{
     const current=await storage.getRun(scope.runId);if(!current||current.run.workflowGeneration!==scope.workflowGeneration||current.run.cancelRequestedAt||current.run.failureCode||["succeeded","failed","cancelled","cancelling"].includes(current.run.status))throw Error("run_not_active");
     assertRunExecutionPolicy(current.run);
     if(isAdtDataTool(tool.key)){const context=authorizeNativeAdtTool(current,scope,tool.key,repository);await nativeData.authorize(context);return[]}
     // Read authority again after a human wait. Git edits never expand frozen grants.
+    if(tool.key===SKILL_TOOL&&!skillInvocationProvenance(tool.frozen,proposal.arguments))throw Error("permission_denied");
     if(tool.key===SKILL_TOOL||tool.key==="artifact_search"){await access().installationCredentialProvider("read");return[]}
     const selected=(await resolveFrozenMcpTools(repository!.repositoryId,agent,detail.run.mcpToolSnapshots,vault,{repository:toolRepository,policies:policyAuthority})).find(value=>value.alias===tool.alias);if(!selected)throw Error("tool_revoked");
     admissionAuthorities.set(tool.alias,selected.authorityGuard);return[selected.livePolicy];
@@ -169,9 +173,11 @@ export async function executeJournaledWorkflowAgent(input:{env:import("./workflo
    failure={category:"connection_unavailable",cause:"agent_connection_unavailable",safeMessage:"The frozen Agent connection is unavailable.",
     execution,outcome:"not_started"};
   }else if(error instanceof SkillError){
-   failure={category:"configuration_invalid",cause:"agent_snapshot_invalid",safeMessage:error.code==="skill_configuration"
+   const policyMessage = error.code === "skill_initial_tool_disabled" || error.code === "skill_initial_review_required"
+    ? skillInitialPolicyMessages[error.code] : undefined;
+   failure={category:"configuration_invalid",cause:"agent_snapshot_invalid",safeMessage:policyMessage??(error.code==="skill_configuration"
     ?"Mandatory or selected Skills exceed the context budget or conflict with frozen grants."
-    :"ADT could not load the exact admitted Skill revision from the authorised repository."};
+    :"ADT could not load the exact admitted Skill revision from the authorised repository.")};
   }else if(stageError==="tool_repository_context_missing"||stageError==="mcp_run_snapshot_missing"||stageError==="workflow_tool_expansion"){
    failure={category:"configuration_invalid",cause:"agent_snapshot_invalid",safeMessage:"The frozen Agent configuration or tool grants could not be validated."};
   }else{
