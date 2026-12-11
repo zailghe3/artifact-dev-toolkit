@@ -19,7 +19,7 @@ import {createNativeAdtDataAccess,type NativeAdtDataAccess} from "./adt-data-ser
 import {assertRunExecutionPolicy} from "./workflow-execution-policy.ts";
 import {D1McpPolicyAuthority,type McpAdmissionAuthority} from "./mcp-policy-authority.ts";
 import {AgentJournal,agentDigest} from "./agent-journal.ts";
-import {progressDurableAgent,builtinSearchTool,defaultToolPolicy,type AgentTool,type AgentProgressOutcome} from "./agent-execution.ts";
+import {initializeAgentJournal,progressDurableAgent,builtinSearchTool,defaultToolPolicy,type AgentTool,type AgentProgressOutcome} from "./agent-execution.ts";
 import type {FailureCategory} from "./workflow-adapter.ts";
 import {agentFailureEvidence,parseJournaledAgentFailure,readCompletedAgentResult,type AgentFailureEvidence,type JournaledAgentFailure} from "./workflow-agent-diagnostics.ts";
 import {executionFailureEvidenceSchema,recordedPostgresFailureCause} from "../adt-runtime/src/provider-execution.ts";
@@ -195,7 +195,16 @@ export async function workflowAgentToolContext(input:WorkflowAgentContext, journ
   const toolRepository=input.toolRepository??new GitHubToolDefinitionRepository(async(path,init)=>{const credential=await access().installationCredentialProvider("read"),url=new URL(`https://api.github.com/repos/${repository!.owner}/${repository!.repository}${path}`);url.searchParams.set("ref",repository!.branch);return fetch(url,{...init,headers:{accept:"application/vnd.github+json",authorization:`Bearer ${credential.token}`,"user-agent":"artifact-dev-toolkit"}})});
   const journalRestrictions=codex&&restrictions.allowlist?
     {...restrictions,allowlist:restrictions.allowlist.filter(key=>key!==SKILL_TOOL)}:restrictions;
-  return {tools,restrictions,limits,execute:()=>progressDurableAgent({journal,id,runId:scope.runId,generation:scope.workflowGeneration,nodeId:scope.nodeId,activationId:scope.activationId??scope.nodeId,iteration:scope.iteration,attempt:scope.attempt,agent:{...agent,executionLimits:limits,...(outputContract?.mode==="json"?{masterPrompt:withAgentOutputInstructions(agent.masterPrompt,outputContract)}:{})},provider:codex?"codex-runner":connection.adapter as ModelProgress["provider"],model:codex?String((agent.adapterOptions as {model?:string}).model??"codex-default"):connection.defaultModel!,input:withSkills,externalProposal:codex?.proposal,codexInvocation:codex?.identity,beforeAdmission:codex?.verify,recordToolResult:journalContext.recordToolResult,initialSkills,configuration:connection.providerConfiguration,presentation:database.dialect==="postgres"&&!input.delegation,timeoutMs:providerExecutionTimeoutMs(connection.adapter,agent.adapterOptions)??30000,restrictions:journalRestrictions,tools,initialize,
+  const continuation = {journal,id,runId:scope.runId,generation:scope.workflowGeneration,nodeId:scope.nodeId,
+    activationId:scope.activationId??scope.nodeId,iteration:scope.iteration,attempt:scope.attempt,
+    agent:{...agent,executionLimits:limits,...(outputContract?.mode==="json"?{masterPrompt:withAgentOutputInstructions(agent.masterPrompt,outputContract)}:{})},
+    provider:codex?"codex-runner" as const:connection.adapter as ModelProgress["provider"],
+    model:codex?String((agent.adapterOptions as {model?:string}).model??"codex-default"):connection.defaultModel!,
+    input:withSkills,restrictions:journalRestrictions,initialize};
+  return {tools,restrictions,limits,initializeJournal:()=>initializeAgentJournal(continuation),execute:()=>progressDurableAgent({
+    ...continuation,externalProposal:codex?.proposal,codexInvocation:codex?.identity,beforeAdmission:codex?.verify,recordToolResult:journalContext.recordToolResult,
+    initialSkills,configuration:connection.providerConfiguration,presentation:database.dialect==="postgres"&&!input.delegation,
+    timeoutMs:providerExecutionTimeoutMs(connection.adapter,agent.adapterOptions)??30000,tools,
    internal:database.dialect==="postgres"?call=>progressTeamTool({db:database as PostgresWorkflowDatabase,journal,call,
      detail,parentAttempt:attempt,agent,budget,verifyAuthority:()=>access().installationCredentialProvider("read"),advance:input.advanceDelegation??(async()=>{throw Error("delegation_runtime_unavailable")})}):undefined,
    admissionAuthority:tool=>{if(teamTool(tool.key)||tool.key===SKILL_TOOL||tool.key==="artifact_search"||isAdtDataTool(tool.key))return undefined;const proof=admissionAuthorities.get(tool.alias);if(!proof)throw Error("mcp_policy_unverified");return proof},
@@ -216,11 +225,12 @@ export async function workflowAgentToolContext(input:WorkflowAgentContext, journ
    security:async(conversation,call,identity)=>{const security=await resolveFrozenSecurityProfile(repository!.repositoryId,agent,detail.run.securityProfileSnapshots,vault);if(!security)return{outcome:"not_configured"};return remote.agentOperation("/v1/agents/security",{profile:{profileId:security.profileId,endpointUrl:security.endpointUrl,decisionTimeoutMs:security.decisionTimeoutMs},context:{id:identity,model:connection.defaultModel??"codex-default",instructions:agent.masterPrompt,conversation,call}},security.credential)},
    execute:async(tool,call,admissionId)=>{
     await codex?.verify();
-    const current=await storage.getRun(scope.runId);if(!current)throw Error("run_not_active");assertRunExecutionPolicy(current.run);
+    const current=await storage.getRun(scope.runId);if(!current||!await journal.canDispatch(call))throw Error("run_not_active");assertRunExecutionPolicy(current.run);
     if(isAdtDataTool(tool.key)){const context=authorizeNativeAdtTool(current,scope,tool.key,repository);if(Date.now()>=call.execution_deadline_at!)throw Error("tool_dispatch_deadline");if(isSensitiveAdtTool(tool.key))await requireSensitiveReadApproval(journal,call,admissionId);const result=await nativeData.execute(tool.key,JSON.parse(call.arguments_json),context);return database.dialect==="postgres"?withObservedEvidence(tool.key,result,call.id):result}
     if(tool.key===SKILL_TOOL && skillRepository)return executeSkillRead(JSON.parse(call.arguments_json),skills.catalogue,skillRepository,call.execution_deadline_at!);
     if(tool.key==="artifact_search"){const selected=access(),artifacts=await new GitHubArtifactRepository({owner:selected.owner,repo:selected.repo,branch:repository!.branch,rootPath:repository!.root,credentialProvider:selected.installationCredentialProvider}).list();if(Date.now()>=call.execution_deadline_at!)throw Error("tool_dispatch_deadline");return boundedArtifactSearch(artifacts,JSON.parse(call.arguments_json))}
     const grants=await resolveFrozenMcpTools(repository!.repositoryId,agent,detail.run.mcpToolSnapshots,vault,{repository:toolRepository,policies:policyAuthority}),grant=grants.find(value=>value.alias===tool.alias);if(!grant||JSON.stringify(grant.authorityGuard)!==JSON.stringify(admissionAuthorities.get(tool.alias)))throw Error("tool_revoked");
+    if(!await journal.canDispatch(call))throw Error("run_not_active");
     return remote.agentOperation("/v1/agents/tool",{admissionId,executionDeadlineAt:call.execution_deadline_at,invocationId:call.id,fingerprint:call.fingerprint,server:grant.server,tool:grant.tool,arguments:JSON.parse(call.arguments_json)},grant.credential);
    }
   })};

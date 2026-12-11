@@ -1,4 +1,5 @@
 import { DELEGATION_TOOL, teamTool } from "../adt-runtime/src/agent-team-contract.ts";
+import { liveDelegationLineage } from "../adt-runtime/src/agent-team-state.ts";
 import { writeAgentPlan } from "./agent-team-execution.ts";
 import { isAgentToolAllowed } from "../adt-runtime/src/agent-contract.ts";
 import type { RunFileAuthority } from "../adt-runtime/src/file-contract.ts";
@@ -49,6 +50,9 @@ export function workflowCodexIntegration(input: ToolContextInput & {
     if (!current || current.run.workflowGeneration !== scope.workflowGeneration || current.run.cancelRequestedAt ||
         current.run.failureCode || !["running", "waiting_approval"].includes(current.run.status))
       throw new Error("run_not_active");
+    if(input.delegation&&database.dialect==="postgres"&&!await database.prepare(`SELECT 1 FROM agent_delegations d
+      WHERE d.run_id=? AND d.generation=? AND d.node_id=? AND ${liveDelegationLineage("d")}`)
+      .bind(scope.runId,scope.workflowGeneration,scope.nodeId).first())throw new Error("run_not_active");
     return current;
   }
 
@@ -66,13 +70,18 @@ export function workflowCodexIntegration(input: ToolContextInput & {
     const delegated = call.tool === DELEGATION_TOOL && database.dialect === "postgres";
     async function descendantApproval() {
       if (!delegated) return undefined;
-      return database.prepare(`SELECT MIN(a.expires_at) AS expires_at FROM agent_delegations origin
-        JOIN agent_delegations child ON child.root_id=origin.root_id AND child.generation=origin.generation
+      return database.prepare(`WITH RECURSIVE descendants AS (
+        SELECT d.* FROM agent_delegations d WHERE d.parent_id=? AND d.invocation_id=(
+          SELECT i.id FROM agent_tool_invocations i WHERE i.continuation_id=? AND i.provider_call_id=? AND i.state='admitted')
+        UNION ALL
+        SELECT d.* FROM descendants p JOIN agent_continuations c ON c.run_id=p.run_id AND c.node_id=p.node_id AND c.generation=p.generation
+        JOIN agent_delegations d ON d.parent_id=c.id AND d.depth=p.depth+1
+      ) SELECT MIN(a.expires_at) AS expires_at FROM descendants child
         JOIN agent_continuations c ON c.run_id=child.run_id AND c.node_id=child.node_id AND c.generation=child.generation
         JOIN agent_tool_invocations i ON i.continuation_id=c.id
         JOIN agent_tool_approvals a ON a.invocation_id=i.id
-        WHERE origin.parent_id=? AND origin.invocation_id=(SELECT id FROM agent_tool_invocations WHERE continuation_id=? AND provider_call_id=?)
-        AND a.status='pending' AND a.expires_at>?`).bind(id,id,proposal.id,journal.now()).first<{expires_at:number|null}>();
+        WHERE a.status='pending' AND a.expires_at>? AND ${liveDelegationLineage("child")}`)
+        .bind(id,id,proposal.id,journal.now()).first<{expires_at:number|null}>();
     }
     const previous=await approval();
     const descendant=await descendantApproval();
@@ -114,10 +123,15 @@ export function workflowCodexIntegration(input: ToolContextInput & {
     async suspendedMs(){
       const own=await journal.codexApprovalWaitMs(id);
       if(!agent.team||database.dialect!=="postgres")return own;
-      const row=await database.prepare(`SELECT COALESCE(SUM(GREATEST(0,LEAST(a.expires_at,COALESCE(a.decided_at,?))-a.created_at)),0) AS total
-        FROM agent_delegations d JOIN agent_continuations c ON c.run_id=d.run_id AND c.node_id=d.node_id AND c.generation=d.generation
-        JOIN agent_tool_invocations i ON i.continuation_id=c.id JOIN agent_tool_approvals a ON a.invocation_id=i.id WHERE d.root_id=?`)
-        .bind(journal.now(),id).first<{total:number}>();
+      const row=await database.prepare(`WITH RECURSIVE descendants AS (
+        SELECT d.* FROM agent_delegations d WHERE d.parent_id=?
+        UNION ALL
+        SELECT d.* FROM descendants p JOIN agent_continuations c ON c.run_id=p.run_id AND c.node_id=p.node_id AND c.generation=p.generation
+        JOIN agent_delegations d ON d.parent_id=c.id AND d.depth=p.depth+1
+      ) SELECT COALESCE(SUM(GREATEST(0,LEAST(a.expires_at,COALESCE(a.decided_at,?))-a.created_at)),0) AS total
+        FROM descendants d JOIN agent_continuations c ON c.run_id=d.run_id AND c.node_id=d.node_id AND c.generation=d.generation
+        JOIN agent_tool_invocations i ON i.continuation_id=c.id JOIN agent_tool_approvals a ON a.invocation_id=i.id`)
+        .bind(id,journal.now()).first<{total:number}>();
       return own+(row?.total??0);
     },
     async prepare() {
@@ -167,17 +181,19 @@ export function workflowCodexIntegration(input: ToolContextInput & {
     },
 
     async observe(gateway,job) {
-      if (agent.planning && job.plan && database.dialect === "postgres") {
-        const model = String((agent.adapterOptions as {model?:string}).model ?? "codex-default");
-        if (!await journal.get(id)) await journal.create({id,runId:scope.runId,generation:scope.workflowGeneration,
-          nodeId:scope.nodeId,activationId,iteration:scope.iteration,attempt:scope.attempt,provider:"codex-runner",
-          model,input:attempt.inputText??input.inputText});
-        await writeAgentPlan(database as import("../adt-runtime/src/workflow-database.ts").PostgresWorkflowDatabase,
-          id,`${job.jobId}:${job.plan.revision}`,"codex",{items:job.plan.items});
-      }
       if (job.state === "failed" || job.state === "cancelled") {
         await journal.closeCodexTurn(scope.runId,job.state,{generation:scope.workflowGeneration,nodeId:scope.nodeId,
           iteration:scope.iteration,attempt:scope.attempt});
+      } else if (agent.planning && job.plan && database.dialect === "postgres") {
+        const current = await checkActive();
+        const bound = current.attempts.find(item => item.stepId === scope.nodeId && item.iteration === scope.iteration &&
+          item.attempt === scope.attempt && item.graphActivationId === activationId);
+        if (bound?.status === "waiting_provider" && bound.providerTaskId === job.jobId) {
+          const execution = await availableTools();
+          await execution.initializeJournal();
+          await writeAgentPlan(database as import("../adt-runtime/src/workflow-database.ts").PostgresWorkflowDatabase,
+            id,`${job.jobId}:${job.plan.revision}`,"codex",{items:job.plan.items});
+        }
       }
       if (job.state === "running" && (agent.tools?.length || agent.team)) {
         try {

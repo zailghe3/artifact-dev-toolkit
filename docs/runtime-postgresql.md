@@ -41,6 +41,10 @@ The scheduler stores its optional checkpoint, graph-node, and broker evidence in
 
 Use a Runtime build that recognizes the applied migration ledger for rollback. Keep the matching PostgreSQL and Runtime-key recovery set available.
 
+### Deploy Agent teams
+
+Deploy the Runtime before the matching Worker. Runtime applies the [delegation cleanup migration](../adt-runtime/migrations/0029_delegation_cleanup.sql) at startup. The scheduler can finish specialist cleanup after a Run is terminal, including after Runtime replacement. Inspect the original invocation in Run activity to reconcile an uncertain external operation.
+
 ### Deploy Conversations
 
 - Roll out a Runtime image with the Conversation and response-section migrations before deploying the Conversation Worker routes. Runtime applies the migrations during startup using its existing PostgreSQL role.

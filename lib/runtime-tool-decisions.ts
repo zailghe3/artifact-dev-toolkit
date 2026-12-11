@@ -20,7 +20,7 @@ export async function operateRuntimeTools(input: Pick<Parameters<typeof toolAppr
   if (!decision) {
     const operator = await journal.hasRole(actor, "operator", actorId);
     const tools = (await journal.inspect(runId, operator, actor, actorId)).map(tool =>
-      ({ ...tool, approval: tool.approval ? { ...tool.approval, canReject: tool.approval.canDecide,
+      ({ ...tool, approval: tool.approval ? { ...tool.approval,
         availabilityFailure: undefined as ExecutionFailureEvidence | undefined } : undefined }));
     for (const tool of tools) {
       if (!tool.approval?.canDecide) continue;

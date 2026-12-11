@@ -21,7 +21,7 @@ import { type RunRepositoryContext, type WorkflowRun } from "./workflow-storage.
 import { WorkflowInteractions } from "./workflow-interactions.ts";
 import { AgentJournal } from "./agent-journal.ts";
 import { checkAgentToolWait } from "./agent-tool-wait.ts";
-import { cancelRuntimeWorkflow, executeWorkflowGraphNode, GraphNodeAuthorityRejected, type WorkflowExecutionEnvironment } from "./workflow-worker-runtime.ts";
+import { cancelDelegationProvider, cancelRuntimeWorkflow, executeWorkflowGraphNode, GraphNodeAuthorityRejected, type WorkflowExecutionEnvironment } from "./workflow-worker-runtime.ts";
 import { MAX_WORKFLOW_RUN_MS } from "./workflow-durable-driver.ts";
 import type { RepositoryCredential } from "./github-app.ts";
 import { WorkflowResponseActions } from "./workflow-response-actions.ts";
@@ -136,26 +136,31 @@ export function createWorkflowCoordinator(options: WorkflowExecutionOptions) {
     const journal = new AgentJournal(database);
     const approvals = new WorkflowInteractions(database);
     const detail = await storage.getRun(lease.id);
-    if (!detail || !active.has(detail.run.status) || detail.run.workflowGeneration !== lease.generation) return 0;
+    if (!detail || detail.run.workflowGeneration !== lease.generation) return 0;
     const { run } = detail;
+    const terminal = !active.has(run.status);
+    const hasDelegations=detail.attempts.some(attempt=>delegatedStep(attempt.stepId));
+    if(hasDelegations){
+      const settled=await stopOrphanedDelegations(database,detail,attempt=>run.repositoryContext
+        ?cancelDelegationProvider(options.env,detail,attempt,database,options.vaultFor(database,run.repositoryContext.repositoryId),options.runnerFetcher)
+        :Promise.resolve("safe_failure"),terminal);
+      if(!settled)return pendingDelay;
+    }
+    if(terminal)return 0;
     assertRunExecutionPolicy(run);
 
     if (run.cancelRequestedAt || run.status === "cancelling") {
       await journal.cancelPending(run.id);
       if (!run.repositoryContext) throw new Error("invalid_run_snapshot");
-      const outcome = await cancelRuntimeWorkflow(options.env, detail, storage, options.vaultFor(database, run.repositoryContext.repositoryId), options.runnerFetcher);
+      const latest=hasDelegations?await storage.getRun(run.id):detail;
+      if(!latest)return 0;
+      const outcome = await cancelRuntimeWorkflow(options.env, latest, storage, options.vaultFor(database, run.repositoryContext.repositoryId), options.runnerFetcher);
       return outcome === "cancellation_pending" ? 5_000 : 0;
-    }
-    if (detail.attempts.some(attempt=>delegatedStep(attempt.stepId)) && run.repositoryContext) {
-      const settled = await stopOrphanedDelegations(database,detail,(attempts)=>cancelRuntimeWorkflow(options.env,
-        {...detail,attempts},storage,options.vaultFor(database,run.repositoryContext!.repositoryId),options.runnerFetcher,true));
-      if (!settled) return pendingDelay;
     }
     const suspended = await approvals.suspendedMs(run.id) + await journal.suspendedMs(run.id);
     if (Date.now() - Date.parse(run.createdAt) - suspended > MAX_WORKFLOW_RUN_MS) {
-      await journal.cancelPending(run.id);
       await storage.failRun(run.id, "provider_timeout", "The workflow run exceeded its time limit.");
-      if(run.repositoryContext)await cancelRuntimeWorkflow(options.env,detail,storage,
+      if(!hasDelegations&&run.repositoryContext)await cancelRuntimeWorkflow(options.env,detail,storage,
         options.vaultFor(database,run.repositoryContext.repositoryId),options.runnerFetcher,true);
       return 0;
     }
@@ -320,7 +325,7 @@ export function createWorkflowCoordinator(options: WorkflowExecutionOptions) {
         const storage = new D1WorkflowRunStorage(new PostgresWorkflowDatabase(options.pool, client => leases.guard(client, lease)));
         await storage.failRun(lease.id, "internal_error", schedulerMessages[cause], diagnostic, lease.generation);
       }
-      await leases.release(lease, Math.min(30_000, 1_000 * 2 ** count), count, serializeWorkflowOrchestrationDiagnostic(diagnostic));
+      await leases.release(lease, count===retryLimit+1?0:Math.min(30_000, 1_000 * 2 ** count), count, serializeWorkflowOrchestrationDiagnostic(diagnostic));
     } finally {
       clearInterval(heartbeat);
     }

@@ -48,6 +48,7 @@ docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_interactio
 docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_conditions
 docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_teams
 docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_team_journal
+docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_team_corrections
 docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_advisor
 docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_advisor_lifecycle
 docker exec "$vector_container" psql -U adt_bootstrap -d adt -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION vector'

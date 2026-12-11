@@ -1,3 +1,4 @@
+import { redactCredentialText } from "./credential-redaction.js";
 import type { ExecutionFailureCause, ExecutionFailureEvidence } from "./provider-execution.js";
 import {adrian,Mode,gateToolCallIds,shouldHalt,type EventHandler,type InitOptions,type LlmEndData,type ToolCallRecord,type TokenUsage,type WebSocketClient} from "@secureagentics/adrian";
 import type {AgentInputItem,AgentOutputItem,ModelRequest,ModelResponse} from "@openai/agents";
@@ -88,21 +89,12 @@ function secretKey(key:string){
  return /^(?:authorization|proxyauthorization|cookie|setcookie|password|passphrase|pwd|token|ciphertext|wrappedkey|xadtsignature|xadtnonce)$/.test(value)||
   /(?:authority|accesstoken|refreshtoken|bearertoken|apikey|privatekey|password)$/.test(value)||/credential|secret/.test(value);
 }
-function redactText(value:string){
- return value
-  .replace(/-----BEGIN ((?:[A-Z]+ )*PRIVATE KEY)-----[\s\S]*?-----END \1-----/g,"[redacted private key]")
-  .replace(/\b((?:proxy[-_])?authorization|set[-_]cookie|cookie|x-adt-signature|x-adt-nonce)\s*:\s*[^\r\n]*/gi,"$1: [redacted]")
-  .replace(/\b(bearer|basic) +[A-Za-z0-9._~+/=-]+/gi,"$1 [redacted]")
-  .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]+@/gi,"$1[redacted]@")
-  .replace(/\b((?:api[-_]?key|access[-_]?token|refresh[-_]?token|client[-_]?secret|password|passphrase|token)["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s&;,"']+)/gi,"$1[redacted]")
-  .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{36,}|github_pat_[A-Za-z0-9_]{22,}_[A-Za-z0-9_]{59,}|sk-[A-Za-z0-9_-]{12,}|sk_(?:live|test)_[A-Za-z0-9]{16,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/g,"[redacted]");
-}
 function safeValue(value:unknown):unknown{
  if(Array.isArray(value))return value.map(safeValue);
  if(value&&typeof value==="object")return Object.fromEntries(Object.entries(value as Record<string,unknown>).filter(([key])=>!secretKey(key)).map(([key,item])=>[key,safeValue(item)]));
  if(typeof value==="string"){
   try{const parsed=JSON.parse(value);if(parsed&&typeof parsed==="object")return JSON.stringify(safeValue(parsed))}catch{}
-  return redactText(value);
+  return redactCredentialText(value);
  }
  return value;
 }

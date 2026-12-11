@@ -17,6 +17,7 @@
   "lib/advisor-knowledge-proposals.ts",
   "lib/advisor-knowledge-repository.ts",
   "lib/advisor-knowledge.ts",
+  "lib/agent-delegation-scope.ts",
   "lib/agent-execution.ts",
   "lib/agent-journal.ts",
   "lib/agent-runtime.ts",

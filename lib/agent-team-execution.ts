@@ -1,4 +1,3 @@
-import { imageModelSupported } from "../adt-runtime/src/file-contract.ts";
 import {
   agentPlanSchema, DELEGATED_STEP_PREFIX, DELEGATION_TOOL, delegatedStep, delegationProposalSchema, MAX_PLAN_REVISIONS,
   MAX_TEAM_INVOCATIONS_PER_RUN, PLAN_TOOL, type AgentPlan, type DelegationProposal,
@@ -8,7 +7,9 @@ import type { PostgresWorkflowDatabase } from "../adt-runtime/src/workflow-datab
 import { agentDigest, type AgentJournal, type ToolInvocation } from "./agent-journal.ts";
 import type { AgentTool } from "./agent-execution.ts";
 import { effectiveTeam, nodeDelegationRestrictions } from "./agent-team-admission.ts";
-import { runFileDeliverables, runFileInputs } from "./file-execution.ts";
+import { delegationFileScope } from "./agent-delegation-scope.ts";
+import { liveDelegationLineage } from "../adt-runtime/src/agent-team-state.ts";
+import { runFileDeliverables } from "./file-execution.ts";
 import type { AgentDefinitionV1 } from "./workflow-definitions.ts";
 import type { RunDetail, StepAttempt, WorkflowRun } from "./workflow-storage.ts";
 
@@ -106,6 +107,8 @@ function childBudget(agent: AgentDefinitionV1, limits: ReturnType<typeof teamBud
 
 const denied = (code: string) => ({ok:false, denied:true, code, result:{status:"denied", code}});
 const active = (status: StepAttempt["status"]) => status === "starting" || status === "waiting_provider";
+const continuationId = (child: DelegatedExecution) =>
+  agentDigest([child.run_id,child.generation,child.node_id,child.node_id,1,1]);
 
 export async function writeAgentPlan(db: PostgresWorkflowDatabase, continuationId: string, sourceId: string,
   source: "native" | "codex", plan: AgentPlan) {
@@ -113,7 +116,8 @@ export async function writeAgentPlan(db: PostgresWorkflowDatabase, continuationI
   return db.transaction(async tx => {
     const row = await tx.prepare(`SELECT c.id FROM agent_continuations c JOIN workflow_runs r ON r.id=c.run_id
       WHERE c.id=? AND c.generation=r.workflow_generation AND r.status IN ('running','waiting_approval')
-      AND r.cancel_requested_at IS NULL AND r.failure_code IS NULL AND c.codex_turn_lost_at IS NULL FOR UPDATE OF c`)
+      AND r.cancel_requested_at IS NULL AND r.failure_code IS NULL AND c.codex_turn_lost_at IS NULL
+      AND ${liveDelegationLineage("c")} FOR UPDATE OF c`)
       .bind(continuationId).first<{id:string}>();
     if (!row) return undefined;
     const previous = await tx.prepare("SELECT revision FROM agent_plan_updates WHERE continuation_id=? AND source_id=?")
@@ -154,8 +158,6 @@ export async function progressTeamTool(input: {
   const rootId = parent?.root_id ?? call.continuation_id;
   const depth = (parent?.depth ?? 0) + 1;
   const refs = proposal.data.files ?? [];
-  const files = refs.length ? await runFileInputs(db,run.id,rootNode) : [];
-  const matches = (file: {id:string; versionId:string}, ref: {id:string; versionId:string}) => file.id === ref.id && file.versionId === ref.versionId;
 
   const existing = await readDelegation(db,run.id,DELEGATED_STEP_PREFIX+call.id);
   if (!existing && input.verifyAuthority) {
@@ -169,19 +171,27 @@ export async function progressTeamTool(input: {
     if (!locked) return denied("delegation_parent_inactive");
     const exact = await tx.prepare(`SELECT i.id FROM agent_tool_invocations i JOIN agent_continuations c ON c.id=i.continuation_id
       JOIN workflow_step_attempts a ON a.run_id=c.run_id AND a.step_id=c.node_id AND a.iteration=c.iteration AND a.attempt=c.attempt
-      WHERE i.id=? AND i.admission_id=? AND i.state='admitted' AND c.state='tools' AND c.codex_turn_lost_at IS NULL AND a.status IN ('starting','waiting_provider')`)
-      .bind(call.id,call.admission_id).first<{id:string}>();
+      WHERE i.id=? AND i.fingerprint=? AND i.admission_id=? AND c.run_id=? AND c.generation=? AND c.node_id=?
+      AND i.state='admitted' AND c.state='tools' AND c.codex_turn_lost_at IS NULL AND a.status IN ('starting','waiting_provider')
+      AND ${liveDelegationLineage("c")}`)
+      .bind(call.id,call.fingerprint,call.admission_id,run.id,run.workflowGeneration,parentAttempt.stepId).first<{id:string}>();
     if (!exact) return denied("delegation_parent_inactive");
     const prior = await tx.prepare("SELECT * FROM agent_delegations WHERE invocation_id=?").bind(call.id).first<StoredDelegation>();
     if (prior) return decodeDelegation(prior);
-    if (refs.some(ref => !files.some(file => matches(file,ref) && (file.mode !== "image" ||
-      connection.adapter === "ollama-chat" || connection.adapter === "anthropic-messages" && imageModelSupported(connection.adapter,connection.defaultModel))) ||
-      parent && !parent.file_refs?.some(file => matches(file,ref)))) return denied("delegation_file_not_authorised");
+    const files = await delegationFileScope(tx,{runId:run.id,generation:run.workflowGeneration,nodeId:parentAttempt.stepId},refs,connection);
+    if (!files) return denied("delegation_file_not_authorised");
     const tree = (await tx.prepare("SELECT * FROM agent_delegations WHERE run_id=? ORDER BY depth LIMIT ?")
       .bind(run.id, MAX_TEAM_INVOCATIONS_PER_RUN).all<StoredDelegation>()).results.map(decodeDelegation);
+    const currentTree = tree.filter(child => child.root_id === rootId && child.generation === run.workflowGeneration);
+    const byContinuation = new Map(currentTree.map(child => [continuationId(child),child]));
     const ancestors: DelegatedExecution[] = [];
-    for (let current = parent; current; current = itemParent(current, tree))
+    for (let current = parent; current; current = byContinuation.get(current.parent_id)) {
+      if (ancestors.length >= depth || !byContinuation.has(continuationId(current)))
+        return denied("delegation_parent_inactive");
       ancestors.push(current);
+    }
+    if (ancestors.length !== depth - 1 || (ancestors.at(-1)?.parent_id ?? call.continuation_id) !== rootId)
+      return denied("delegation_parent_inactive");
     const root = await tx.prepare("SELECT node_id,provider FROM agent_continuations WHERE id=?")
       .bind(rootId).first<{node_id:string;provider:string}>();
     const rootNodeDefinition = run.executionPlan && "planVersion" in run.executionPlan
@@ -195,19 +205,23 @@ export async function progressTeamTool(input: {
       (root?.provider === "codex-runner" || ancestors.some(child =>
         run.connectionSnapshots[run.agentSnapshots[child.agent_id].connectionKey].adapter === "codex-runner")))
       return denied("delegation_codex_capacity_occupied");
-    const currentTree = tree.filter(child => child.root_id === rootId);
     const direct = currentTree.filter(child => child.parent_id === call.continuation_id);
-    const subtree = currentTree.filter(candidate => {
-      if (candidate.parent_id === call.continuation_id) return true;
-      for (let current=itemParent(candidate,currentTree);current;current=itemParent(current,currentTree))
-        if (current.parent_id === call.continuation_id) return true;
-      return false;
-    });
-    if (tree.length >= MAX_TEAM_INVOCATIONS_PER_RUN || currentTree.length >= rootTeam.maxDelegations ||
-      currentTree.filter(child => child.agent_id === target.id).length >= rootTeam.maxPerAgent ||
-      subtree.filter(child => child.agent_id === target.id).length >= team.maxPerAgent || subtree.length >= team.maxDelegations ||
-      depth > rootTeam.maxDepth || ancestors.some(child => depth - child.depth > (run.agentSnapshots[child.agent_id].team?.maxDepth ?? 0)))
-      return denied("delegation_limit_reached");
+    if (tree.length >= MAX_TEAM_INVOCATIONS_PER_RUN) return denied("delegation_limit_reached");
+    const scopes = [{id:rootId,depth:0,team:rootTeam}, ...ancestors.map(child => ({
+      id:continuationId(child),depth:child.depth,team:frozenTeamFor(run,child.node_id,run.agentSnapshots[child.agent_id]),
+    }))];
+    for (const scope of scopes) {
+      const subtree = scope.id === rootId ? currentTree : currentTree.filter(candidate => {
+        for (let current: DelegatedExecution | undefined = candidate; current && current.depth > scope.depth;
+          current = byContinuation.get(current.parent_id)) {
+          if (current.parent_id === scope.id) return true;
+        }
+        return false;
+      });
+      if (!scope.team || depth - scope.depth > scope.team.maxDepth || subtree.length >= scope.team.maxDelegations ||
+        subtree.filter(child => child.agent_id === target.id).length >= scope.team.maxPerAgent)
+        return denied("delegation_limit_reached");
+    }
     const limits = childBudget(target,budget,Math.min(2,team.maxDelegations-direct.length),direct.map(child => child.limits));
     if (!limits) return denied("delegation_budget_exhausted");
     const nodeId = DELEGATED_STEP_PREFIX + call.id;
@@ -223,30 +237,30 @@ export async function progressTeamTool(input: {
   if ("ok" in admitted) return admitted;
   if (admitted.outcome) return admitted.outcome;
   await input.advance(admitted);
+  const recorded=await recordDelegationOutcome(db,admitted,{successfulOnly:true});
+  // The original call can be closed while the child result is being recorded.
+  return (await journal.call(call.id))?.state === "admitted" ? recorded : undefined;
+}
+
+export async function recordDelegationOutcome(db:PostgresWorkflowDatabase, admitted:Pick<DelegatedExecution,"node_id"|"run_id"|"invocation_id"|"agent_id"|"agent_revision">,
+  options:{successfulOnly?:boolean}={}) {
   const child = await db.prepare(`SELECT status,output_text,safe_failure_message,failure_category FROM workflow_step_attempts
-    WHERE run_id=? AND step_id=? AND iteration=1 AND attempt=1`).bind(run.id,admitted.node_id)
+    WHERE run_id=? AND step_id=? AND iteration=1 AND attempt=1`).bind(admitted.run_id,admitted.node_id)
     .first<{status:StepAttempt["status"];output_text:string|null;safe_failure_message:string|null;failure_category:string|null}>();
-  if (!child || active(child.status) || child.status === "pending") return;
-  const deliverables = child.status === "succeeded" ? (await runFileDeliverables(db,run.id)).filter(file => file.nodeId === admitted.node_id)
+  if (!child || active(child.status) || child.status === "pending" || options.successfulOnly&&child.status!=="succeeded") return;
+  const deliverables = child.status === "succeeded" ? (await runFileDeliverables(db,admitted.run_id)).filter(file => file.nodeId === admitted.node_id)
     .map(({id,versionId,filename}) => ({id,versionId,filename})) : [];
   const status = child.status === "succeeded" ? "completed" : child.status === "cancelled" || child.failure_category === "cancelled" ? "cancelled" :
     child.failure_category === "provider_start_ambiguous" ? "uncertain" : "failed";
   const result = redactToolData({ok:status === "completed",result:{
-    status,executionId:admitted.node_id,agentId:target.id,agentRevision:admitted.agent_revision,
+    status,executionId:admitted.node_id,agentId:admitted.agent_id,agentRevision:admitted.agent_revision,
     ...(child.status === "succeeded" ? { output: child.output_text?.slice(0,12000) ?? "", deliverables } :
       { message: child.safe_failure_message ?? "The delegated execution stopped." }),
   }});
   await db.prepare("UPDATE agent_delegations SET outcome=?::jsonb WHERE invocation_id=? AND outcome IS NULL")
-    .bind(JSON.stringify(result),call.id).run();
-  const recorded=await readDelegation(db,run.id,admitted.node_id);
-  // The original call can be closed while the child result is being recorded.
-  return (await journal.call(call.id))?.state === "admitted" ? recorded?.outcome ?? undefined : undefined;
+    .bind(JSON.stringify(result),admitted.invocation_id).run();
+  return (await readDelegation(db,admitted.run_id,admitted.node_id))?.outcome ?? undefined;
 }
-
-function itemParent(item: DelegatedExecution, tree: DelegatedExecution[]) {
-  return tree.find(candidate => agentDigest([candidate.run_id,candidate.generation,candidate.node_id,candidate.node_id,1,1]) === item.parent_id);
-}
-
 
 export async function inspectAgentOrchestration(db: PostgresWorkflowDatabase, run: WorkflowRun) {
   const delegations = (await db.prepare(`SELECT d.*, c.node_id AS parent_node, c.activation_id AS parent_activation,

@@ -1,4 +1,7 @@
 import { type DelegatedExecution } from "./agent-team-execution.ts";
+import { liveDelegationLineage } from "../adt-runtime/src/agent-team-state.ts";
+import { delegatedStep } from "../adt-runtime/src/agent-team-contract.ts";
+import { recordedPostgresFailureCause } from "../adt-runtime/src/provider-execution.ts";
 import { assertFrozenAgentTeam } from "./agent-team-admission.ts";
 import { narrowedRunTools } from "./conversation-execution.ts";
 import { agentHasCodexIntegration } from "./codex-integration-admission.ts";
@@ -18,7 +21,8 @@ import {PROVIDER_GRAPH_STEP_TIMEOUT_MS} from "./provider-execution-timeouts.ts";
 import { D1WorkflowRunStorage, type WorkflowD1Database } from "./workflow-d1-storage.ts";
 import { createAgentRuntimeRegistry } from "./agent-runtime.ts";
 import { codexRunnerDescriptor,resolveConnection } from "./workflow-connections.ts";
-import { cancelDurableWorkflow, executeDurableGraphNodeTurn,MAX_WORKFLOW_RUN_MS,NO_PLATFORM_RETRY, type DurableStep } from "./workflow-durable-driver.ts";
+import { cancelDurableWorkflow, durableInvocation, executeDurableGraphNodeTurn,MAX_WORKFLOW_RUN_MS,NO_PLATFORM_RETRY, type DurableStep } from "./workflow-durable-driver.ts";
+import { gatewayFromConnection } from "./codex-runner-workflow-gateway.ts";
 import {resolveApiKeySnapshotCredential} from "./git-workflow-provider-connection-store.ts";
 import {requireProviderConnectionType} from "./provider-connection-types.ts";
 import {resolveAuthenticationForExecution} from "./provider-authentication-lifecycle.ts";
@@ -32,7 +36,7 @@ import { guidedLineageForRun } from "./guided-implementation.ts";
 import {managedPublicationFailure,publishManagedPullRequest,resolvePriorManagedPublication} from "./managed-pull-request-publication.ts";
 import {CONVERSATION_UNAVAILABLE_MESSAGE,ConversationUnavailableError,ensureConversationSourceBinding} from "./workflow-conversation-continuation.ts";
 import {projectExecutionPlanForRuntime,type GenericWorkflowExecutionPlan} from "./workflow-definitions.ts";
-import type {RunDetail,WorkflowRun} from "./workflow-storage.ts";
+import type {CancellationResult,RunDetail,StepAttempt,WorkflowRun} from "./workflow-storage.ts";
 import {approvalEventType,D1WorkflowApprovalStore} from "./workflow-approvals.ts";
 import {assertRunExecutable} from "./workflow-run-legacy.ts";
 import {resolveFrozenSecurityProfile} from "./security-profile-authority.ts";
@@ -54,6 +58,50 @@ function executionComposition(env:WorkflowExecutionEnvironment,sourceBranch?:str
 export function cancelRuntimeWorkflow(env:WorkflowExecutionEnvironment,detail:RunDetail,storage:D1WorkflowRunStorage,vault:D1ProviderCredentialVault,runnerFetcher?:typeof fetch,providerOnly=false){
  const {runtimes,resolveConnectionForRun}=executionComposition(env,undefined,vault,undefined,runnerFetcher);
  return cancelDurableWorkflow({detail,storage,runtimes,resolveConnection:resolveConnectionForRun,providerOnly});
+}
+
+export async function cancelDelegationProvider(env:WorkflowExecutionEnvironment,detail:RunDetail,attempt:StepAttempt,
+ database:WorkflowD1Database,vault:D1ProviderCredentialVault,runnerFetcher?:typeof fetch):Promise<CancellationResult>{
+ const {runtimes,resolveConnectionForRun}=executionComposition(env,undefined,vault,undefined,runnerFetcher);
+ const snapshot=detail.run.connectionSnapshots[attempt.connectionKey];
+ try{
+  if(snapshot?.adapter==="codex-runner"){
+   const connection=await resolveConnectionForRun(attempt.connectionKey,snapshot);
+   if(!connection.enabled||connection.adapter!==snapshot.adapter)return "safe_failure";
+   const gateway=gatewayFromConnection(connection);
+   let taskId=attempt.providerTaskId;
+   if(!taskId){
+    const key=`${detail.run.id}:${attempt.stepId}:${attempt.iteration}:${attempt.attempt}`;
+    const observed=await gateway.lookup(key);
+    if(!observed)return "safe_failure";
+    taskId=observed.jobId;
+    await database.prepare(`UPDATE workflow_step_attempts SET provider_task_id=?
+     WHERE run_id=? AND step_id=? AND iteration=? AND attempt=? AND provider_task_id IS NULL`)
+     .bind(taskId,detail.run.id,attempt.stepId,attempt.iteration,attempt.attempt).run();
+   }
+   const outcome=await gateway.cancel(taskId);
+   if(outcome.state==="completed"&&delegatedStep(attempt.stepId)){
+    const deliveryRequested=(detail.run.agentSnapshots[attempt.agentId].adapterOptions as {collectDeliverables?:boolean}).collectDeliverables===true;
+    await database.prepare(`UPDATE workflow_step_attempts SET status='succeeded',output_text=?,completed_at=clock_timestamp(),
+     codex_completed_generation=?,provider_state=CASE WHEN provider_state='codex_collection_complete' THEN provider_state ELSE ? END
+     WHERE run_id=? AND step_id=? AND iteration=? AND attempt=? AND provider_task_id=?
+       AND status IN ('starting','waiting_provider')`)
+     .bind(outcome.outputText,detail.run.workflowGeneration,deliveryRequested?"codex_collection_recoverable":"completed",
+      detail.run.id,attempt.stepId,attempt.iteration,attempt.attempt,taskId).run();
+   }
+   if(outcome.state==="cancelled"||outcome.state==="cancellation_pending")return outcome.state;
+   return outcome.state==="completed"||outcome.state==="failed"?"already_terminal":"safe_failure";
+  }
+  if(!attempt.providerTaskId)return "unsupported";
+  const invocation=await durableInvocation(detail,attempt,resolveConnectionForRun);
+  const runtime=runtimes.resolve(invocation.connection.adapter);
+  if(!runtime)return "unsupported";
+  const result=await runtime.cancel(attempt.providerTaskId,invocation);
+  return typeof result==="string"?result:result.state;
+ }catch(error){
+  if(recordedPostgresFailureCause(error))throw error;
+  return "safe_failure";
+ }
 }
 
 type ManagedPrAssociation={runner_job_id:string;repository_task_id:string;repository_id:number;installation_id:number;owner:string;repository:string;base_branch:string;head_branch:string;commit_sha:string;pull_request_number:number;pull_request_url:string;draft:number;publication_created:number;state:string};
@@ -179,6 +227,8 @@ async function advanceDelegatedTurn(env: WorkflowExecutionEnvironment, storage: 
  const {run} = detail, agent = run.agentSnapshots[child.agent_id];
  if (!agent || run.agentRevisions[agent.id] !== child.agent_revision || attempt.agentId !== agent.id ||
    attempt.connectionKey !== agent.connectionKey || database.dialect !== "postgres") throw new Error("agent_team_snapshot_invalid");
+ if (!await database.prepare(`SELECT 1 FROM agent_delegations d WHERE d.invocation_id=? AND ${liveDelegationLineage("d")}`)
+   .bind(child.invocation_id).first()) return;
  const plan = run.executionPlan;
  const root = plan && "planVersion" in plan ? plan.nodes.find(node => node.id === child.root_node_id) : undefined;
  if (root?.blockType !== "agent") throw new Error("agent_team_snapshot_invalid");
