@@ -1,3 +1,4 @@
+import { canDelegateOriginal, effectiveTeam, nodeDelegationRestrictions } from "./agent-team-admission.ts";
 import { SKILL_TOOL, type SkillGrant, type SkillInitialPolicyConflict } from "../adt-runtime/src/skill-contract.ts";
 import { assertInitialSkillPolicy, blockSkillToolRestrictions, effectiveSkillGrants, initialSkillPolicy } from "./skill-admission.ts";
 import { grantKey, isAgentToolAllowed, type ExecutionLimits } from "../adt-runtime/src/agent-contract.ts";
@@ -14,11 +15,12 @@ export type ExecutionOption = {
   eligible: ExecutionOverrideField[];
   tools: string[];
   skills?: SkillGrant[];
+  team?: string[];
   skillInitialConflict?: SkillInitialPolicyConflict;
 };
 type SettingsRun = Pick<WorkflowRun, "executionPlan" | "agentSnapshots" | "connectionSnapshots">;
 
-export type FileContextRecipient = { nodeId: string; name: string; adapter?: string; model?: string };
+export type FileContextRecipient = { nodeId: string; name: string; adapter?: string; model?: string; delegatedOriginal?: true };
 
 export function fileContextNodes(run: Pick<SettingsRun, "executionPlan">, singleAgent: boolean): AgentNode[] {
   const plan = run.executionPlan;
@@ -31,7 +33,8 @@ export function fileContextRecipients(run: SettingsRun, singleAgent: boolean): F
   return fileContextNodes(run, singleAgent).map(node => {
     const agent = run.agentSnapshots[node.config.agentId];
     const connection = agent && run.connectionSnapshots[agent.connectionKey];
-    return { nodeId: node.id, name: agent?.name ?? node.config.agentId, adapter: connection?.adapter, model: connection?.defaultModel };
+    return { nodeId: node.id, name: agent?.name ?? node.config.agentId, adapter: connection?.adapter, model: connection?.defaultModel,
+      ...(connection?.adapter!=="codex-runner"&&canDelegateOriginal(run,node)?{delegatedOriginal:true as const}:{}) };
   });
 }
 
@@ -51,11 +54,13 @@ export function executionOptions(run: SettingsRun, singleAgent: boolean): Execut
     const toolCapable = connection.adapter === "codex-runner" || provider?.capabilities.agentTools === true;
     const supported = allowed.filter(field => field === "tools" ? toolCapable :
       field === "skills" ? toolCapable && skills.length > 0 :
+        field === "delegation" ? Boolean(agent.team) :
         field === "model" ? provider?.model.required : provider?.agentSettings === "openai-model");
     if (!supported.length) return [];
     const options = (agent.adapterOptions ?? {}) as ExecutionOverride;
     return [{ nodeId: node.id, name: agent.name, connectionKey: connection.key, adapter: connection.adapter, model: connection.defaultModel, reasoningEffort: options.reasoningEffort,
       verbosity: options.verbosity, eligible: supported, tools,
+      ...(agent.team ? { team: effectiveTeam(agent,nodeDelegationRestrictions(node))?.members } : {}),
       ...(skills.length ? { skills, skillInitialConflict: initialSkillPolicy(agent, blockSkillToolRestrictions(node)) } : {}) }];
   });
 }
@@ -85,6 +90,7 @@ export async function validateConversationExecution(run: WorkflowRun, input: Exe
       throw new Error("conversation_settings_unsupported");
     const base = run.agentSnapshots[node.config.agentId];
     const connection = run.connectionSnapshots[base.connectionKey];
+    effectiveTeam(base, nodeDelegationRestrictions(node), value.delegation);
     const skills = effectiveSkillGrants(base.skills ?? [], node, value.skills);
     assertInitialSkillPolicy(base, skills.some(skill => connection.adapter === "codex-runner" || skill.mandatory) || Boolean(value.skills?.selected.length),
       blockSkillToolRestrictions(node), value.tools);
@@ -92,7 +98,7 @@ export async function validateConversationExecution(run: WorkflowRun, input: Exe
     const agent = validateAgentAdapterOptions(effective.agent, connection.adapter);
     const journaled = usesJournaledAgentProgression(connection.adapter, base, node.blockVersion, run.executionPolicy === "read-only");
     validateProviderModelCompatibility(connection.adapter, effective.connection.defaultModel, agent.adapterOptions,
-      journaled, (value.tools ?? option.tools).some(key => key !== SKILL_TOOL || skills.length > 0));
+      journaled, Boolean(agent.team || agent.planning) || (value.tools ?? option.tools).some(key => key !== SKILL_TOOL || skills.length > 0));
     if (value.model && value.model !== connection.defaultModel) await verifyModel(connection, value.model);
   }
   return input;

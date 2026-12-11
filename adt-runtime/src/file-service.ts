@@ -1,3 +1,4 @@
+import { DELEGATED_STEP_PREFIX } from "./agent-team-contract.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -356,11 +357,16 @@ export class FileService {
   }
 
   async imagesForRun(authority: RunFileAuthority): Promise<ProviderImage[]> {
+    const delegated = authority.nodeId.startsWith(DELEGATED_STEP_PREFIX);
     const versions = await this.pool.query<VersionRow>(`SELECT v.* FROM file_execution_inputs i
       JOIN file_execution_agents a ON a.run_id=i.run_id
       JOIN workflow_runs r ON r.id=i.run_id AND r.repository_id=i.repository_id
+      ${delegated ? `JOIN agent_delegations d ON d.run_id=r.id AND d.root_node_id=a.node_id AND d.generation=r.workflow_generation
+        AND d.file_refs @> jsonb_build_array(jsonb_build_object('id',i.file_id::text,'versionId',i.version_id::text))
+        JOIN workflow_step_attempts s ON s.run_id=r.id AND s.step_id=d.node_id AND s.iteration=1 AND s.attempt=1 AND s.status='starting'` : ""}
       JOIN file_versions v ON v.repository_id=i.repository_id AND v.file_id=i.file_id AND v.id=i.version_id
-      WHERE i.run_id=$1 AND a.node_id=$2 AND r.workflow_generation=$3 AND r.status='running'
+      WHERE i.run_id=$1 AND ${delegated ? "d.node_id=$2 AND r.cancel_requested_at IS NULL AND r.failure_code IS NULL" : "a.node_id=$2"}
+        AND r.workflow_generation=$3 AND r.status='running'
         AND i.mode='image' AND v.status='available' ORDER BY i.position`, [authority.runId, authority.nodeId, authority.generation]);
     if (!versions.rows.length) throw new FileFailure("file_not_found");
     if (versions.rows.reduce((total, version) => total + version.size, 0) > MAX_TURN_IMAGE_BYTES)
@@ -381,12 +387,15 @@ export class FileService {
   }
 
   async originalsForCodex(authority: RunFileAuthority, activation: { iteration: number; attempt: number }) {
+    const delegated = authority.nodeId.startsWith(DELEGATED_STEP_PREFIX);
     const versions = await this.pool.query<VersionRow>(`SELECT v.* FROM file_execution_inputs i
       JOIN file_execution_agents a ON a.run_id=i.run_id
       JOIN workflow_runs r ON r.id=i.run_id AND r.repository_id=i.repository_id
-      JOIN workflow_step_attempts s ON s.run_id=r.id AND s.step_id=a.node_id
+      ${delegated ? `JOIN agent_delegations d ON d.run_id=r.id AND d.root_node_id=a.node_id AND d.generation=r.workflow_generation
+        AND d.file_refs @> jsonb_build_array(jsonb_build_object('id',i.file_id::text,'versionId',i.version_id::text))` : ""}
+      JOIN workflow_step_attempts s ON s.run_id=r.id AND s.step_id=${delegated ? "d.node_id" : "a.node_id"}
       JOIN file_versions v ON v.repository_id=i.repository_id AND v.file_id=i.file_id AND v.id=i.version_id
-      WHERE i.run_id=$1 AND a.node_id=$2 AND r.workflow_generation=$3 AND r.status='running'
+      WHERE i.run_id=$1 AND s.step_id=$2 AND r.workflow_generation=$3 AND r.status='running'
         AND r.cancel_requested_at IS NULL AND s.iteration=$4 AND s.attempt=$5 AND s.status='starting'
         AND i.mode='original' AND NOT i.requested_excerpt AND NOT i.shortened AND v.status='available'
       ORDER BY i.position`, [authority.runId, authority.nodeId, authority.generation, activation.iteration, activation.attempt]);

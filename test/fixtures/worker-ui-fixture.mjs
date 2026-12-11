@@ -54,6 +54,8 @@ export async function createFixture(scriptPath, {
     executionPolicy: 'read-only', connectionKey: 'research-provider',
     prompt: { source: 'custom', text: 'Summarise findings.' }, adapterOptions: {},
   };
+  let editableAgent;
+  const specialist = {...advisorAgent,id:"data-specialist",name:"Data Specialist",description:"Checks workbook totals."};
   let editableWorkflow = {
     schemaVersion:2,id:"condition-editor",name:"Condition editor fixture",description:"",status:"draft",
     nodes:[
@@ -257,7 +259,19 @@ export async function createFixture(scriptPath, {
           return file(advisor.state === 'invalid' ? { invalid: true } : { ...advisorDefinition, executionPolicy: advisor.commissioned ? 'read-only' : undefined });
         }
         if (pathname.endsWith('/contents/workflows/evidence-review.workflow.json')) return file(alternativeDefinition);
-        if (pathname.endsWith('/contents/agents')) return Response.json([{ name: 'research.agent.json', path: 'agents/research.agent.json' }]);
+        if (pathname.endsWith('/contents/agents')) return Response.json([
+          { name: 'research.agent.json', path: 'agents/research.agent.json' },
+          ...(workflowEditor?[{name:'data-specialist.agent.json',path:'agents/data-specialist.agent.json'}]:[]),
+        ]);
+        if(workflowEditor&&pathname.endsWith("/contents/agents/data-specialist.agent.json"))return file(specialist);
+        if(workflowEditor&&pathname.endsWith("/contents/agents/research.agent.json")){
+          if(request.method==="PUT"){
+            const input=await request.json();
+            editableAgent=JSON.parse(Buffer.from(input.content,"base64").toString());
+            return Response.json({content:{sha:"d".repeat(40)}});
+          }
+          if(editableAgent)return file(editableAgent);
+        }
         if (pathname.endsWith('/contents/agents/research.agent.json')) return file({
           ...advisorAgent, connectionKey: advisor.connectionKey, executionPolicy: advisor.commissioned ? 'read-only' : undefined,
         });

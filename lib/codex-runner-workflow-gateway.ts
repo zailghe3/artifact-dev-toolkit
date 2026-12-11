@@ -1,3 +1,4 @@
+import { parseCodexPlan, type CodexPlan } from "../codex-runner/src/agent-plan.ts";
 import { MAX_CODEX_RESOURCE_WIRE, parseCodexDelivery, parseCodexToolCall,
  type CodexResources, type CodexToolCall, type CodexToolResult } from "../codex-runner/src/agent-resources-contract.ts";
 import { validateRunnerTransport, type CodexRunnerTransportConfiguration } from "./codex-runner-transport.ts";
@@ -7,7 +8,7 @@ import type {ResolvedConnection} from "./workflow-connections.ts";
 import type {ProviderTransportDiagnostics} from "./workflow-adapter.ts";
 import {classifyTransportException,isLocalRuntimeTransportRejection} from "./safe-transport-exception.ts";
 export type RunnerJob=({jobId:string;state:"queued"|"running"}|{jobId:string;state:"completed";outputText:string}
- |{jobId:string;state:"failed";reason:RunnerJobFailureReason}|{jobId:string;state:"cancelled"})&{diagnostic?:RunnerJobDiagnostic;resourcesPrepared?:true};
+ |{jobId:string;state:"failed";reason:RunnerJobFailureReason}|{jobId:string;state:"cancelled"})&{diagnostic?:RunnerJobDiagnostic;resourcesPrepared?:true;plan?:CodexPlan};
 export type RunnerJobFailureReason=JobFailureReason;
 export type RunnerCancellation=RunnerJob|{jobId:string;state:"cancellation_pending";diagnostic?:RunnerJobDiagnostic};
 export type RunnerEnvironmentDescriptor={key:string;name:string;enabled:boolean;ready:boolean;sandbox:"read-only"|"workspace-write"};
@@ -91,6 +92,7 @@ export class CodexRunnerWorkflowGateway{
     });
     if(!value||typeof value!=="object"||!("version" in value)||value.version!==input.resources.version||
       input.resources.tools.length&&(!("approvalBudget" in value)||value.approvalBudget!==true)||
+      input.resources.planReporting&&(!("planReporting" in value)||value.planReporting!==true)||
       input.resources.deliverables&&(!("deliveryAcknowledgement" in value)||value.deliveryAcknowledgement!==true))
       throw new RunnerGatewayError("operation_unavailable");
    }
@@ -180,8 +182,10 @@ export class CodexRunnerWorkflowGateway{
   const diagnostic=parseRunnerJobDiagnostic(v.diagnostic);
   if(v.diagnostic!==undefined&&!diagnostic)throw invalid();
   if(v.resourcesPrepared!==undefined&&v.resourcesPrepared!==true)throw invalid();
-  const base={jobId:v.jobId,...(v.resourcesPrepared?{resourcesPrepared:true as const}:{}),...(diagnostic?{diagnostic}:{})};
-  const extra=Object.keys(v).filter(key=>!["jobId","state","diagnostic","resourcesPrepared"].includes(key));
+  const plan=parseCodexPlan(v.plan);
+  if(v.plan!==undefined&&!plan)throw invalid();
+  const base={jobId:v.jobId,...(plan?{plan}:{}),...(v.resourcesPrepared?{resourcesPrepared:true as const}:{}),...(diagnostic?{diagnostic}:{})};
+  const extra=Object.keys(v).filter(key=>!["jobId","state","diagnostic","resourcesPrepared","plan"].includes(key));
   if(v.state==="failed"&&extra.length===1&&extra[0]==="reason"&&FAILURES.has(v.reason as RunnerJobFailureReason))
    return {...base,state:v.state,reason:v.reason as RunnerJobFailureReason};
   if(v.state==="completed"&&extra.length===1&&extra[0]==="outputText"&&typeof v.outputText==="string"&&new TextEncoder().encode(v.outputText).length<=MAX_OUTPUT)

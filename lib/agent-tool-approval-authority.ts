@@ -1,3 +1,4 @@
+import { DELEGATION_TOOL } from "../adt-runtime/src/agent-team-contract.ts";
 import {evaluateToolPolicy} from "../adt-runtime/src/agent-contract.ts";
 import {readSkillInvocation,SKILL_TOOL} from "./skill-execution.ts";
 import {isAdtDataTool} from "./adt-data-contract.ts";
@@ -14,6 +15,11 @@ export async function toolApprovalAuthority(input:{journal:AgentJournal;runId:st
  const approval=await journal.approval(call);if(!approval)throw Error("approval_not_pending");
  const reviewers=JSON.parse(approval.reviewers_json) as string[];if(reviewers.length&&!reviewers.includes(actor.toLowerCase()))throw Error("permission_denied");
  if(input.decision==="rejected"||call.tool_key==="artifact_search")return undefined;
+ if(call.tool_key===DELEGATION_TOOL){
+  const frozen=JSON.parse(call.frozen_json);
+  if(frozen.type!=="delegation"||frozen.version!==1)throw Error("permission_denied");
+  return undefined; // The originating journal rechecks exact scope, security and repository authority.
+ }
  if(call.tool_key===SKILL_TOOL){
   if(!readSkillInvocation(call.frozen_json,call.arguments_json))throw Error("permission_denied");
   return undefined; // The execution loop rechecks the frozen catalogue and live repository authority.

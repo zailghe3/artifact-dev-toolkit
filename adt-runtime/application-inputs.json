@@ -1,5 +1,6 @@
 [
   "codex-runner/release.json",
+  "codex-runner/src/agent-plan.ts",
   "codex-runner/src/agent-resources-contract.ts",
   "codex-runner/src/runner-failure-contract.ts",
   "lib/adt-data-authority.ts",
@@ -19,6 +20,9 @@
   "lib/agent-execution.ts",
   "lib/agent-journal.ts",
   "lib/agent-runtime.ts",
+  "lib/agent-team-admission.ts",
+  "lib/agent-team-execution.ts",
+  "lib/agent-team-recovery.ts",
   "lib/agent-tool-approval-authority.ts",
   "lib/agent-tool-roles.ts",
   "lib/agent-tool-wait.ts",

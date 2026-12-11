@@ -166,6 +166,19 @@
 - The Agent tool inspector identifies the exact action, package revision and resource path when applicable, alongside the invocation and activation. It keeps instruction and resource contents private.
 - Artifact Search remains restricted to its Markdown artifact namespaces.
 
+### Authorised Agent teams and planning
+
+- An individual Agent, an Agent with an authorised team, and a structured Workflow are optional execution choices. A Workflow Agent block can use a team within its activation.
+- A team grant references existing Agents. The Lead Agent chooses whether to delegate and which granted specialist to invite. Workflow blocks and Conversation settings can narrow the grant.
+- A Run freezes the reachable Agent definitions, revisions, execution dependencies and restrictions. An invalid, unavailable or cyclic team prevents admission. New Conversation turns use fresh admission.
+- A specialist executes its own instructions, connection, Skills, tools and Security Profile. It receives an explicit objective, bounded context and selected File versions within the originating admission's permitted modes.
+- Enclosing restrictions and live authority checks apply throughout the tree. A grant to delegate confers no publication authority. Tool approval remains bound to the exact operation and specialist.
+- Delegated executions have durable identities attached to the originating Run, generation, activation and attempt. Progress and results survive Runtime replacement. Cancellation fences new work and retains completed or uncertain outcomes.
+- Execution trees have bounded depth, child counts and resource allowances. A specialist receives part of the enclosing allowance and its own limits also apply. The original Agent can use a correlated denial or failure to adapt.
+- A native Lead can delegate to a supported native or split Codex Agent. A split Codex Lead can delegate to a supported native Agent. A nested request to the already occupied Codex Runner returns a capacity denial, including through a native intermediary.
+- File deliverables retain the specialist's execution provenance. An originating Run can access registered deliverables through the existing Files lifecycle.
+- Plans and progress are optional. Native Agents can report checklist revisions and Codex plans use App Server plan updates. The activity inspector attributes plans and delegated results to the exact execution. Checklist status represents reported progress. The tool journal, execution result and Files receipts establish operational outcomes.
+
 ## 9. Codex execution boundary
 
 - Codex execution is distinct from ordinary model-provider execution and remains behind independently deployed Codex Runner.

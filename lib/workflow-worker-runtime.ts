@@ -1,3 +1,6 @@
+import { type DelegatedExecution } from "./agent-team-execution.ts";
+import { assertFrozenAgentTeam } from "./agent-team-admission.ts";
+import { narrowedRunTools } from "./conversation-execution.ts";
 import { agentHasCodexIntegration } from "./codex-integration-admission.ts";
 import { workflowCodexIntegration } from "./workflow-codex-integration.ts";
 import { runnerTransportFromEnvironment, type RunnerTransportEnvironment } from "./codex-runner-transport.ts";
@@ -80,7 +83,7 @@ export class GraphNodeAuthorityRejected extends Error {
  constructor(){super("invalid_graph_node")}
 }
 
-export async function executeWorkflowGraphNode(env:WorkflowExecutionEnvironment,scope:GraphNodeAuthorityScope,inputText:string,dependencies?:WorkflowNodeDependencies){const database=dependencies?.database??env.AUTH_SESSIONS_DB as unknown as WorkflowD1Database;if(!database)throw new Error("workflow_storage_unavailable");const storage=new D1WorkflowRunStorage(database),detail=await storage.getRun(scope.runId),attempt=scope.activationId?detail?.attempts.filter(value=>value.stepId===scope.nodeId&&value.graphActivationId===scope.activationId).at(-1):detail?.attempts.filter(value=>value.stepId===scope.nodeId).at(-1),node=detail?.run.executionPlan&&"planVersion" in detail.run.executionPlan?detail.run.executionPlan.nodes.find(value=>value.id===scope.nodeId):undefined;if(!detail||detail.run.engineVersion!=="2"||detail.run.workflowGeneration!==scope.workflowGeneration||!attempt||attempt.iteration!==scope.iteration||attempt.attempt!==scope.attempt||!node)throw new GraphNodeAuthorityRejected();assertRunExecutable(detail.run);assertRunExecutionPolicy(detail.run);if(node.blockType==="publish-github-pr"){
+export async function executeWorkflowGraphNode(env:WorkflowExecutionEnvironment,scope:GraphNodeAuthorityScope,inputText:string,dependencies?:WorkflowNodeDependencies){const database=dependencies?.database??env.AUTH_SESSIONS_DB as unknown as WorkflowD1Database;if(!database)throw new Error("workflow_storage_unavailable");const storage=new D1WorkflowRunStorage(database),detail=await storage.getRun(scope.runId),attempt=scope.activationId?detail?.attempts.filter(value=>value.stepId===scope.nodeId&&value.graphActivationId===scope.activationId).at(-1):detail?.attempts.filter(value=>value.stepId===scope.nodeId).at(-1),node=detail?.run.executionPlan&&"planVersion" in detail.run.executionPlan?detail.run.executionPlan.nodes.find(value=>value.id===scope.nodeId):undefined;if(!detail||detail.run.engineVersion!=="2"||detail.run.workflowGeneration!==scope.workflowGeneration||!attempt||attempt.iteration!==scope.iteration||attempt.attempt!==scope.attempt||!node)throw new GraphNodeAuthorityRejected();assertRunExecutable(detail.run);assertRunExecutionPolicy(detail.run);assertFrozenAgentTeam(detail.run);if(node.blockType==="publish-github-pr"){
  const uncertainMessage="Managed pull-request publication could not be confirmed. Check the repository before taking another action.";
  const failPublication=async(failure:ReturnType<typeof managedPublicationFailure>,active:typeof attempt)=>{
   const code= failure.code==="provider_publish_ambiguous"?"provider_publish_ambiguous":
@@ -140,6 +143,7 @@ const adapter=agent && detail.run.connectionSnapshots[agent.connectionKey]?.adap
 const fileAuthority={runId:scope.runId,nodeId:scope.nodeId,generation:scope.workflowGeneration};
 const attachments=agent && database.dialect==="postgres" ? await runFileInputs(database as PostgresWorkflowDatabase,scope.runId,scope.nodeId) : [];
 const hasImages=attachments.some(file=>file.mode==="image");
+const advanceDelegation=(child:DelegatedExecution)=>advanceDelegatedTurn(env,storage,database,child,dependencies);
 try{
  inputText=appendDocumentContext(inputText||(hasImages?"Use the attached images.":""),attachments);
 }catch{
@@ -151,7 +155,7 @@ try{
  return{state:"failed" as const,safeMessage};
 }
 if(agent&&adapter==="codex-runner"&&(agentHasCodexIntegration(agent)||attachments.some(file=>file.mode==="original"))){
- const codexIntegration=workflowCodexIntegration({env,scope,inputText,detail,attempt,agent,attachments,storage,database,
+ const codexIntegration=workflowCodexIntegration({env,scope,inputText,detail,attempt,agent,attachments,storage,database,advanceDelegation,
   restrictions:node.blockType==="agent"&&(node.blockVersion===4||node.blockVersion===5)?node.config.toolRestrictions:undefined,
   vault:dependencies?.vault,nativeData:dependencies?.nativeData,repositoryCredential:dependencies?.repositoryCredential,
   fileService:dependencies?.fileService,recordToolResult:dependencies?.recordCodexToolResult,configuration:createWorkflowADTRuntimeConfiguration(composition.runtimeEnv),
@@ -159,10 +163,60 @@ if(agent&&adapter==="codex-runner"&&(agentHasCodexIntegration(agent)||attachment
  return executeDurableGraphNodeTurn({runId:scope.runId,nodeId:scope.nodeId,activationId:scope.activationId,inputText,storage,
   runtimes:composition.runtimes,resolveConnection:composition.resolveConnectionForRun,suspendedRunMs:dependencies?.suspendedRunMs,codexIntegration});
 }
-if(agent&&(hasImages&&["anthropic-messages","ollama-chat"].includes(adapter??"")||usesJournaledAgentProgression(adapter??"",agent,node.blockVersion,hasReadOnlyExecution(detail.run))))return executeJournaledWorkflowAgent({env,scope,inputText,detail,attempt,agent,fileInputAuthority:hasImages?fileAuthority:undefined,restrictions:node.blockType==="agent"&&(node.blockVersion===4||node.blockVersion===5)?node.config.toolRestrictions:undefined,storage,database,vault:dependencies?.vault,nativeData:dependencies?.nativeData,repositoryCredential:dependencies?.repositoryCredential,configuration:createWorkflowADTRuntimeConfiguration(composition.runtimeEnv),resolveConnection:composition.resolveConnectionForRun});const repositoryId=detail.run.repositoryContext?.repositoryId,vault=dependencies?.vault??new D1ProviderCredentialVault(database as ProviderCredentialVaultDatabase,providerCredentialVaultV1KeyResolver(env.WORKFLOW_PROVIDER_SECRET_ENCRYPTION_KEY));let authorizedMcpTools:import("./workflow-adapter.ts").AuthorizedMcpTool[]|undefined;if(agent?.tools?.some(tool=>typeof tool!=="string"&&tool.type==="mcp")){if(!repositoryId)throw new Error("mcp_repository_context_missing");throw new Error("agent_tool_runtime_unsupported")}let runtimeSecurity:import("./workflow-adapter.ts").AuthorizedRuntimeSecurity|undefined;if(agent?.securityProfileId){if(!repositoryId)throw new Error("security_repository_context_missing");runtimeSecurity=await resolveFrozenSecurityProfile(repositoryId,agent,detail.run.securityProfileSnapshots,vault)}return executeDurableGraphNodeTurn({runId:scope.runId,nodeId:scope.nodeId,activationId:scope.activationId,inputText,storage,runtimes:composition.runtimes,resolveConnection:composition.resolveConnectionForRun,authorizedMcpTools,runtimeSecurity,suspendedRunMs:dependencies?.suspendedRunMs,...(hasImages?{loadImages:async()=>{
+if(agent&&(hasImages&&["anthropic-messages","ollama-chat"].includes(adapter??"")||usesJournaledAgentProgression(adapter??"",agent,node.blockVersion,hasReadOnlyExecution(detail.run))))return executeJournaledWorkflowAgent({env,scope,inputText,detail,attempt,agent,advanceDelegation,fileInputAuthority:hasImages?fileAuthority:undefined,restrictions:node.blockType==="agent"&&(node.blockVersion===4||node.blockVersion===5)?node.config.toolRestrictions:undefined,storage,database,vault:dependencies?.vault,nativeData:dependencies?.nativeData,repositoryCredential:dependencies?.repositoryCredential,configuration:createWorkflowADTRuntimeConfiguration(composition.runtimeEnv),resolveConnection:composition.resolveConnectionForRun});const repositoryId=detail.run.repositoryContext?.repositoryId,vault=dependencies?.vault??new D1ProviderCredentialVault(database as ProviderCredentialVaultDatabase,providerCredentialVaultV1KeyResolver(env.WORKFLOW_PROVIDER_SECRET_ENCRYPTION_KEY));let authorizedMcpTools:import("./workflow-adapter.ts").AuthorizedMcpTool[]|undefined;if(agent?.tools?.some(tool=>typeof tool!=="string"&&tool.type==="mcp")){if(!repositoryId)throw new Error("mcp_repository_context_missing");throw new Error("agent_tool_runtime_unsupported")}let runtimeSecurity:import("./workflow-adapter.ts").AuthorizedRuntimeSecurity|undefined;if(agent?.securityProfileId){if(!repositoryId)throw new Error("security_repository_context_missing");runtimeSecurity=await resolveFrozenSecurityProfile(repositoryId,agent,detail.run.securityProfileSnapshots,vault)}return executeDurableGraphNodeTurn({runId:scope.runId,nodeId:scope.nodeId,activationId:scope.activationId,inputText,storage,runtimes:composition.runtimes,resolveConnection:composition.resolveConnectionForRun,authorizedMcpTools,runtimeSecurity,suspendedRunMs:dependencies?.suspendedRunMs,...(hasImages?{loadImages:async()=>{
  if(!dependencies?.fileImages)throw Object.assign(new Error("file_selection_unavailable"),{category:"connection_unavailable",safeMessage:"An admitted image could not be read from object storage."});
  try{return await dependencies.fileImages(fileAuthority)}catch{throw Object.assign(new Error("file_selection_unavailable"),{category:"connection_unavailable",safeMessage:"An admitted image could not be read from object storage."})}
 }}:{})})}
+
+
+async function advanceDelegatedTurn(env: WorkflowExecutionEnvironment, storage: D1WorkflowRunStorage,
+ database: WorkflowD1Database, child: DelegatedExecution, dependencies?: WorkflowNodeDependencies): Promise<void> {
+ const detail = await storage.getRun(child.run_id);
+ const attempt = detail?.attempts.find(item => item.stepId === child.node_id && item.iteration === 1 && item.attempt === 1);
+ if (!detail || !attempt || detail.run.workflowGeneration !== child.generation || detail.run.cancelRequestedAt ||
+   detail.run.failureCode || !["running","waiting_approval"].includes(detail.run.status) ||
+   !["pending","starting","waiting_provider"].includes(attempt.status)) return;
+ const {run} = detail, agent = run.agentSnapshots[child.agent_id];
+ if (!agent || run.agentRevisions[agent.id] !== child.agent_revision || attempt.agentId !== agent.id ||
+   attempt.connectionKey !== agent.connectionKey || database.dialect !== "postgres") throw new Error("agent_team_snapshot_invalid");
+ const plan = run.executionPlan;
+ const root = plan && "planVersion" in plan ? plan.nodes.find(node => node.id === child.root_node_id) : undefined;
+ if (root?.blockType !== "agent") throw new Error("agent_team_snapshot_invalid");
+ const scope = {runId:run.id,nodeId:child.node_id,activationId:child.node_id,workflowGeneration:child.generation,iteration:1,attempt:1};
+ const selected = child.file_refs ?? [];
+ const files = selected.length ? (await runFileInputs(database as PostgresWorkflowDatabase,run.id,child.root_node_id)).filter(file =>
+   selected.some(ref => ref.id === file.id && ref.versionId === file.versionId)) : [];
+ const rootTools = root.blockVersion === 4 || root.blockVersion === 5 ? root.config.toolRestrictions : undefined;
+ const restrictions = narrowedRunTools(run.executionOverrides?.find(override => override.nodeId === child.root_node_id)?.tools,rootTools);
+ let inputText = JSON.stringify({objective:child.objective,context:child.context});
+ try {
+   if (files.length !== selected.length) throw new Error("file_selection_unavailable");
+   inputText = appendDocumentContext(inputText,files);
+ } catch {
+   if (attempt.status === "pending") await storage.claimGraphNode(run.id,scope.nodeId,inputText,scope.activationId);
+   await storage.failStep(run.id,scope.nodeId,1,1,{category:"configuration_invalid",safeMessage:"The admitted delegated file context is unavailable or exceeds the input limit.",retryable:false});
+   return;
+ }
+ const composition = executionComposition(env,undefined,dependencies?.vault,undefined,dependencies?.runnerFetcher);
+ const restrictedSkills = root.blockVersion === 4 || root.blockVersion === 5 ? root.config.skillRestrictions?.allowlist : undefined;
+ const skillAllowlist = run.executionOverrides?.find(override => override.nodeId === child.root_node_id)?.skills?.allowlist;
+ const input = {env,scope,inputText,detail,attempt,agent,delegation:child,restrictions,
+   ...(files.some(file=>file.mode==="image")?{fileInputAuthority:{runId:run.id,nodeId:scope.nodeId,generation:child.generation}}:{}),
+   delegatedSkillAllowlist:restrictedSkills&&skillAllowlist?restrictedSkills.filter(id=>skillAllowlist.includes(id)):restrictedSkills??skillAllowlist,
+   storage,database,
+   advanceDelegation:(next:DelegatedExecution)=>advanceDelegatedTurn(env,storage,database,next,dependencies),
+   vault:dependencies?.vault,nativeData:dependencies?.nativeData,repositoryCredential:dependencies?.repositoryCredential,
+   configuration:createWorkflowADTRuntimeConfiguration(composition.runtimeEnv),resolveConnection:composition.resolveConnectionForRun};
+ if (run.connectionSnapshots[agent.connectionKey].adapter === "codex-runner") {
+   const integration = workflowCodexIntegration({...input,attachments:files,fileService:dependencies?.fileService,
+     recordToolResult:dependencies?.recordCodexToolResult});
+   await executeDurableGraphNodeTurn({runId:run.id,nodeId:scope.nodeId,activationId:scope.activationId,inputText,storage,
+     runtimes:composition.runtimes,resolveConnection:composition.resolveConnectionForRun,
+     suspendedRunMs:dependencies?.suspendedRunMs,codexIntegration:integration});
+ } else {
+   await executeJournaledWorkflowAgent(input);
+ }
+}
 
 const MAX_LANGGRAPH_RECOVERY_FAILURES=6,MAX_LANGGRAPH_TRANSPORT_TURNS=32_768;
 const recoveryDelay=(failure:number)=>[1_000,2_000,5_000,10_000,30_000,30_000][Math.min(failure-1,5)];

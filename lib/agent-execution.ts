@@ -1,3 +1,5 @@
+import { PLAN_TOOL } from "../adt-runtime/src/agent-team-contract.ts";
+import { teamTool } from "../adt-runtime/src/agent-team-contract.ts";
 import type { CodexInvocationIdentity } from "../codex-runner/src/agent-resources-contract.ts";
 import type { SkillUsage } from "../adt-runtime/src/skill-contract.ts";
 import { recordedPostgresFailureCause, type ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
@@ -9,11 +11,11 @@ import {AgentJournal,agentDigest,type ToolInvocation} from "./agent-journal.ts";
 import {approvalPolicySchema,blockToolsSchema,conversationSchema,evaluateToolPolicy,isAgentToolAllowed,modelProgressResultSchema,narrowLimits,validateToolArguments,type ApprovalPolicy,type Conversation,type ModelProgress,type ToolProposal} from "../adt-runtime/src/agent-contract.ts";
 import type {AgentDefinitionV1} from "./workflow-definitions.ts";
 export type AgentTool={key:string;alias:string;description:string;schema:Record<string,unknown>;target:string;policy:ApprovalPolicy;frozen:unknown};
-export type AgentExecutionDependencies={journal:AgentJournal;id:string;runId:string;generation:number;nodeId:string;activationId:string;iteration:number;attempt:number;agent:AgentDefinitionV1;provider:ModelProgress["provider"]|"codex-runner";model:string;input:string;initialSkills?:SkillUsage[];configuration?:Record<string,string>;timeoutMs:number;presentation?:boolean;restrictions?:unknown;tools:AgentTool[];initialize:boolean;admissionAuthority?:(tool:AgentTool)=>McpAdmissionAuthority|undefined;progress?:(request:ModelProgress)=>Promise<unknown>;externalProposal?:ToolProposal;codexInvocation?:CodexInvocationIdentity;beforeAdmission?:()=>Promise<void>;recordToolResult?:AgentJournal["finish"];authorize:(tool:AgentTool,call:ToolProposal)=>Promise<ApprovalPolicy[]>;security:(conversation:Conversation,call:ToolProposal,identity:string)=>Promise<unknown>;execute:(tool:AgentTool,call:ToolInvocation,admissionId:string)=>Promise<unknown>};
+export type AgentExecutionDependencies={journal:AgentJournal;id:string;runId:string;generation:number;nodeId:string;activationId:string;iteration:number;attempt:number;agent:AgentDefinitionV1;provider:ModelProgress["provider"]|"codex-runner";model:string;input:string;initialSkills?:SkillUsage[];configuration?:Record<string,string>;timeoutMs:number;presentation?:boolean;restrictions?:unknown;tools:AgentTool[];initialize:boolean;internal?:(call:ToolInvocation)=>Promise<unknown>;admissionAuthority?:(tool:AgentTool)=>McpAdmissionAuthority|undefined;progress?:(request:ModelProgress)=>Promise<unknown>;externalProposal?:ToolProposal;codexInvocation?:CodexInvocationIdentity;beforeAdmission?:()=>Promise<void>;recordToolResult?:AgentJournal["finish"];authorize:(tool:AgentTool,call:ToolProposal)=>Promise<ApprovalPolicy[]>;security:(conversation:Conversation,call:ToolProposal,identity:string)=>Promise<unknown>;execute:(tool:AgentTool,call:ToolInvocation,admissionId:string)=>Promise<unknown>};
 export type AgentProgressOutcome={state:"pending";waiting?:boolean}|{state:"tool_result";text:string;success:boolean}|{state:"completed";outputText:string}|{state:"failed";failure:JournaledAgentFailure};
 const denial=(reason:ToolDiagnosticCode)=>({ok:false,denied:true,code:reason});
 export async function progressDurableAgent(input:AgentExecutionDependencies):Promise<AgentProgressOutcome>{
- const {journal,id}=input,restrictions=blockToolsSchema.parse(input.restrictions??{}),limits=narrowLimits(input.agent.executionLimits,restrictions.limits),tools=input.tools.filter(tool=>isAgentToolAllowed(tool.key,restrictions.allowlist));
+ const {journal,id}=input,restrictions=blockToolsSchema.parse(input.restrictions??{}),limits=narrowLimits(input.agent.executionLimits,restrictions.limits),tools=input.tools.filter(tool=>teamTool(tool.key)||isAgentToolAllowed(tool.key,restrictions.allowlist));
  if(restrictions.allowlist?.some(key=>!input.tools.some(tool=>tool.key===key)))throw Error("workflow_tool_expansion");
  let c=await journal.get(id);
  if(!c){if(!input.initialize)throw Error("historical_agent_requires_cutover");c=await journal.create({id,runId:input.runId,generation:input.generation,nodeId:input.nodeId,activationId:input.activationId,iteration:input.iteration,attempt:input.attempt,provider:input.provider,model:input.model,input:input.input,toolResultBytes:limits.toolResultBytes})}
@@ -98,6 +100,12 @@ export async function progressDurableAgent(input:AgentExecutionDependencies):Pro
  if(!call){const history=conversation(),last=history.at(-1);if(last?.role!=="assistant"||!last.calls.length)throw Error("agent_continuation_invalid");const current=calls.filter(item=>item.turn===c!.model_turns);if(current.some(item=>item.result_json===null))return fail("A completed tool result is unavailable; the Agent did not continue.");const turns=current.map(item=>({role:"tool" as const,callId:item.provider_call_id,name:item.alias,text:item.result_json!,...(item.state==="denied"?{denied:true}:{})}));if(await journal.transition(c,c.state,"ready",[...history,...turns]))await journal.event(id,"resume");return pending()}
  if(call.state==="cancelled")return fail("The uncertain tool invocation was terminated. Its external outcome is unconfirmed.","provider_start_ambiguous",undefined,"tool_outcome_unknown",undefined,"unknown");
  if(call.state==="admitted"){
+  if (teamTool(call.tool_key) && input.internal) {
+   await input.beforeAdmission?.();
+   const result = await input.internal(call);
+   if (result !== undefined) await (input.recordToolResult ?? journal.finish.bind(journal))(call,call.admission_id!,result);
+   return pending();
+  }
   await journal.markUnknown(call,"execution_deadline",true);
   return pending((await journal.call(call.id))?.state==="unknown")
  }
@@ -122,9 +130,9 @@ export async function progressDurableAgent(input:AgentExecutionDependencies):Pro
   catch(error){if(input.externalProposal)return deny("tool_arguments_or_configuration_invalid");throw error}
   const policies=[tool.policy,...await input.authorize(tool,proposal)];
   await journal.event(id,"validation",call.id,{outcome:"allow"});
-  const decision=evaluateToolPolicy(policies,proposal.arguments,input.agent.toolApproval==="approval"||restrictions.requireApproval?.includes(tool.key));
+  const decision=evaluateToolPolicy(policies,proposal.arguments,tool.key!==PLAN_TOOL&&(input.agent.toolApproval==="approval"||restrictions.requireApproval?.includes(tool.key)));
   if(decision==="deny")return deny("policy_denied");
-  const security=await input.security(conversation(),proposal,call.id);if(!security||typeof security!=="object"||!("outcome" in security)||!["allow","not_configured"].includes(String(security.outcome)))throw Error("security_evidence_invalid");const evidence={...security,approvalDecision:decision,policies};
+  const security=tool.key===PLAN_TOOL?{outcome:"not_configured"}:await input.security(conversation(),proposal,call.id);if(!security||typeof security!=="object"||!("outcome" in security)||!["allow","not_configured"].includes(String(security.outcome)))throw Error("security_evidence_invalid");const evidence={...security,approvalDecision:decision,policies};
   await journal.event(id,"security_decision",call.id,{outcome:security.outcome,approvalDecision:decision});
   if(call.state==="proposed"){if(!await journal.setCall(call,"proposed","validated",undefined,evidence))return pending();call=(await journal.call(call.id))!}
   const approval=await journal.approval(call);
@@ -145,6 +153,7 @@ export async function progressDurableAgent(input:AgentExecutionDependencies):Pro
   const approvalDeadline=approval?Math.min(approval.expires_at,approval.created_at+Math.min(...policies.map(policy=>policy.expirySeconds))*1000):undefined;
   await input.beforeAdmission?.();
   const admissionId=await journal.admit(c,call,limits.toolExecutions,approvalDeadline,input.admissionAuthority?.(tool),approval);if(!admissionId)return pending();await journal.event(id,"execution_admitted",call.id,{admissionId});call=(await journal.call(call.id))!;if(call.state!=="admitted"||call.admission_id!==admissionId)return pending();
+  if (teamTool(tool.key)) return pending();
   const finish=input.recordToolResult??journal.finish.bind(journal);
   let externalReturned=false;
   try{const result=await input.execute(tool,call,admissionId);externalReturned=true;

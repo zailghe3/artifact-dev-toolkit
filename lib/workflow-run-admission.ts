@@ -1,3 +1,6 @@
+import { validateProviderModelCompatibility } from "./provider-connection-types.ts";
+import { assertFrozenAgentTeam, resolveAgentTeam } from "./agent-team-admission.ts";
+import { validateAgentForConnection } from "./workflow-definitions.ts";
 import type { NodeSkillSelection } from "../adt-runtime/src/skill-contract.ts";
 import { freezeRunSkills, sameSkillSelections, skillSelections } from "./skill-admission.ts";
 import { createSkillRepository } from "./skill-repository.ts";
@@ -57,7 +60,7 @@ export async function resolveWorkflowRunSnapshot(access: RepositoryAccessContext
   const composed = composeVersionedWorkflowV2(versioned, allWorkflows), definition = composed.workflow;
   const versions = single ? [single] : await Promise.all([...new Set(workflowAgentReferences(definition))].map(agentId => repo.getAgent(agentId)));
   if (versions.some(item => !item)) throw new Error("missing_agent");
-  const agents = versions.map(item => item!);
+  const { agents, specialists } = await resolveAgentTeam(versions.map(item => item!), id => repo.getTeamAgent ? repo.getTeamAgent(id) : repo.getAgent(id));
   const agentSnapshots = Object.fromEntries(agents.map(item => [item.definition.id, item.definition]));
   const policySources = { workflowId: versioned.definition.id, semanticWorkflowSnapshot: versioned.definition,
     compositionSnapshot: composed.composition, agentSnapshots };
@@ -71,8 +74,17 @@ export async function resolveWorkflowRunSnapshot(access: RepositoryAccessContext
   const plan = await validateWorkflowRunAdmissionSources(definition, Object.values(agentSnapshots), identities, new Set(available.map(item => item.key)),
     new Set((catalog?.environments ?? []).filter(item => item.enabled && item.ready && item.managedRepository === true).map(item => item.key)), Boolean(policy));
   const validated = await Promise.all(agents.map(async item => {
-    const descriptor = available.find(connection => connection.key === item.definition.connectionKey)!;
-    let agent = validateAgentConnectionOptions(item.definition, descriptor);
+    const descriptor = available.find(connection => connection.key === item.definition.connectionKey);
+    if (!descriptor) throw new Error(`connection_unavailable:${item.definition.connectionKey}`);
+    if (specialists.has(item.definition.id) && !["openai-agents", "anthropic-messages", "ollama-chat", "codex-runner"].includes(descriptor.adapter))
+      throw new Error(`agent_team_provider_incompatible:${item.definition.id}`);
+    let agent = specialists.has(item.definition.id) ? validateAgentForConnection(item.definition, descriptor)
+      : validateAgentConnectionOptions(item.definition, descriptor);
+    if (specialists.has(agent.id)) validateProviderModelCompatibility(descriptor.adapter,descriptor.defaultModel,agent.adapterOptions,true,
+      Boolean(agent.tools?.length || agent.skills?.length || agent.team || agent.planning));
+    if (specialists.has(agent.id) && descriptor.adapter === "codex-runner" &&
+      (agent.adapterOptions as {continueFrom?:unknown}).continueFrom)
+      throw new Error(`agent_team_provider_incompatible:${agent.id}`);
     if (agent.prompt.source === "artifact") {
       const resolved = await service.getArtifactWithRevision(access, agent.prompt.artifactId);
       if (!resolved) throw new Error("prompt_not_found");
@@ -107,6 +119,7 @@ export async function resolveWorkflowRunSnapshot(access: RepositoryAccessContext
   const skillSnapshot = await freezeRunSkills(run, selections, target.kind === "agent", service.createSkillRepository(access));
   if (skillSnapshot) run.skillSnapshot = skillSnapshot;
   assertRunExecutionPolicy(run);
+  assertFrozenAgentTeam(run);
   return run;
 }
 

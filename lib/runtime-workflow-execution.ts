@@ -1,3 +1,5 @@
+import { delegatedStep } from "../adt-runtime/src/agent-team-contract.ts";
+import { stopOrphanedDelegations } from "./agent-team-recovery.ts";
 import { isRepositoryBrokerError, managementEvidenceSchema, RepositoryBrokerError } from "../adt-runtime/src/runtime-control-contract.ts";
 import { executionFailureEvidenceSchema, type CheckpointGatewayOperation } from "../adt-runtime/src/provider-execution.ts";
 import { parseWorkflowOrchestrationDiagnostic, serializeWorkflowOrchestrationDiagnostic,
@@ -144,8 +146,14 @@ export function createWorkflowCoordinator(options: WorkflowExecutionOptions) {
       const outcome = await cancelRuntimeWorkflow(options.env, detail, storage, options.vaultFor(database, run.repositoryContext.repositoryId), options.runnerFetcher);
       return outcome === "cancellation_pending" ? 5_000 : 0;
     }
+    if (detail.attempts.some(attempt=>delegatedStep(attempt.stepId)) && run.repositoryContext) {
+      const settled = await stopOrphanedDelegations(database,detail,(attempts)=>cancelRuntimeWorkflow(options.env,
+        {...detail,attempts},storage,options.vaultFor(database,run.repositoryContext!.repositoryId),options.runnerFetcher,true));
+      if (!settled) return pendingDelay;
+    }
     const suspended = await approvals.suspendedMs(run.id) + await journal.suspendedMs(run.id);
     if (Date.now() - Date.parse(run.createdAt) - suspended > MAX_WORKFLOW_RUN_MS) {
+      await journal.cancelPending(run.id);
       await storage.failRun(run.id, "provider_timeout", "The workflow run exceeded its time limit.");
       if(run.repositoryContext)await cancelRuntimeWorkflow(options.env,detail,storage,
         options.vaultFor(database,run.repositoryContext.repositoryId),options.runnerFetcher,true);

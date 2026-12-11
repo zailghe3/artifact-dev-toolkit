@@ -1,3 +1,4 @@
+import { TEAM_EXECUTION_VERSION } from "../adt-runtime/src/agent-team-contract.ts";
 import { CODEX_INTEGRATION_VERSION, requiresCodexIntegration } from "./codex-integration-admission.ts";
 import { SKILL_EXECUTION_VERSION } from "../adt-runtime/src/skill-contract.ts";
 import { EVALUATOR_VERSION, usesDeterministicConditions } from "../adt-runtime/src/workflow-condition.ts";
@@ -64,6 +65,7 @@ export async function getWorkflowRunStorage(repositoryId:number){
   writing?:{id:string;proposal:import("../adt-runtime/src/writing-contract.ts").WritingProposal},gitReferences?:GitReferences,
   historicalGitReferences?:GitReference[],implementation?:ImplementationRequest,verification?:VerificationAdmission,files?:import("../adt-runtime/src/file-contract.ts").AttachmentSelection[],fileContextAcknowledged?:true,advisorShortcut?:true)=>runtimeControl<T>(config,{operation:"runs.launch",repositoryId,
     ...(requiresCodexIntegration(run,[...(files??[]),...(conversation?.files??[])])?{codexIntegrationVersion:CODEX_INTEGRATION_VERSION}:{}),
+    ...(Object.values(run.agentSnapshots).some(agent=>agent.team||agent.planning)?{teamVersion:TEAM_EXECUTION_VERSION}:{}),
     ...(run.skillSnapshot ? { skillVersion: SKILL_EXECUTION_VERSION } : {}),
   snapshot:run as unknown as Record<string,unknown>,conversation,advisorShortcut,initiatorId,writing,implementation,verification,files,fileContextAcknowledged,gitReferences,historicalGitReferences,publicationAuthorities:await signManagedRepositoryAuthorities(run,env.SESSION_SECRET),
   ...(run.executionPlan && "planVersion" in run.executionPlan && (usesAdvisorBlocks(run.executionPlan) || run.semanticWorkflowSnapshot?.knowledgeQuery)

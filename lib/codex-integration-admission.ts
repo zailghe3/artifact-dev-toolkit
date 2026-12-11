@@ -3,7 +3,7 @@ import type { WorkflowRun } from "./workflow-storage.ts";
 export const CODEX_INTEGRATION_VERSION = 1;
 
 export function agentHasCodexIntegration(agent: WorkflowRun["agentSnapshots"][string]) {
-  return Boolean(agent.tools?.length || agent.skills?.length || agent.securityProfileId ||
+  return Boolean(agent.tools?.length || agent.skills?.length || agent.securityProfileId || agent.team || agent.planning ||
     (agent.adapterOptions as { collectDeliverables?: boolean } | undefined)?.collectDeliverables);
 }
 

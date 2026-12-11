@@ -1,3 +1,5 @@
+import { effectiveTeam } from "./agent-team-admission.ts";
+import { agentTeamSchema, delegationRestrictionsSchema } from "../adt-runtime/src/agent-team-contract.ts";
 import { SKILL_TOOL, skillGrantsSchema, skillRestrictionsSchema } from "../adt-runtime/src/skill-contract.ts";
 import { SkillError } from "./skill-package.ts";
 import { assertInitialSkillPolicy, blockSkillToolRestrictions, effectiveSkillGrants } from "./skill-admission.ts";
@@ -26,7 +28,7 @@ export const agentToolSchema=z.union([z.enum(["artifact_search",...NATIVE_ADT_TO
 const agentBase={id,name:z.string().trim().min(1).max(120),description:z.string().max(2000),status:z.literal("draft"),connectionKey:id,executionPolicy:executionPolicySchema.optional(),securityProfileId:id.optional(),tools:z.array(agentToolSchema).max(129).superRefine((tools,ctx)=>{const keys=tools.map(tool=>typeof tool==="string"?tool:tool.type==="builtin"?tool.name:`mcp:${tool.serverId}:${tool.toolName}`);if(new Set(keys).size!==keys.length)ctx.addIssue({code:"custom",message:"Tool grants must be unique."})}).optional(),toolApproval:z.enum(["risk_based","approval"]).optional(),executionLimits:executionLimitsSchema.partial().optional(),adapterOptions:z.unknown().optional()};
 const {securityProfileId:_securityProfileId,executionPolicy:_executionPolicy,...historicalAgentBase}=agentBase;void _securityProfileId;void _executionPolicy;
 export const historicalAgentDefinitionV1Schema=z.object({schemaVersion:z.literal(1),...historicalAgentBase,masterPrompt:z.string().min(1).max(AGENT_MASTER_PROMPT_MAX_LENGTH)}).strict();
-const agentV2Schema=z.object({schemaVersion:z.literal(2),...agentBase,skills:skillGrantsSchema.optional(),prompt:z.discriminatedUnion("source",[
+const agentV2Schema=z.object({schemaVersion:z.literal(2),...agentBase,team:agentTeamSchema.optional(),planning:z.boolean().optional(),skills:skillGrantsSchema.optional(),prompt:z.discriminatedUnion("source",[
   z.object({source:z.literal("custom"),text:z.string().min(1).max(AGENT_MASTER_PROMPT_MAX_LENGTH)}).strict(),
   z.object({source:z.literal("artifact"),artifactId:id}).strict(),
 ])}).strict();
@@ -39,6 +41,7 @@ export const persistedAgentDefinitionSchema=agentV2Schema.superRefine((value, co
     }
   };
   visit(value.adapterOptions, ["adapterOptions"]);
+  if (value.team?.members.includes(value.id)) context.addIssue({code:"custom",path:["team","members"],message:"An Agent cannot delegate to itself."});
 });
 export type PersistedAgentDefinition=z.infer<typeof persistedAgentDefinitionSchema>;
 export const hydrateAgentDefinition=(value:PersistedAgentDefinition)=>({...value,masterPrompt:value.prompt.source==="custom"?value.prompt.text:""});
@@ -179,7 +182,7 @@ const genericPlanNode=z.union([
  z.object({id,blockType:z.literal("agent"),blockVersion:z.literal(5),config:agentBlockV5ConfigSchema}).strict(),
  z.object({id,blockType:z.literal("condition"),blockVersion:z.literal(2),config:conditionV2ConfigSchema}).strict(),
  z.object({id,blockType:z.literal("select-output"),blockVersion:z.literal(1),config:selectOutputConfigSchema}).strict(),
- z.object({id,blockType:z.literal("agent"),blockVersion:z.literal(4),config:z.object({agentId:id,context:z.object({publishOutput:z.boolean(),includeRunInput:z.boolean(),includeFiles:z.boolean().optional(),includeNodeOutputs:z.array(id).max(16)}).strict().optional(),conversation:z.object({sourceNodeId:id}).strict().optional(),toolRestrictions:blockToolsSchema.optional(),skillRestrictions:skillRestrictionsSchema.optional(),responseVisibility:responseVisibilitySchema.optional(),executionOverrides:executionOverrideEligibilitySchema.optional()}).strict()}).strict(),
+ z.object({id,blockType:z.literal("agent"),blockVersion:z.literal(4),config:z.object({agentId:id,context:z.object({publishOutput:z.boolean(),includeRunInput:z.boolean(),includeFiles:z.boolean().optional(),includeNodeOutputs:z.array(id).max(16)}).strict().optional(),conversation:z.object({sourceNodeId:id}).strict().optional(),toolRestrictions:blockToolsSchema.optional(),skillRestrictions:skillRestrictionsSchema.optional(),delegationRestrictions:delegationRestrictionsSchema.optional(),responseVisibility:responseVisibilitySchema.optional(),executionOverrides:executionOverrideEligibilitySchema.optional()}).strict()}).strict(),
  z.object({id,blockType:z.literal("agent"),blockVersion:z.literal(1),config:z.object({agentId:id}).strict()}).strict(),
  z.object({id,blockType:z.literal("agent"),blockVersion:z.literal(2),config:z.object({agentId:id,context:z.object({publishOutput:z.boolean(),includeRunInput:z.boolean(),includeFiles:z.boolean().optional(),includeNodeOutputs:z.array(id).max(16)}).strict().optional()}).strict()}).strict(),
  z.object({id,blockType:z.literal("agent"),blockVersion:z.literal(3),config:z.object({agentId:id,context:z.object({publishOutput:z.boolean(),includeRunInput:z.boolean(),includeFiles:z.boolean().optional(),includeNodeOutputs:z.array(id).max(16)}).strict().optional(),conversation:z.object({sourceNodeId:id}).strict().optional()}).strict()}).strict(),
@@ -210,6 +213,7 @@ type AgentConnection={adapter:string;defaultModel?:string;capabilities?:{agentTo
 export function validateAgentConnectionOptions(agent:AgentDefinitionV1,connection:AgentConnection){
   const definition=validateAgentAdapterOptions(agent,connection.adapter);
   if(definition.tools?.length&&connection.capabilities?.agentTools!==true)throw new Error("agent_tool_runtime_unsupported");
+  if ((definition.team || definition.planning) && !supportsAgentSkills(connection.adapter)) throw new Error("agent_team_provider_incompatible");
   if(definition.securityProfileId&&connection.capabilities?.runtimeSecurity!==true)throw new Error("agent_runtime_security_unsupported");
   return definition;
 }
@@ -217,7 +221,7 @@ export function validateAgentForConnection(agent:AgentDefinitionV1,connection:Ag
   const definition=validateAgentConnectionOptions(agent,connection);
   if (definition.skills?.length && !supportsAgentSkills(connection.adapter)) throw new SkillError("skill_unsupported");
   assertInitialSkillPolicy(definition, definition.skills?.some(skill => connection.adapter === "codex-runner" || skill.mandatory) ?? false);
-  validateProviderModelCompatibility(connection.adapter,connection.defaultModel,definition.adapterOptions,usesJournaledAgentProgression(connection.adapter,definition),Boolean(definition.tools?.length || definition.skills?.length));
+  validateProviderModelCompatibility(connection.adapter,connection.defaultModel,definition.adapterOptions,usesJournaledAgentProgression(connection.adapter,definition),Boolean(definition.tools?.length || definition.skills?.length || definition.team || definition.planning));
   return definition;
 }
 export const hasArtifactSearchGrant=(tools:AgentDefinitionV1["tools"])=>tools?.some(tool=>tool==="artifact_search"||(typeof tool!=="string"&&tool.type==="builtin"&&tool.name==="artifact_search"))===true;
@@ -320,10 +324,11 @@ export function validateWorkflowAgentModels(plan:GenericWorkflowExecutionPlan,ag
     if(!connection)throw new Error(`connection_unavailable:${agent.connectionKey}`);
     const allowlist=(node.blockVersion===4||node.blockVersion===5)?node.config.toolRestrictions?.allowlist:undefined;
     const definition=validateAgentConnectionOptions(agent,connection);
+    effectiveTeam(definition,node.blockVersion>=4&&"delegationRestrictions" in node.config?node.config.delegationRestrictions:undefined);
     const skills=effectiveSkillGrants(definition.skills ?? [], node);
     assertInitialSkillPolicy(definition, skills.some(skill => connection.adapter === "codex-runner" || skill.mandatory), blockSkillToolRestrictions(node));
     const hasTools=definition.tools?.some(tool=>isAgentToolAllowed(grantKey(tool),allowlist))===true;
-    validateProviderModelCompatibility(connection.adapter,connection.defaultModel,definition.adapterOptions,usesJournaledAgentProgression(connection.adapter,definition,node.blockVersion,readOnly),hasTools || skills.length > 0 && isAgentToolAllowed(SKILL_TOOL,allowlist));
+    validateProviderModelCompatibility(connection.adapter,connection.defaultModel,definition.adapterOptions,usesJournaledAgentProgression(connection.adapter,definition,node.blockVersion,readOnly),hasTools || Boolean(definition.team || definition.planning) || skills.length > 0 && isAgentToolAllowed(SKILL_TOOL,allowlist));
   }
 }
 

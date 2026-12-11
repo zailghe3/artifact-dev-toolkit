@@ -27,6 +27,7 @@ type ConversationRow = {
 };
 type TurnHead = { id: string; ordinal: number; conversation_id: string; run_id: string; workflow_generation: number; status: RunStatus; context_json: string };
 type TurnRow = TurnHead & {
+  agent_orchestration: boolean;
   message: string; created_at: string; target_name: string; definition_digest: string; previous_definition_digest: string | null;
   failure_message: string | null; agent_failure_json: string | null; failure_diagnostics_json: string | null; final_output: string | null; final_external_url: string | null; interactive: boolean; execution_overrides: string | null;
 };
@@ -427,6 +428,8 @@ export class ConversationStore {
         EXISTS (SELECT 1 FROM json_array_elements(r.execution_plan_json->'nodes') node
           WHERE node->>'blockType' IN ('human-decision','human-input','human-edit','display-output','approval')
             OR node->>'blockType'='agent' AND node->'config'->>'responseVisibility'='visible') AS interactive,
+        EXISTS (SELECT 1 FROM json_each(r.agent_snapshots_json) a
+          WHERE a.value->'team' IS NOT NULL OR a.value->>'planning'='true') AS agent_orchestration,
         CASE WHEN t.conversation_id=? AND t.ordinal=? THEN COALESCE(original.definition_digest,p.definition_digest)
           ELSE p.definition_digest END AS previous_definition_digest
         FROM timeline t JOIN workflow_runs r ON r.id=t.run_id LEFT JOIN timeline p ON p.ordinal=t.ordinal-1
@@ -442,9 +445,13 @@ export class ConversationStore {
     // When this page includes the head, its query has the same status as the returned turn.
     const currentHead = head && (page.results.find(row => row.id === head.id) ?? head);
     const localHead = currentHead?.conversation_id === id && before === undefined ? currentHead : undefined;
-    const [failed, approval] = await Promise.all([
+    const [failed, approval, pendingToolReview] = await Promise.all([
       localHead?.status === "failed" ? storage.getRun(localHead.run_id) : undefined,
       localHead?.status === "waiting_approval" ? new D1WorkflowApprovalStore(this.db).active(localHead.run_id) : undefined,
+      localHead && ["running","waiting_approval"].includes(localHead.status) ? this.db.prepare(`SELECT 1 FROM agent_tool_approvals a
+        JOIN agent_tool_invocations i ON i.id=a.invocation_id JOIN agent_continuations c ON c.id=i.continuation_id
+        WHERE c.run_id=? AND c.generation=? AND c.state='waiting' AND i.state='waiting' AND a.status='pending' AND a.expires_at>? LIMIT 1`)
+        .bind(localHead.run_id,localHead.workflow_generation,Date.now()).first() : undefined,
     ]);
     const selected = page.results.slice(0, TURNS_PER_PAGE).reverse();
     const turns = await Promise.all(selected.map(async row => {
@@ -459,7 +466,7 @@ export class ConversationStore {
       ]);
       const hasDisplayedTerminal = content?.items.some(item => item.kind === "display" && item.section.terminal);
       return { id: row.id, ordinal: row.ordinal, ...(deliverables.length?{deliverables}:{}),
-        ...(collectionFailure?{collectionFailed:true as const}:{}), message: row.message, runId: row.run_id, status: row.status,
+        ...(collectionFailure?{collectionFailed:true as const}:{}),...(row.agent_orchestration?{agentOrchestration:true as const}:{}), message: row.message, runId: row.run_id, status: row.status,
         generation: row.workflow_generation, createdAt: row.created_at, targetName: row.target_name, inherited: row.conversation_id !== id,
         definitionChanged: Boolean(row.previous_definition_digest && row.previous_definition_digest !== row.definition_digest),
         summaryUsed, summaryLimited: context.version !== 1 && summaryUsed && context.summary?.detailsOmitted,
@@ -482,7 +489,7 @@ export class ConversationStore {
         point: { id: conversation.source_turn_id!, generation: conversation.source_generation! }, sourceAvailable: Boolean(sourceAvailable) } } : {}),
       alternatives: alternatives.results,
       approval: approval?.status === "pending" ? { requestId: approval.requestId, message: approval.message, reviewText: approval.reviewText } : undefined,
-      awaitingToolReview: currentHead?.status === "waiting_approval" && !approval && !turns.find(turn => turn.id === currentHead.id)?.content?.active,
+      awaitingToolReview: Boolean(pendingToolReview) || currentHead?.status === "waiting_approval" && !approval && !turns.find(turn => turn.id === currentHead.id)?.content?.active,
     };
   }
 

@@ -145,3 +145,11 @@ export function skillsForNode(run: SkillRun, nodeId: string) {
   return { catalogue: effectiveSkillGrants(catalogues && Object.hasOwn(catalogues, node.config.agentId) ? catalogues[node.config.agentId] : [], node, selection),
     selected: selection?.selected.map(skill => skill.id) ?? [] };
 }
+
+/** The specialist owns its catalogue. An enclosing explicit restriction can only intersect it. */
+export function skillsForDelegation(run: Pick<WorkflowRun,"skillSnapshot">, agentId: string, allowlist?: string[]) {
+  const frozen = run.skillSnapshot?.catalogues[agentId] ?? [];
+  const catalogue = allowlist === undefined ? frozen : frozen.filter(skill=>allowlist.includes(skill.id));
+  if (frozen.some(skill=>skill.mandatory&&!catalogue.includes(skill))) throw new SkillError("skill_configuration");
+  return {catalogue, selected:[] as string[]};
+}

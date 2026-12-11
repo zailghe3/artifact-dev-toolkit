@@ -1,7 +1,10 @@
+import { runFileInputs } from "./file-execution.ts";
+import { orchestrationTools, progressTeamTool, teamBudget, type DelegatedExecution } from "./agent-team-execution.ts";
+import { DELEGATION_TOOL, PLAN_TOOL, teamTool } from "../adt-runtime/src/agent-team-contract.ts";
 import type { CodexInvocationIdentity } from "../codex-runner/src/agent-resources-contract.ts";
 import { executeSkillRead, loadInitialSkills, skillInvocationProvenance, skillPreloads, skillTool, SKILL_TOOL } from "./skill-execution.ts";
 import { skillInitialPolicyMessages } from "../adt-runtime/src/skill-contract.ts";
-import { assertInitialSkillPolicy, skillsForNode } from "./skill-admission.ts";
+import { assertInitialSkillPolicy, skillsForDelegation, skillsForNode } from "./skill-admission.ts";
 import { GitHubSkillRepository } from "./skill-repository.ts";
 import { SkillError } from "./skill-package.ts";
 import { agentOutputFailure, InvalidWorkflowAgentPlan, withAgentOutputInstructions, workflowAgentOutput } from "./workflow-agent-output.ts";
@@ -35,9 +38,9 @@ import {GitHubArtifactRepository} from "./artifact-repository.ts";
 import {boundedArtifactSearch} from "./artifact-search-tool.ts";
 import {createGitHubAppJwt,mintInstallationToken,type RepositoryCredential} from "./github-app.ts";
 import type {RepositoryAccessContext} from "./repository-authorization.ts";
-import {blockToolsSchema,grantKey,narrowLimits,type ModelProgress} from "../adt-runtime/src/agent-contract.ts";
+import {blockToolsSchema,grantKey,type ModelProgress} from "../adt-runtime/src/agent-contract.ts";
 
-type WorkflowAgentContext = {env:import("./workflow-worker-runtime.ts").WorkflowExecutionEnvironment;scope:GraphNodeAuthorityScope;inputText:string;fileInputAuthority?:import("../adt-runtime/src/file-contract.ts").RunFileAuthority;detail:RunDetail;attempt:StepAttempt;agent:AgentDefinitionV1;restrictions?:unknown;storage:WorkflowRunStorage;configuration:ADTRuntimeConfiguration;vault?:D1ProviderCredentialVault;nativeData?:NativeAdtDataAccess;database?:WorkflowD1Database;repositoryCredential?:(context:RunRepositoryContext)=>Promise<RepositoryCredential>;skillRepository?:Pick<GitHubSkillRepository,"manifest"|"resource">;toolRepository?:Pick<import("./tool-definition-repository.ts").ToolDefinitionRepository,"get">;runtime?:Pick<RemoteOpenAIAgentsRuntime,"agentOperation">;resolveConnection:(key:string,snapshot?:ConnectionDescriptor)=>Promise<ResolvedConnection>};
+export type WorkflowAgentContext = {env:import("./workflow-worker-runtime.ts").WorkflowExecutionEnvironment;scope:GraphNodeAuthorityScope;inputText:string;fileInputAuthority?:import("../adt-runtime/src/file-contract.ts").RunFileAuthority;detail:RunDetail;attempt:StepAttempt;agent:AgentDefinitionV1;restrictions?:unknown;delegation?:DelegatedExecution;delegatedSkillAllowlist?:string[];advanceDelegation?:(child:DelegatedExecution)=>Promise<void>;storage:WorkflowRunStorage;configuration:ADTRuntimeConfiguration;vault?:D1ProviderCredentialVault;nativeData?:NativeAdtDataAccess;database?:WorkflowD1Database;repositoryCredential?:(context:RunRepositoryContext)=>Promise<RepositoryCredential>;skillRepository?:Pick<GitHubSkillRepository,"manifest"|"resource">;toolRepository?:Pick<import("./tool-definition-repository.ts").ToolDefinitionRepository,"get">;runtime?:Pick<RemoteOpenAIAgentsRuntime,"agentOperation">;resolveConnection:(key:string,snapshot?:ConnectionDescriptor)=>Promise<ResolvedConnection>};
 export async function executeJournaledWorkflowAgent(input:WorkflowAgentContext){
  const {env,scope,storage,agent:baseAgent}=input,values=env as unknown as Record<string,string>,database=input.database??env.AUTH_SESSIONS_DB as unknown as WorkflowD1Database,detail=input.detail;
  const repositoryId=detail.run.repositoryContext?.repositoryId;
@@ -51,6 +54,7 @@ export async function executeJournaledWorkflowAgent(input:WorkflowAgentContext){
  if(attempt.status==="pending"){const claim=await storage.claimGraphNode(scope.runId,scope.nodeId,input.inputText,scope.activationId);attempt=claim.attempt;initialize=claim.claimed}
  if(attempt.status==="succeeded")return{state:"completed" as const,outputText:attempt.outputText??""};
  const reportFailure=async(category:FailureCategory,safeMessage:string,agentFailure?:AgentFailureEvidence)=>{
+  if (input.delegation) return {state:"failed" as const,safeMessage,agentFailure};
   if(!detail.run.failureCode)await storage.recordGraphFailure(scope.runId,category,safeMessage,scope.workflowGeneration);
   const remaining=await storage.getRun(scope.runId);
   return remaining?.attempts.some(item=>["starting","waiting_provider"].includes(item.status))?
@@ -100,13 +104,14 @@ export async function executeJournaledWorkflowAgent(input:WorkflowAgentContext){
  if(existingContinuation?.state==="reconciliation"&&(await journal.calls(id)).some(call=>call.state==="unknown"))return{state:"pending" as const,retryAfterMs:1000};
  let outcome:AgentProgressOutcome;
  try{
-  outcome=await (await workflowAgentToolContext(input,{journal,id,initialize,existingContinuation,outputContract})).execute();
+  outcome=await (await workflowAgentToolContext({...input,attempt},{journal,id,initialize,existingContinuation,outputContract})).execute();
  }catch(error){
   const current=await journal.get(id),recorded=parseJournaledAgentFailure(current?.failure_json);
   if(current?.state==="failed"&&recorded)return failAttempt(recorded);
   if(current?.state==="completed")return{state:"pending" as const,retryAfterMs:1000};
   const outstanding=current&&(await journal.calls(id)).find(call=>call.state==="admitted"||call.state==="unknown");
   if(outstanding){
+   if (teamTool(outstanding.tool_key)) return {state:"pending" as const,retryAfterMs:1000};
    if(outstanding.state==="admitted")await journal.markUnknown(outstanding,"execution_deadline",true);
    return{state:"pending" as const,retryAfterMs:1000};
   }
@@ -160,10 +165,15 @@ export async function workflowAgentToolContext(input:WorkflowAgentContext, journ
   const vault=input.vault??new D1ProviderCredentialVault(database as unknown as ProviderCredentialVaultDatabase,providerCredentialVaultV1KeyResolver(env.WORKFLOW_PROVIDER_SECRET_ENCRYPTION_KEY)),remote=input.runtime??new RemoteOpenAIAgentsRuntime(input.configuration),restrictions=narrowedRunTools(effective.tools,blockToolsSchema.parse(input.restrictions??{}))!,grantKeys=[...(agent.tools??[]).map(grantKey),...(agent.skills?.length?[SKILL_TOOL]:[])],frozen=detail.run.mcpToolSnapshots?.[agent.id]??[];
   const expected=(agent.tools??[]).filter(grant=>typeof grant!=="string"&&grant.type==="mcp");if(expected.length!==frozen.length||expected.some(grant=>typeof grant!=="string"&&grant.type==="mcp"&&!frozen.some(tool=>tool.serverId===grant.serverId&&tool.tool.name===grant.toolName)))throw Error("mcp_run_snapshot_missing");
   const nativeData=input.nativeData??createNativeAdtDataAccess(database,values,input.repositoryCredential);
-  const tools:AgentTool[]=[...nativeAdtToolDefinitions(agent.tools),...(hasArtifactSearchGrant(agent.tools)?[builtinSearchTool]:[]),...frozen.map(tool=>({key:`mcp:${tool.serverId}:${tool.tool.name}`,alias:tool.alias,description:tool.tool.description??tool.tool.name,schema:tool.tool.inputSchema,target:tool.server.url,policy:tool.policy??defaultToolPolicy(),frozen:tool}))];
+  const shareable=agent.team&&database.dialect==="postgres"?
+    input.delegation?.file_refs??(await runFileInputs(database as PostgresWorkflowDatabase,scope.runId,scope.nodeId))
+      .map(({id,versionId})=>({id,versionId})):[];
+  const tools:AgentTool[]=[...orchestrationTools(detail.run,scope.nodeId,agent,shareable),...nativeAdtToolDefinitions(agent.tools),...(hasArtifactSearchGrant(agent.tools)?[builtinSearchTool]:[]),...frozen.map(tool=>({key:`mcp:${tool.serverId}:${tool.tool.name}`,alias:tool.alias,description:tool.tool.description??tool.tool.name,schema:tool.tool.inputSchema,target:tool.server.url,policy:tool.policy??defaultToolPolicy(),frozen:tool}))];
+  if(input.delegation && restrictions.allowlist)
+    restrictions.allowlist = restrictions.allowlist.filter(key => grantKeys.includes(key));
   if(restrictions.allowlist?.some(key=>!grantKeys.includes(key)))throw Error("workflow_tool_expansion");
   const access=():RepositoryAccessContext=>{if(!repository)throw Error("repository_missing");return{ok:true,owner:repository.owner,repo:repository.repository,login:"agent-tool",githubId:0,repositoryId:repository.repositoryId,installationId:repository.installationId,checkedAt:Date.now(),installationCredentialProvider:async capability=>{if(input.repositoryCredential){if(capability!=="read")throw Error("permission_denied");return input.repositoryCredential(repository)}return mintInstallationToken(repository.installationId,repository.repositoryId,await createGitHubAppJwt(values.GITHUB_APP_ID,values.GITHUB_APP_PRIVATE_KEY),capability)}}};
-  const skills=codex?{catalogue:[],selected:[]}:skillsForNode(detail.run,scope.nodeId);
+  const skills=codex?{catalogue:[],selected:[]}:input.delegation?skillsForDelegation(detail.run,agent.id,input.delegatedSkillAllowlist):skillsForNode(detail.run,scope.nodeId);
   if (agent.skills?.length && !detail.run.skillSnapshot) throw new SkillError("skill_configuration");
   const skillRepository=repository&&skills.catalogue.length?input.skillRepository??new GitHubSkillRepository({owner:repository.owner,repo:repository.repository,branch:repository.branch},
     capability=>access().installationCredentialProvider(capability)):undefined;
@@ -171,7 +181,10 @@ export async function workflowAgentToolContext(input:WorkflowAgentContext, journ
   else if (!codex && agent.skills?.length && restrictions.allowlist?.includes(SKILL_TOOL))
     restrictions.allowlist = restrictions.allowlist.filter(key => key !== SKILL_TOOL);
   const turnInput=attempt.inputText??input.inputText;
-  const limits=narrowLimits(agent.executionLimits,restrictions.limits);
+  const delegatedLimits=input.delegation?Object.fromEntries(Object.entries(input.delegation.limits)
+    .map(([key,value])=>[key,Math.min(value,restrictions.limits?.[key as keyof typeof input.delegation.limits]??Infinity)])):restrictions.limits;
+  const budget=teamBudget(agent,delegatedLimits,tools.some(tool=>tool.key===DELEGATION_TOOL));
+  const limits=budget.personal;
   const initialSkills=skillPreloads(skills);
   assertInitialSkillPolicy(agent,initialSkills.length>0,restrictions);
   const withSkills=skillRepository&&!existingContinuation
@@ -182,13 +195,17 @@ export async function workflowAgentToolContext(input:WorkflowAgentContext, journ
   const toolRepository=input.toolRepository??new GitHubToolDefinitionRepository(async(path,init)=>{const credential=await access().installationCredentialProvider("read"),url=new URL(`https://api.github.com/repos/${repository!.owner}/${repository!.repository}${path}`);url.searchParams.set("ref",repository!.branch);return fetch(url,{...init,headers:{accept:"application/vnd.github+json",authorization:`Bearer ${credential.token}`,"user-agent":"artifact-dev-toolkit"}})});
   const journalRestrictions=codex&&restrictions.allowlist?
     {...restrictions,allowlist:restrictions.allowlist.filter(key=>key!==SKILL_TOOL)}:restrictions;
-  return {tools,restrictions,limits,execute:()=>progressDurableAgent({journal,id,runId:scope.runId,generation:scope.workflowGeneration,nodeId:scope.nodeId,activationId:scope.activationId??scope.nodeId,iteration:scope.iteration,attempt:scope.attempt,agent:outputContract?.mode==="json"?{...agent,masterPrompt:withAgentOutputInstructions(agent.masterPrompt,outputContract)}:agent,provider:codex?"codex-runner":connection.adapter as ModelProgress["provider"],model:codex?String((agent.adapterOptions as {model?:string}).model??"codex-default"):connection.defaultModel!,input:withSkills,externalProposal:codex?.proposal,codexInvocation:codex?.identity,beforeAdmission:codex?.verify,recordToolResult:journalContext.recordToolResult,initialSkills,configuration:connection.providerConfiguration,presentation:database.dialect==="postgres",timeoutMs:providerExecutionTimeoutMs(connection.adapter,agent.adapterOptions)??30000,restrictions:journalRestrictions,tools,initialize,
-   admissionAuthority:tool=>{if(tool.key===SKILL_TOOL||tool.key==="artifact_search"||isAdtDataTool(tool.key))return undefined;const proof=admissionAuthorities.get(tool.alias);if(!proof)throw Error("mcp_policy_unverified");return proof},
+  return {tools,restrictions,limits,execute:()=>progressDurableAgent({journal,id,runId:scope.runId,generation:scope.workflowGeneration,nodeId:scope.nodeId,activationId:scope.activationId??scope.nodeId,iteration:scope.iteration,attempt:scope.attempt,agent:{...agent,executionLimits:limits,...(outputContract?.mode==="json"?{masterPrompt:withAgentOutputInstructions(agent.masterPrompt,outputContract)}:{})},provider:codex?"codex-runner":connection.adapter as ModelProgress["provider"],model:codex?String((agent.adapterOptions as {model?:string}).model??"codex-default"):connection.defaultModel!,input:withSkills,externalProposal:codex?.proposal,codexInvocation:codex?.identity,beforeAdmission:codex?.verify,recordToolResult:journalContext.recordToolResult,initialSkills,configuration:connection.providerConfiguration,presentation:database.dialect==="postgres"&&!input.delegation,timeoutMs:providerExecutionTimeoutMs(connection.adapter,agent.adapterOptions)??30000,restrictions:journalRestrictions,tools,initialize,
+   internal:database.dialect==="postgres"?call=>progressTeamTool({db:database as PostgresWorkflowDatabase,journal,call,
+     detail,parentAttempt:attempt,agent,budget,verifyAuthority:()=>access().installationCredentialProvider("read"),advance:input.advanceDelegation??(async()=>{throw Error("delegation_runtime_unavailable")})}):undefined,
+   admissionAuthority:tool=>{if(teamTool(tool.key)||tool.key===SKILL_TOOL||tool.key==="artifact_search"||isAdtDataTool(tool.key))return undefined;const proof=admissionAuthorities.get(tool.alias);if(!proof)throw Error("mcp_policy_unverified");return proof},
    progress:request=>remote.agentOperation("/v1/agents/progress",{request:outputContract?.mode==="json"&&!request.tools.length?{...request,outputSchema:outputContract.schema}:request,...(input.fileInputAuthority?{fileInputAuthority:input.fileInputAuthority}:{})},connection.credential),
    authorize:async(tool,proposal)=>{
     await codex?.verify();
     const current=await storage.getRun(scope.runId);if(!current||current.run.workflowGeneration!==scope.workflowGeneration||current.run.cancelRequestedAt||current.run.failureCode||["succeeded","failed","cancelled","cancelling"].includes(current.run.status))throw Error("run_not_active");
     assertRunExecutionPolicy(current.run);
+    if(tool.key===PLAN_TOOL)return[];
+    if(tool.key===DELEGATION_TOOL){await access().installationCredentialProvider("read");return[]}
     if(isAdtDataTool(tool.key)){const context=authorizeNativeAdtTool(current,scope,tool.key,repository);await nativeData.authorize(context);return[]}
     // Read authority again after a human wait. Git edits never expand frozen grants.
     if(tool.key===SKILL_TOOL&&!skillInvocationProvenance(tool.frozen,proposal.arguments))throw Error("permission_denied");

@@ -112,3 +112,14 @@ test("GitHub definition failures distinguish provider rejection, decoding and an
  });
  assert.equal(writes,1);
 });
+
+test("a declared specialist lookup reads only its canonical Git definition",async()=>{
+ const paths=[];
+ const repository=new GitHubWorkflowDefinitionRepository(async path=>{
+  paths.push(path);
+  return Response.json(stored(agents[0]));
+ });
+ const revision=await repository.getTeamAgent(agents[0].id);
+ assert.equal(revision.fileSha,`sha-${agents[0].id}`);
+ assert.deepEqual(paths,["/contents/agents/openai-agent.agent.json"]);
+});
