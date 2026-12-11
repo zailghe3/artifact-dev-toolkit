@@ -33,6 +33,7 @@ export type ResponseSection = {
 };
 
 export type ConversationTurn = {
+  agentOrchestration?: true;
   deliverables?: import("../adt-runtime/src/file-contract.ts").GeneratedFile[];
   collectionFailed?: true;
   files?: import("./file-execution.ts").AdmittedFile[];

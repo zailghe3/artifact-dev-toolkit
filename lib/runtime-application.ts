@@ -1,3 +1,5 @@
+import { TEAM_EXECUTION_VERSION } from "../adt-runtime/src/agent-team-contract.ts";
+import { assertFrozenAgentTeam } from "./agent-team-admission.ts";
 import {CodexRunnerWorkflowGateway,RunnerGatewayError} from "./codex-runner-workflow-gateway.ts";
 import {acknowledgeCodexRegistration,exactCodexDelivery} from "./workflow-codex-integration.ts";
 import { CODEX_INTEGRATION_VERSION, requiresCodexIntegration } from "./codex-integration-admission.ts";
@@ -459,6 +461,9 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         const context = repositoryContextSchema.parse(run.repositoryContext);
         if (context.repositoryId !== command.repositoryId || !/^[a-f0-9-]{36}$/.test(run.id) ||
           run.workflowGeneration !== 1 || run.status !== "queued" || isLegacyRunReadOnly(run)) throw new Error("invalid_run_snapshot");
+        if (Object.values(run.agentSnapshots).some(agent=>agent.team||agent.planning) &&
+          command.teamVersion !== TEAM_EXECUTION_VERSION) throw new Error("agent_team_runtime_unavailable");
+        assertFrozenAgentTeam(run);
         if (run.executionOverrides !== undefined) throw new Error("invalid_run_snapshot");
         if (run.skillSnapshot && command.skillVersion !== SKILL_EXECUTION_VERSION) throw new Error("skill_runtime_unavailable");
         if (requiresCodexIntegration(run,[...(command.files??[]),...(command.conversation?.files??[])]) &&
@@ -739,7 +744,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         }
       }
       case "runs.tools":
-        return operateRuntimeTools({ ...command, journal, repository: toolRepository(context),
+        return operateRuntimeTools({ ...command, run, journal, repository: toolRepository(context),
           policies: new D1McpPolicyAuthority(db), vault, wake: coordinator.wake });
       case "runs.publish": {
         assertPublicationPolicy(run);

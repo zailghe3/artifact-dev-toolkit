@@ -93,6 +93,8 @@ Current Workflow behaviour: [Agent Workflows specification](specs/agent-workflow
 - Runtime projects repository-scoped search and notifications from visible content and committed execution events. The provisional response store reconciles against durable attempts, leases, and committed outputs using revisioned snapshots. Its payloads expire independently of the Run, with a payload-free cursor recording removals.
 - PostgreSQL is authoritative for editable writing revisions and accepted AI revision proposals. The Run output that originated a draft remains immutable.
 - ADT Runtime owns scheduling, recovery, checkpoints, attempts, Workflow interaction requests and responses, tool journals, provider-safety state, and durable run outcomes in PostgreSQL.
+- Runtime admits delegates through the originating Agent journal and records their parent, invocation, frozen authority and provider attempt in PostgreSQL. LangGraph receives the Lead Agent's result through its authored activation.
+- Native and Codex Agents share the delegation authority and bounded execution-tree lifecycle. The Runner exposes opted-in App Server plan updates and the Runtime stores execution-attributed plans in PostgreSQL.
 - Workflow interactions bind the exact request and response to a frozen activation. Tool authorization uses its own exact-call authority.
 - Conversation and standalone Run views read the same interaction history. Quotes resolve through that public view, and follow-up form context keeps Workflow-authored field definitions distinct from accepted human values. Displayed output and activity use committed checkpoint and attempt evidence.
 - LangGraph sequences the frozen ADT graph. ADT defines and versions the evaluator and structured output contracts.

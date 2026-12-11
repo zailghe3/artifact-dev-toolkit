@@ -1,3 +1,6 @@
+import { DELEGATION_TOOL, teamTool } from "../adt-runtime/src/agent-team-contract.ts";
+import { liveDelegationLineage } from "../adt-runtime/src/agent-team-state.ts";
+import { writeAgentPlan } from "./agent-team-execution.ts";
 import { isAgentToolAllowed } from "../adt-runtime/src/agent-contract.ts";
 import type { RunFileAuthority } from "../adt-runtime/src/file-contract.ts";
 import type { CodexFileService } from "../adt-runtime/src/file-service.ts";
@@ -7,7 +10,7 @@ import {
 import { ToolPermissionStore } from "./tool-permission-store.ts";
 import { AgentJournal, agentDigest } from "./agent-journal.ts";
 import { RunnerGatewayError, type CodexRunnerWorkflowGateway, type RunnerJob } from "./codex-runner-workflow-gateway.ts";
-import { assertInitialSkillPolicy, skillsForNode } from "./skill-admission.ts";
+import { assertInitialSkillPolicy, skillsForDelegation, skillsForNode } from "./skill-admission.ts";
 import { GitHubSkillRepository } from "./skill-repository.ts";
 import type { AdmittedFile } from "./file-execution.ts";
 import { workflowAgentToolContext } from "./workflow-agent-execution.ts";
@@ -47,6 +50,9 @@ export function workflowCodexIntegration(input: ToolContextInput & {
     if (!current || current.run.workflowGeneration !== scope.workflowGeneration || current.run.cancelRequestedAt ||
         current.run.failureCode || !["running", "waiting_approval"].includes(current.run.status))
       throw new Error("run_not_active");
+    if(input.delegation&&database.dialect==="postgres"&&!await database.prepare(`SELECT 1 FROM agent_delegations d
+      WHERE d.run_id=? AND d.generation=? AND d.node_id=? AND ${liveDelegationLineage("d")}`)
+      .bind(scope.runId,scope.workflowGeneration,scope.nodeId).first())throw new Error("run_not_active");
     return current;
   }
 
@@ -61,15 +67,34 @@ export function workflowCodexIntegration(input: ToolContextInput & {
       const existing=(await journal.calls(id)).find(item=>item.provider_call_id===proposal.id);
       return existing?journal.approval(existing):undefined;
     }
+    const delegated = call.tool === DELEGATION_TOOL && database.dialect === "postgres";
+    async function descendantApproval() {
+      if (!delegated) return undefined;
+      return database.prepare(`WITH RECURSIVE descendants AS (
+        SELECT d.* FROM agent_delegations d WHERE d.parent_id=? AND d.invocation_id=(
+          SELECT i.id FROM agent_tool_invocations i WHERE i.continuation_id=? AND i.provider_call_id=? AND i.state='admitted')
+        UNION ALL
+        SELECT d.* FROM descendants p JOIN agent_continuations c ON c.run_id=p.run_id AND c.node_id=p.node_id AND c.generation=p.generation
+        JOIN agent_delegations d ON d.parent_id=c.id AND d.depth=p.depth+1
+      ) SELECT MIN(a.expires_at) AS expires_at FROM descendants child
+        JOIN agent_continuations c ON c.run_id=child.run_id AND c.node_id=child.node_id AND c.generation=child.generation
+        JOIN agent_tool_invocations i ON i.continuation_id=c.id
+        JOIN agent_tool_approvals a ON a.invocation_id=i.id
+        WHERE a.status='pending' AND a.expires_at>? AND ${liveDelegationLineage("child")}`)
+        .bind(id,id,proposal.id,journal.now()).first<{expires_at:number|null}>();
+    }
     const previous=await approval();
-    if(previous&&previous.status!=="pending")await gateway.toolApprovalWait(job.jobId,call,null);
+    const descendant=await descendantApproval();
+    if (delegated && !descendant?.expires_at && previous?.status!=="pending")
+      await gateway.toolApprovalWait(job.jobId,call,journal.now());
+    else if(!delegated&&previous&&previous.status!=="pending")await gateway.toolApprovalWait(job.jobId,call,null);
     const execution = await availableTools({ identity, proposal, verify: async () => {
       const current = await checkActive();
       const bound = current.attempts.find(item => item.stepId === scope.nodeId && item.iteration === scope.iteration &&
         item.attempt === scope.attempt && item.graphActivationId === scope.activationId);
       if (bound?.status !== "waiting_provider" || bound.providerTaskId !== job.jobId ||
           agentDigest(await gateway.toolCall(job.jobId)) !== agentDigest(call)) throw new Error("tool_call_unavailable");
-      if((await approval())?.status==="approved")await gateway.toolApprovalWait(job.jobId,call,null);
+      if((await approval())?.status==="approved")await gateway.toolApprovalWait(job.jobId,call,delegated?journal.now():null);
     }});
     const outcome = await execution.execute();
     if (outcome.state === "failed") {
@@ -86,16 +111,34 @@ export function workflowCodexIntegration(input: ToolContextInput & {
       await gateway.toolApprovalWait(job.jobId,call,waiting.expires_at);
       return pending("codex_tool_waiting");
     }
+    const childWaiting=await descendantApproval();
+    if(childWaiting?.expires_at){
+      await gateway.toolApprovalWait(job.jobId,call,childWaiting.expires_at);
+      return pending("codex_tool_waiting");
+    }
     return pending("codex_tool_proposed");
   }
 
   return {
-    suspendedMs:()=>journal.codexApprovalWaitMs(id),
+    async suspendedMs(){
+      const own=await journal.codexApprovalWaitMs(id);
+      if(!agent.team||database.dialect!=="postgres")return own;
+      const row=await database.prepare(`WITH RECURSIVE descendants AS (
+        SELECT d.* FROM agent_delegations d WHERE d.parent_id=?
+        UNION ALL
+        SELECT d.* FROM descendants p JOIN agent_continuations c ON c.run_id=p.run_id AND c.node_id=p.node_id AND c.generation=p.generation
+        JOIN agent_delegations d ON d.parent_id=c.id AND d.depth=p.depth+1
+      ) SELECT COALESCE(SUM(GREATEST(0,LEAST(a.expires_at,COALESCE(a.decided_at,?))-a.created_at)),0) AS total
+        FROM descendants d JOIN agent_continuations c ON c.run_id=d.run_id AND c.node_id=d.node_id AND c.generation=d.generation
+        JOIN agent_tool_invocations i ON i.continuation_id=c.id JOIN agent_tool_approvals a ON a.invocation_id=i.id`)
+        .bind(id,journal.now()).first<{total:number}>();
+      return own+(row?.total??0);
+    },
     async prepare() {
       try {
         await checkActive();
         const { tools, restrictions, limits } = await availableTools();
-        const frozen = skillsForNode(detail.run,scope.nodeId);
+        const frozen = input.delegation ? skillsForDelegation(detail.run,agent.id,input.delegatedSkillAllowlist) : skillsForNode(detail.run,scope.nodeId);
         assertInitialSkillPolicy(agent, frozen.catalogue.length > 0, restrictions);
         const scopeRepository = detail.run.repositoryContext;
         const skills: CodexResources["skills"] = [];
@@ -124,8 +167,8 @@ export function workflowCodexIntegration(input: ToolContextInput & {
             expected.sha256 !== file.sha256 || expected.size !== file.size || expected.filename !== file.filename;
         })) throw new Error("file_selection_unavailable");
         await checkActive();
-        return parseCodexResources({version:CODEX_RESOURCES_VERSION,skills,inputs,deliverables,limits:{activeMs:limits.activeMs,totalTokens:limits.totalTokens},
-          tools:tools.filter(tool=>isAgentToolAllowed(tool.key,restrictions.allowlist)).map(tool =>
+        return parseCodexResources({version:CODEX_RESOURCES_VERSION,skills,inputs,deliverables,...(agent.planning?{planReporting:true}:{}),limits:{activeMs:limits.activeMs,totalTokens:limits.totalTokens},
+          tools:tools.filter(tool=>teamTool(tool.key)||isAgentToolAllowed(tool.key,restrictions.allowlist)).map(tool =>
             ({name:tool.alias,description:tool.description,inputSchema:tool.schema})),
         });
       } catch(error) {
@@ -141,8 +184,18 @@ export function workflowCodexIntegration(input: ToolContextInput & {
       if (job.state === "failed" || job.state === "cancelled") {
         await journal.closeCodexTurn(scope.runId,job.state,{generation:scope.workflowGeneration,nodeId:scope.nodeId,
           iteration:scope.iteration,attempt:scope.attempt});
+      } else if (agent.planning && job.plan && database.dialect === "postgres") {
+        const current = await checkActive();
+        const bound = current.attempts.find(item => item.stepId === scope.nodeId && item.iteration === scope.iteration &&
+          item.attempt === scope.attempt && item.graphActivationId === activationId);
+        if (bound?.status === "waiting_provider" && bound.providerTaskId === job.jobId) {
+          const execution = await availableTools();
+          await execution.initializeJournal();
+          await writeAgentPlan(database as import("../adt-runtime/src/workflow-database.ts").PostgresWorkflowDatabase,
+            id,`${job.jobId}:${job.plan.revision}`,"codex",{items:job.plan.items});
+        }
       }
-      if (job.state === "running" && agent.tools?.length) {
+      if (job.state === "running" && (agent.tools?.length || agent.team)) {
         try {
           const call = await gateway.toolCall(job.jobId);
           if (call) return await observeTool(gateway,job,call);

@@ -171,6 +171,24 @@ export function validateCodexResourceSchemas(documents:SchemaDocument[]){
  return true;
 }
 
+export function validateCodexPlanningSchemas(documents:SchemaDocument[]){
+ const notifications=documentWithTitle(documents,"ServerNotification");
+ const branch=notifications&&requestBranch(notifications,"turn/plan/updated");
+ const params=notifications&&branch&&branchParams(notifications,branch);
+ const props=properties(params);
+ const list=notifications&&resolveSchema(notifications,props?.plan);
+ const step=notifications&&list&&resolveSchema(notifications,list.items);
+ const fields=properties(step);
+ const status=notifications&&resolveSchema(notifications,fields?.status);
+ if(!notifications||!params||!props||!list||!step||!fields||!status||
+  !["threadId","turnId","plan"].every(field=>required(params,field))||
+  !schemaAcceptsType(notifications,props.threadId,"string")||!schemaAcceptsType(notifications,props.turnId,"string")||
+  !hasType(list,"array")||!required(step,"step")||!hasType(fields.step,"string")||!required(step,"status")||
+  !Array.isArray(status.enum)||!["pending","inProgress","completed"].every(value=>(status.enum as unknown[]).includes(value)))
+  throw new Error("codex_planning_schema_incompatible");
+ return true;
+}
+
 async function generateAndValidate(command:string){
  const directory=await mkdtemp(join(tmpdir(),"codex-app-server-schema-"));
  try{
@@ -182,6 +200,7 @@ async function generateAndValidate(command:string){
   validateDeviceAuthSchemas(documents);
   validateCodexTestSchemas(documents);
   validateCodexResourceSchemas(documents);
+  validateCodexPlanningSchemas(documents);
  }finally{await rm(directory,{recursive:true,force:true})}
 }
 

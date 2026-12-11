@@ -21,6 +21,7 @@ const outputTypes: Record<string, string> = {
 export type ResourceBytes = { size: number; sha256: string; base64: string };
 export type CodexResources = {
   version: 1;
+  planReporting?: true;
   limits: { activeMs: number; totalTokens: number };
   skills: { id: string; revision: string; commit: string; mode: "mandatory" | "selected" | "autonomous";
     files: (ResourceBytes & { path: string; executable: boolean })[] }[];
@@ -79,7 +80,10 @@ function validateBytes(value: Record<string, unknown>, available: number) {
 const contentKeys = ["size", "sha256", "base64"];
 
 export function parseCodexResources(value: unknown): CodexResources {
-  const v = exact(value, ["version", "skills", "inputs", "deliverables", "tools", "limits"]);
+  const fields = ["version", "skills", "inputs", "deliverables", "tools", "limits"];
+  if (Object.hasOwn(object(value),"planReporting")) fields.push("planReporting");
+  const v = exact(value,fields);
+  if (v.planReporting !== undefined && v.planReporting !== true) return invalid();
   if (v.version !== CODEX_RESOURCES_VERSION || typeof v.deliverables !== "boolean") return invalid();
   const limits = exact(v.limits,["activeMs","totalTokens"]);
   if(!Number.isSafeInteger(limits.activeMs)||Number(limits.activeMs)<1000||Number(limits.activeMs)>3600000||
@@ -122,7 +126,7 @@ export function parseCodexResources(value: unknown): CodexResources {
     available -= validateBytes(file, available).length;
   }
   const names = new Set<string>();
-  for (const item of array(v.tools, 130)) {
+  for (const item of array(v.tools, 132)) {
     const tool = exact(item, ["name", "description", "inputSchema"]);
     if (!matches(tool.name, alias) || names.has(tool.name) || typeof tool.description !== "string" ||
         Buffer.byteLength(tool.description) > 4096 ||

@@ -68,8 +68,38 @@ try {
   await agent.locator("summary").filter({hasText:"Agent output contract"}).click();
   assert.equal(await agent.getByLabel("Output mode").inputValue(),"json");
   assert.equal(JSON.parse(await agent.getByLabel("JSON Schema").inputValue()).properties.score.type,"integer");
+  const agentUrl=fixture.origin+"/workflows/agents/research/edit";
+  await page.goto(agentUrl);
+  const team=page.getByRole("group",{name:"Authorised team"});
+  await team.getByLabel("Find an Agent").fill("workbook totals");
+  await team.getByLabel("Add team member").selectOption("data-specialist");
+  await team.getByText("Checks workbook totals.").waitFor();
+  await page.getByLabel("Maximum depth").fill("1");
+  await page.getByLabel("Show Agent-reported plans and progress").check();
+  const [savedAgent]=await Promise.all([
+    page.waitForResponse(response=>response.url().endsWith("/api/workflow-agents/research")&&response.request().method()==="PUT"),
+    page.getByRole("button",{name:"Save changes"}).click(),
+  ]);
+  assert.equal(savedAgent.status(),200,savedAgent.status()===200?undefined:await savedAgent.text().catch(()=>"Agent save response body unavailable."));
+  await page.goto(agentUrl);
+  await team.getByRole("button",{name:"Remove Data Specialist"}).waitFor();
+  assert.equal(await page.getByLabel("Maximum depth").inputValue(),"1");
+  assert.equal(await page.getByLabel("Show Agent-reported plans and progress").isChecked(),true);
+  await page.goto(url);
+  await agent.locator("#configure-agent").click();
+  await agent.locator("summary").filter({hasText:"Delegation restrictions"}).click();
+  await agent.getByRole("checkbox",{name:"Data Specialist",exact:true}).uncheck();
+  const [narrowed]=await Promise.all([
+    page.waitForResponse(response=>response.url().endsWith("/api/workflow-definitions/condition-editor")&&response.request().method()==="PUT"),
+    save.click(),
+  ]);
+  assert.equal(narrowed.status(),200,narrowed.status()===200?undefined:await narrowed.text().catch(()=>"Workflow save response body unavailable."));
+  await page.reload();
+  await agent.locator("#configure-agent").click();
+  await agent.locator("summary").filter({hasText:"Delegation restrictions"}).click();
+  assert.equal(await agent.getByRole("checkbox",{name:"Data Specialist",exact:true}).isChecked(),false);
   assert.ok(!fixture.calls.some(call=>call.pathname.startsWith("/v1/agents/")||call.hostname==="api.openai.com"));
-  console.log("Workflow Condition browser authoring passed.");
+  console.log("Workflow Condition and Agent team browser authoring passed.");
 } finally {
   await browser?.close();
   await fixture.worker.dispose();

@@ -17,6 +17,7 @@ export async function getWorkflowAuthoringAgents(access: RepositoryAccessContext
     return {
       id: definition.id,
       name: definition.name,
+      team: definition.team?.members,
       toolKeys: [...(definition.tools ?? []).map(grantKey), ...(definition.skills?.length ? [SKILL_TOOL] : [])],
       ...(definition.skills?.length ? { skills: definition.skills } : {}),
       description: definition.description,

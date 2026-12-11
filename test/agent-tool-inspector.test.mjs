@@ -55,3 +55,29 @@ test('sensitive read UI displays the exact scope and requires an acknowledgement
  await act(async()=>tree.root.findByProps({type:'checkbox'}).props.onChange({target:{checked:true}}));assert.equal(approve().props.disabled,false);await act(async()=>approve().props.onClick());assert.equal(sent[0].sensitiveDisclosureAcknowledged,true);
  assert.equal(approve().props.disabled,true);assert.equal(sent.length,1);
 });
+
+test('delegation approval presents its frozen objective and file scope with task context withheld',async t=>{
+ const previous=globalThis.fetch,previousAct=globalThis.IS_REACT_ACT_ENVIRONMENT;
+ globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+ const approvalId=crypto.randomUUID(),id=crypto.randomUUID(),versionId=crypto.randomUUID(),sent=[];
+ let tree;
+ globalThis.fetch=async(_url,init)=>{
+  if(init?.method==='POST'){sent.push(JSON.parse(init.body));return Response.json({recorded:true});}
+  return Response.json({operator:false,tools:[{id:'delegation-call',nodeId:'lead',activationId:'lead-activation',tool:'adt_delegate',
+   target:'Authorised Agent team',state:'waiting',agentState:'waiting',createdAt:Date.now(),arguments:{
+    specialist:{id:'research',name:'Research Agent',revision:'frozen-revision',adapter:'openai-agents'},
+    objective:'Compare the admitted figures',context:{status:'withheld',characters:48},files:[{id,versionId,mode:'document'}],
+   },approval:{id:approvalId,status:'pending',canDecide:true,canReject:true,expiresAt:Date.now()+60000}}]});
+ };
+ t.after(async()=>{await act(async()=>tree?.unmount());globalThis.fetch=previous;globalThis.IS_REACT_ACT_ENVIRONMENT=previousAct;});
+ await act(async()=>{tree=create(React.createElement(AppRouterContext.Provider,{value:{refresh(){}}},
+  React.createElement(AgentToolInspector,{runId:crypto.randomUUID()})));});
+ const text=JSON.stringify(tree.toJSON());
+ for(const value of ['Research Agent','frozen-revision','Compare the admitted figures','contents are withheld',
+  'Document excerpt',id,versionId,'lead-activation','delegation-call'])assert.ok(text.includes(value),value);
+ const approve=tree.root.findAllByType('button').find(button=>button.children.join('')==='Approve exact call');
+ await act(async()=>{await approve.props.onClick();});
+ assert.equal(sent[0].approvalId,approvalId);
+ assert.equal(sent[0].decision,'approved');
+ assert.equal('arguments' in sent[0],false);
+});

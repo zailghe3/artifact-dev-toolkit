@@ -1,3 +1,4 @@
+import { canDelegateOriginal } from "./agent-team-admission.ts";
 import { MAX_CODEX_RESOURCE_BYTES, resourceFilename } from "../codex-runner/src/agent-resources-contract.ts";
 import { createHash } from "node:crypto";
 import {
@@ -82,7 +83,7 @@ export async function freezeFileInputs(db: PostgresWorkflowDatabase, run: Workfl
     const agent = run.agentSnapshots[node.config.agentId];
     const snapshot = run.connectionSnapshots[agent?.connectionKey];
     if (!agent || !snapshot) throw new Error("file_target_unsupported");
-    if (originals.length && snapshot.adapter !== "codex-runner") throw new Error("file_original_target_unsupported");
+    if (originals.length && snapshot.adapter !== "codex-runner" && !canDelegateOriginal(run,node)) throw new Error("file_original_target_unsupported");
     const model = executionSettings(run, node.id, agent, snapshot).connection.defaultModel;
     if (!images.length) continue;
     if (snapshot.adapter === "ollama-chat" && model) visionChecks.push({ connection: snapshot, model });

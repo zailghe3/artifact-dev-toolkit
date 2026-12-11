@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { initializeRuntimeDatabase, runtimePostgresPool } from "../../adt-runtime/dist/postgres.js";
@@ -92,10 +93,32 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
     WORKFLOW_ENABLE_DETERMINISTIC_TEST_CONNECTION: "true",
     CODEX_RUNNER_BASE_URL:"https://runner.example.test",CODEX_RUNNER_SHARED_SECRET:"fixture-runner-secret" };
   const advisorInputs = [];
+  let delegatedFile;
+  const broker = createServer((request,response)=>{
+    request.resume();
+    request.once("end",()=>{
+      response.writeHead(200,{"content-type":"application/json"});
+      response.end(JSON.stringify({protocolVersion:"adt-runtime-v1",ok:true,result:{token:"fixture-file-broker-token",
+        permissions:{contents:"read"},expiresAt:new Date(Date.now()+60_000).toISOString()}}));
+    });
+  });
+  await new Promise(resolve=>broker.listen(0,"127.0.0.1",resolve));
+  t.after(()=>{broker.closeAllConnections();return new Promise(resolve=>broker.close(resolve));});
+  env.ADT_RUNTIME_WORKER_URL=`http://127.0.0.1:${broker.address().port}`;
   const provider = async (url, init) => {
     assert.equal(new URL(url).pathname, "/v1/chat/completions");
     assert.equal(new Headers(init.headers).get("authorization"), "Bearer fixture-advisor-credential");
     const body = JSON.parse(init.body);
+    if(delegatedFile&&body.messages.some(message=>typeof message.content==="string"&&message.content.includes("Fixture mixed-team lead"))){
+      const child=body.messages.find(message=>message.role==="tool");
+      const answer=child?{content:`Consolidated: ${JSON.parse(child.content).result.output}`}:{content:null,tool_calls:[{
+        id:"delegated-production",type:"function",function:{name:"adt_delegate",arguments:JSON.stringify({
+          agentId:"workbook-specialist",objective:"Calculate revenue and create a workbook",files:[delegatedFile],
+        })},
+      }]};
+      return Response.json({id:"mixed-files-fixture",object:"chat.completion",model:body.model,created:1,
+        choices:[{index:0,finish_reason:child?"stop":"tool_calls",message:{role:"assistant",...answer}}]});
+    }
     advisorInputs.push(body);
     const content = JSON.stringify({ version: 1, kind: "recommendations", answer: "Advisor reviewed the attached evidence.", recommendations: [] });
     if (body.stream) return new Response([
@@ -575,6 +598,34 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
       assert.deepEqual(await runtimeControl(config,command),{status:"lost"});
     });
   }
+
+  retainedMode=undefined;
+  delegatedFile=dataset;
+  const fileLead={...safeAgent,connectionKey:advisorConnection.key,prompt:{source:"custom",text:"Fixture mixed-team lead"},masterPrompt:"Fixture mixed-team lead",
+    team:{members:["workbook-specialist"],maxDepth:1,maxDelegations:2,maxPerAgent:1}};
+  const producer={...codexAgent,id:"workbook-specialist",name:"Workbook specialist"};
+  const teamWorkflow={...definition,id:"mixed-files",nodes:[
+    {id:"analyse",blockType:"agent",blockVersion:2,config:{agentId:fileLead.id,context:{includeFiles:true}}},
+  ],edges:[],limits:{maxStepExecutions:1}};
+  const teamSubmission={conversationId:randomUUID(),turnId:randomUUID(),after:null,exactTurnIds:[],
+    message:"Create a revenue workbook.",target:{kind:"workflow",id:teamWorkflow.id},files:[{...dataset,original:true}]};
+  const teamSnapshot=run({workflow:teamWorkflow,executionPlan:compileWorkflowV2ExecutionPlan(teamWorkflow,[fileLead,producer]),
+    agents:[fileLead,producer],agentRevisions:{[fileLead.id]:"lead-revision",[producer.id]:"specialist-revision"},
+    connections:[{...advisorConnection,credentialSecretRef},codexRunnerDescriptor(true)],initialInput:teamSubmission.message,
+    clientIdempotencyKey:conversationRunKey(teamSubmission)});
+  const teamRun=await runtimeControl(config,{operation:"runs.launch",repositoryId:scope.repositoryId,snapshot:teamSnapshot,
+    initiatorId:scope.actorId,teamVersion:1,codexIntegrationVersion:1,conversation:teamSubmission});
+  assert.match((await completed(teamRun.runId)).output,/Consolidated: The total revenue is 20/);
+  const teamDetail=await runtimeControl(config,{operation:"runs.detail",repositoryId:scope.repositoryId,runId:teamRun.runId});
+  const teamFile=teamDetail.deliverables[0];
+  assert.match(teamFile.nodeId,/^~delegate-/);
+  assert.equal(teamDetail.attempts.find(attempt=>attempt.stepId===teamFile.nodeId).agentId,producer.id);
+  assert.equal(codexStarts.at(-1).submitted.resources.inputs[0].versionId,dataset.versionId);
+  assert.deepEqual(Buffer.from(await (await transfer({id:teamFile.id,versionId:teamFile.versionId},"download")).arrayBuffer()),codexJobs.get(teamFile.jobId).output);
+  const teamActivity=await runtimeControl(config,{operation:"runs.tools",repositoryId:scope.repositoryId,runId:teamRun.runId,
+    actor:"fixture-user",actorId:scope.actorId});
+  assert.equal(teamActivity.orchestration.delegations[0].outcome.deliverables[0].versionId,teamFile.versionId);
+  delegatedFile=undefined;
 
   const removable = await checked(await command({ action: "get", id: large.id }));
   const archivedLarge = await checked(await command({ action: "archive", id: large.id, revision: removable.revision }));

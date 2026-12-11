@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { unfinishedDelegationCleanup } from "./agent-team-state.js";
 
 export type WorkflowLease = { id: string; generation: number; fence: string; failures: number; diagnostics?: string };
 
@@ -14,7 +15,8 @@ export function workflowLeases(pool: Pool) {
     async claim(): Promise<WorkflowLease | undefined> {
       const result = await pool.query<WorkflowLease>(`WITH due AS (
         SELECT id FROM workflow_runs
-        WHERE status IN ('queued','running','waiting_approval','cancelling')
+        WHERE (status IN ('queued','running','waiting_approval','cancelling') OR
+          (status IN ('failed','cancelled','succeeded','rejected') AND ${unfinishedDelegationCleanup("workflow_runs")}))
           AND execution_scheduled_at <= clock_timestamp()
           AND (execution_lease_until IS NULL OR execution_lease_until <= clock_timestamp())
         ORDER BY execution_scheduled_at, id

@@ -65,6 +65,15 @@ function AgentSettings({ option, value, change }: {
         })} />{tool}
       </label>)}
     </fieldset>}
+    {option.eligible.includes("delegation") && option.team?.length ? <fieldset>
+      <legend>Available specialists</legend>{option.team.map(id => <label key={id} className="flex gap-2">
+        <input type="checkbox" checked={(value.delegation?.allowlist ?? option.team)?.includes(id)} onChange={event => {
+          const selected = value.delegation?.allowlist ?? option.team ?? [];
+          const allowlist = event.target.checked ? [...selected,id] : selected.filter(item => item !== id);
+          change({...value,delegation:{...value.delegation,allowlist}});
+        }} />{id}
+      </label>)}
+    </fieldset> : null}
     {option.eligible.includes("skills") && <fieldset className="grid gap-1">
       <legend>Skills to load</legend>
       {skillInitialConflict && <p className="text-sm">{skillInitialPolicyMessages[skillInitialConflict]}</p>}

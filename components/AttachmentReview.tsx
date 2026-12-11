@@ -63,14 +63,14 @@ export function useAttachmentReview(files: SelectedFile[], target?: Conversation
 
   const currentTarget = targets?.key === targetUrl ? targets : undefined;
   const allowOriginals = Boolean(currentTarget?.recipients?.length &&
-    currentTarget.recipients.every(recipient=>recipient.adapter==="codex-runner"));
+    currentTarget.recipients.every(recipient=>recipient.adapter==="codex-runner"||recipient.delegatedOriginal));
   let capabilityError = "", conditionalVision = false;
   if (files.length && !targetUrl) capabilityError = "Choose an Agent or Workflow to check attachment support.";
   else if (currentTarget) {
     const recipients = currentTarget.recipients;
     if (!recipients) capabilityError = "Attachment support could not be checked for this target. Check its configuration or try again.";
     else if (!recipients.length) capabilityError = "This Workflow has no Agent with file context enabled. Enable files in the Workflow editor or choose another target.";
-    else if (files.some(file=>file.original) && !allowOriginals) capabilityError = "Original-file access requires Codex for every Agent receiving attachments.";
+    else if (files.some(file=>file.original) && !allowOriginals) capabilityError = "Original-file access requires a Codex Agent or an authorised Codex specialist for every attachment recipient.";
     else if (files.filter(file=>file.original).reduce((sum,file)=>sum+file.size,0)>12*1024*1024)
       capabilityError = "Codex accepts up to 12 MiB for original files and Skill packages together.";
     else for (const { name, adapter, model, nodeId } of recipients) {

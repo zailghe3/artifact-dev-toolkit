@@ -1,3 +1,4 @@
+import { DELEGATED_STEP_PREFIX } from "../adt-runtime/src/agent-team-contract.ts";
 import { createHash } from "node:crypto";
 import type { WorkflowRun } from "./workflow-storage.ts";
 import type { StepFailure } from "./workflow-operation-diagnostics.ts";
@@ -18,7 +19,7 @@ export function frozenWorkflowNode(run: WorkflowRun, nodeId: string) {
   if (!plan || typeof plan !== "object" || !("planVersion" in plan) || plan.planVersion !== 2) return;
   if (!Array.isArray(plan.nodes)) throw new InvalidWorkflowAgentPlan();
   const node = plan.nodes.find(node => node?.id === nodeId);
-  if (!node) throw new InvalidWorkflowAgentPlan();
+  if (!node && !nodeId.startsWith(DELEGATED_STEP_PREFIX)) throw new InvalidWorkflowAgentPlan();
   return node;
 }
 

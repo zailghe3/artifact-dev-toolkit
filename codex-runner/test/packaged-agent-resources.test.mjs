@@ -63,5 +63,10 @@ wire_api = "responses"
       assert.match(JSON.stringify(inputs.at(-1)),explicit?/verified data/:/rejected by ADT/);
     }
     assert.equal(found.length,2);
-  }finally{await app.close();await new Promise(resolve=>host.close(resolve));await rm(dir,{recursive:true,force:true})}
+  }finally{
+    await app.close();
+    await new Promise(resolve=>host.close(resolve));
+    // Codex can finish a background Git write while its temporary home is being removed.
+    await rm(dir,{recursive:true,force:true,maxRetries:8,retryDelay:150});
+  }
 });

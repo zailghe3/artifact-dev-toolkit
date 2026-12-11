@@ -337,6 +337,8 @@ function Turn({ turn, selected, onSelect, showSelection, onChanged, onEvidenceAd
       </p> : null}
       {turn.status === "rejected" && <p className="text-sm text-muted-foreground">The result was rejected and the Run ended.</p>}
       <WorkflowRunActivity runId={turn.runId} status={turn.status} showRunLink />
+      {turn.agentOrchestration&&<AgentToolInspector runId={turn.runId} view="orchestration"
+        live={["queued","running","waiting_approval","cancelling"].includes(turn.status)}/> }
       {alternative ? <AlternativeActions turn={turn} {...alternative}>{response}</AlternativeActions> : response()}
       {external && <a className={`${buttonStyles.secondary} mt-3`} href={external} target="_blank" rel="noopener noreferrer">Open Run output</a>}
       {showSelection && (turn.status === "succeeded" || turn.status === "rejected") && <button type="button" aria-pressed={selected} className={`${buttonStyles.subtle} mt-2 text-xs`}
@@ -880,7 +882,7 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
                 <WorkflowApprovalAction runId={turn.runId} requestId={data.approval.requestId} onAction={() => void reload()} />
               </div>}
               {data?.awaitingToolReview && <div className="space-y-2">
-                <h4 className="text-sm font-semibold">Sensitive tool approval</h4><AgentToolInspector runId={turn.runId} />
+                <h4 className="text-sm font-semibold">Tool approval</h4><AgentToolInspector runId={turn.runId} view="tools" />
               </div>}
               <WorkflowRunActions runId={turn.runId} status={turn.status} retryEligible={Boolean(data?.retryEligible)}
                 onAction={() => void reload()} />

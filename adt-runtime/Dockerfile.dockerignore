@@ -19,3 +19,4 @@
 !adt-runtime/scripts/
 !adt-runtime/scripts/bundle-application.mjs
 !adt-runtime/application-inputs.json
+!codex-runner/src/agent-plan.ts

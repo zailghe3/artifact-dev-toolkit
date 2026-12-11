@@ -1,9 +1,13 @@
+import { inspectAgentOrchestration } from "./agent-team-execution.ts";
+import type { PostgresWorkflowDatabase } from "../adt-runtime/src/workflow-database.ts";
+import type { WorkflowRun } from "./workflow-storage.ts";
 import type { RuntimeControlCommand } from "../adt-runtime/src/runtime-control-contract.ts";
 import { executionFailureEvidenceSchema, recordedPostgresFailureCause, type ExecutionFailureEvidence } from "../adt-runtime/src/provider-execution.ts";
 import { approvalInvocation, toolApprovalAuthority } from "./agent-tool-approval-authority.ts";
 import { isSensitiveAdtTool } from "./adt-data-contract.ts";
 
 export async function operateRuntimeTools(input: Pick<Parameters<typeof toolApprovalAuthority>[0], "journal" | "runId" | "repositoryId" | "repository" | "policies" | "vault"> & {
+  run?: WorkflowRun;
   actor: string;
   actorId?: number;
   decision?: Extract<RuntimeControlCommand, { operation: "runs.tools" }>["decision"];
@@ -16,7 +20,7 @@ export async function operateRuntimeTools(input: Pick<Parameters<typeof toolAppr
   if (!decision) {
     const operator = await journal.hasRole(actor, "operator", actorId);
     const tools = (await journal.inspect(runId, operator, actor, actorId)).map(tool =>
-      ({ ...tool, approval: tool.approval ? { ...tool.approval, canReject: tool.approval.canDecide,
+      ({ ...tool, approval: tool.approval ? { ...tool.approval,
         availabilityFailure: undefined as ExecutionFailureEvidence | undefined } : undefined }));
     for (const tool of tools) {
       if (!tool.approval?.canDecide) continue;
@@ -30,7 +34,14 @@ export async function operateRuntimeTools(input: Pick<Parameters<typeof toolAppr
         }
       }
     }
-    return { tools, operator };
+    const orchestration = input.run && journal.db.dialect === "postgres" &&
+      Object.values(input.run.agentSnapshots).some(agent=>agent.team||agent.planning)
+      ? await inspectAgentOrchestration(journal.db as PostgresWorkflowDatabase,input.run) : undefined;
+    const names = new Map(orchestration?.delegations.map(item=>[item.id,item]));
+    return { tools:tools.map(tool=>{
+      const child=names.get(tool.nodeId);
+      return child?{...tool,agentName:child.name,parentActivationId:child.parentActivationId}:tool;
+    }), operator, orchestration };
   }
   if (decision.action === "reconcile") {
     if (!await journal.hasRole(actor, "operator", actorId)) throw Error("permission_denied");

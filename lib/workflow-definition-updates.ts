@@ -1,3 +1,4 @@
+import { resolveAgentTeam } from "./agent-team-admission.ts";
 import { createSkillRepository } from "./skill-repository.ts";
 import { validateCurrentSkillGrants } from "./skill-admission.ts";
 import {
@@ -22,6 +23,7 @@ export async function writeReviewedDefinition(
     const connection = (await listWorkflowConnectionDescriptors(undefined, access)).find(item => item.key === hydrated.connectionKey);
     if (!connection || (!connection.enabled && connection.adapter !== "codex-runner")) throw new Error("connection_unavailable");
     const definition = await validateAgentMcpGrants(validateAgentForConnection(hydrated, connection), createToolDefinitionRepository(access));
+    if (definition.team) await resolveAgentTeam([{definition,fileSha:revision}], id=>repository.getTeamAgent ? repository.getTeamAgent(id) : repository.getAgent(id));
     await validateCurrentSkillGrants(definition, createSkillRepository(access));
     if (definition.securityProfileId && !await createSecurityProfileDefinitionRepository(access).get(definition.securityProfileId))
       throw new Error("security_profile_missing");

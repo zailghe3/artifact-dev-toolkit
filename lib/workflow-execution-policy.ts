@@ -35,10 +35,13 @@ export function assertReadOnlyExecution(plan:GenericWorkflowExecutionPlan,agents
   const restricted = legacy ? "advisor_read_only_required" : "execution_read_only_required";
   if(plan.nodes.some(node=>!["agent","condition","join","select-output","knowledge-proposal","display-output"].includes(node.blockType)&&!isHumanInteractionBlock(node.blockType)&&!isProposalBlock(node.blockType))||Object.values(mcpTools??{}).some(tools=>tools.length)||Object.keys(managed??{}).length)throw new Error(restricted);
   const byId=new Map(agents.map(agent=>[agent.id,agent]));
-  for(const node of plan.nodes){
-    if(node.blockType!=="agent")continue;
-    const agent=byId.get(node.config.agentId),connection=connections.find(item=>item.key===agent?.connectionKey);
-    if(!agent||!connection||!getProviderConnectionType(connection.adapter)?.capabilities.agentTools||!connection.enabled||!connection.defaultModel||(node.blockVersion===3||node.blockVersion===4||node.blockVersion===5)&&node.config.conversation)throw new Error(legacy ? "advisor_provider_incompatible" : "execution_read_only_provider");
+  for (const node of plan.nodes) {
+    if (node.blockType === "agent" && (!byId.has(node.config.agentId) || (node.blockVersion >= 3 && "conversation" in node.config && node.config.conversation)))
+      throw new Error(legacy ? "advisor_provider_incompatible" : "execution_read_only_provider");
+  }
+  for(const agent of agents){
+    const connection=connections.find(item=>item.key===agent.connectionKey);
+    if(!connection||!getProviderConnectionType(connection.adapter)?.capabilities.agentTools||!connection.enabled||!connection.defaultModel)throw new Error(legacy ? "advisor_provider_incompatible" : "execution_read_only_provider");
     if(agent.tools?.some(grant=>!isAdtDataTool(typeof grant==="string"?grant:grant.type==="builtin"?grant.name:"")))throw new Error(restricted);
     // Historical consumption rechecks authority using the frozen configuration.
     validateAgentConnectionOptions(agent,{...connection,capabilities:getProviderConnectionType(connection.adapter)!.capabilities});
