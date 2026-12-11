@@ -4,6 +4,7 @@ import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {installTsxHook} from './render-tsx.mjs';
 import {providerConnectionTypes,getProviderConnectionType,requireProviderConnectionType,normalizeConnectionModel,connectionRequestModel,usesOpenAIModelAgentSettings,createStringSafeConfigurationPolicy} from '../lib/provider-connection-types.ts';
+import {connectionDefinitionSchema} from '../lib/workflow-connection-definitions.ts';
 import {buildProviderConnectionDefinition} from '../lib/provider-connection-definition-policy.ts';
 import {ProviderModelService} from '../lib/provider-model-service.ts';
 import {validateProviderConnectionReadiness} from '../lib/git-workflow-provider-connection-store.ts';
@@ -21,10 +22,22 @@ test('policy shape supports non-OpenAI authentication, model, and Agent-setting 
 });
 
 test('registry contains only safe current provider connection policies',()=>{
- assert.deepEqual(providerConnectionTypes.map(item=>item.id),['openai-responses','openai-agents','anthropic-messages','work-iq-rest','ollama-chat']);
+ assert.deepEqual(providerConnectionTypes.map(item=>item.id),['openai-responses','openai-agents','anthropic-messages','work-iq-rest','ollama-chat','ollama-browser']);
  assert.equal(getProviderConnectionType('openai-responses').execution,'direct');assert.equal(getProviderConnectionType('openai-agents').execution,'adt-runtime');const anthropic=getProviderConnectionType('anthropic-messages');assert.equal(anthropic.provider,'anthropic');assert.equal(anthropic.authentication,'api-key');assert.equal(anthropic.model.required,true);assert.equal(anthropic.model.discovery,true);assert.deepEqual(anthropic.capabilities,{asynchronous:false,cancellation:false,agentTools:true,runtimeSecurity:true});assert.equal(anthropic.execution,'adt-runtime');assert.equal(anthropic.agentSettings,'anthropic-messages');assert.equal(anthropic.safeConfiguration.parse(undefined),undefined);assert.equal(getProviderConnectionType('openai-responses').agentSettings,'openai-model');
  assert.equal(getProviderConnectionType('constructor'),undefined);
  assert.doesNotMatch(JSON.stringify(providerConnectionTypes),/secret|token|credential/i);
+});
+
+test('Browser Ollama definitions require a model and accept neither endpoint configuration nor a credential',()=>{
+ const definition={schemaVersion:1,id:'local',name:'Local Ollama',runtime:'ollama-browser',provider:'ollama',model:'local:latest'};
+ assert.deepEqual(connectionDefinitionSchema.parse(definition),definition);
+ for(const edit of [{model:undefined},{credential},{configuration:{baseUrl:'http://localhost:11434',authMode:'none'}}])
+  assert.equal(connectionDefinitionSchema.safeParse({...definition,...edit}).success,false);
+ const direct=getProviderConnectionType('ollama-chat'),browser=getProviderConnectionType('ollama-browser');
+ assert.equal(direct.model.location,'adt-runtime');
+ assert.equal(browser.model.location,'browser');
+ assert.equal(browser.authentication,'none');
+ assert.equal(browser.capabilities.agentTools,true);
 });
 
 test('Work IQ is model-less delegated Runtime execution with strict safe Entra identifiers',()=>{
