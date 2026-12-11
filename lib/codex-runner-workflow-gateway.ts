@@ -1,3 +1,5 @@
+import { MAX_CODEX_RESOURCE_WIRE, parseCodexDelivery, parseCodexToolCall,
+ type CodexResources, type CodexToolCall, type CodexToolResult } from "../codex-runner/src/agent-resources-contract.ts";
 import { validateRunnerTransport, type CodexRunnerTransportConfiguration } from "./codex-runner-transport.ts";
 import {jobFailureReasons,parseRunnerJobDiagnostic,readRunnerFailureEvidence,type JobFailureReason,type RunnerFailureCause,type RunnerFailureEvidence,type RunnerJobDiagnostic} from "../codex-runner/src/runner-failure-contract.ts";
 import {readResponseJson,ResponseJsonError} from "./bounded-json.ts";
@@ -5,7 +7,7 @@ import type {ResolvedConnection} from "./workflow-connections.ts";
 import type {ProviderTransportDiagnostics} from "./workflow-adapter.ts";
 import {classifyTransportException,isLocalRuntimeTransportRejection} from "./safe-transport-exception.ts";
 export type RunnerJob=({jobId:string;state:"queued"|"running"}|{jobId:string;state:"completed";outputText:string}
- |{jobId:string;state:"failed";reason:RunnerJobFailureReason}|{jobId:string;state:"cancelled"})&{diagnostic?:RunnerJobDiagnostic};
+ |{jobId:string;state:"failed";reason:RunnerJobFailureReason}|{jobId:string;state:"cancelled"})&{diagnostic?:RunnerJobDiagnostic;resourcesPrepared?:true};
 export type RunnerJobFailureReason=JobFailureReason;
 export type RunnerCancellation=RunnerJob|{jobId:string;state:"cancellation_pending";diagnostic?:RunnerJobDiagnostic};
 export type RunnerEnvironmentDescriptor={key:string;name:string;enabled:boolean;ready:boolean;sandbox:"read-only"|"workspace-write"};
@@ -21,7 +23,7 @@ const publicErrors=new Set([...Object.keys(preAdmission),"not_found","managed_ta
  "repository_state_invalid","repository_state_unavailable","repository_revision_changed","repository_identity_mismatch","repository_push_uncertain",
  "repository_push_failed","repository_publish_result_unknown","repository_operation_timeout","repository_operation_failed",
  "managed_repository_identity_mismatch","managed_environment_unavailable","managed_task_sealed","workspace_outside_root","managed_root_not_empty","managed_repository_unavailable","repository_manager_unavailable","repository_manager_invalid_response",
- "workflow_resources_unavailable","workflow_storage_unavailable","runner_internal_error","workspace_unavailable","access_denied","runner_unauthorized"]);
+ "tool_call_unavailable","workflow_resources_unavailable","workflow_storage_unavailable","runner_internal_error","workspace_unavailable","access_denied","runner_unauthorized"]);
 export class RunnerGatewayError extends Error {
  readonly code:string;
  readonly ambiguous:boolean;
@@ -43,7 +45,10 @@ export class CodexRunnerWorkflowGateway{
  }
  private async request(path:string,init:RequestInit={},mutation=false) {
   if (!this.transport) throw new RunnerGatewayError("connection_unavailable");
-  const started=Date.now(),clientRequestId=`adt-${crypto.randomUUID()}`,signal=AbortSignal.timeout(this.timeoutMs);
+  const acknowledgement=path.endsWith("/deliverables")&&init.method==="POST";
+  const transfer=path.endsWith("/resources")||path.endsWith("/deliverables")&&!acknowledgement;
+  const started=Date.now(),clientRequestId=`adt-${crypto.randomUUID()}`;
+  const signal=AbortSignal.timeout(transfer?90_000:acknowledgement?Math.min(this.timeoutMs,12_000):this.timeoutMs);
   let response:Response;
   try{response=await (this.injectedFetcher??globalThis.fetch)(new URL(path,this.transport.endpoint),{...init,
    headers:{...this.transport.headers,"X-ADT-Request-ID":clientRequestId},signal,redirect:"manual"})}
@@ -58,7 +63,7 @@ export class CodexRunnerWorkflowGateway{
    throw new RunnerGatewayError("invalid_response", mutation, diagnostics);
   }
   let value:unknown;
-  try{value=await readResponseJson(response,300_000)}
+  try{value=await readResponseJson(response,path.endsWith("/deliverables")&&!acknowledgement?MAX_CODEX_RESOURCE_WIRE:300_000)}
   catch(error){
    const causes:Record<ResponseJsonError["causeCode"],RunnerFailureCause>={response_too_large:"runner_response_too_large",
     response_body_unreadable:"runner_response_body_unreadable",response_json_invalid:"runner_response_json_invalid"};
@@ -68,7 +73,7 @@ export class CodexRunnerWorkflowGateway{
   if(!response.ok){
    const raw=value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:{};
    const wireCode=typeof raw.error==="string"&&publicErrors.has(raw.error)?raw.error:undefined;
-   const requestRejected=wireCode!==undefined&&(path==="/v1/jobs"&&preAdmission[wireCode]===response.status||
+   const requestRejected=wireCode!==undefined&&((path==="/v1/jobs"||path==="/v1/jobs/resources")&&preAdmission[wireCode]===response.status||
     wireCode==="unauthorized"&&response.status===401||wireCode==="operation_unavailable"&&response.status===409);
    const code=wireCode==="unauthorized"?"authentication_failed":wireCode??"runner_unavailable";
    throw new RunnerGatewayError(code,mutation&&!requestRejected,diagnostics,readRunnerFailureEvidence(raw));
@@ -76,15 +81,26 @@ export class CodexRunnerWorkflowGateway{
   return {value,diagnostics};
  }
  async managedRepository(environmentKey:string):Promise<ManagedRepositoryDescriptor>{const {value,diagnostics}=await this.request(`/v1/environments/${encodeURIComponent(environmentKey)}/managed-repository`),invalid=()=>new RunnerGatewayError("invalid_response",false,diagnostics,{origin:"runner",failureCause:"runner_response_schema_invalid"});if(!value||typeof value!=="object"||Array.isArray(value))throw invalid();const v=value as Record<string,unknown>,keys=["environmentKey","managed","owner","repository","baseBranch"];if(Object.keys(v).length!==keys.length||Object.keys(v).some(k=>!keys.includes(k))||v.environmentKey!==environmentKey||v.managed!==true||![v.owner,v.repository,v.baseBranch].every(item=>typeof item==="string"&&item.length>0&&item.length<=100))throw invalid();return v as ManagedRepositoryDescriptor}
- async start(input:{idempotencyKey:string;environmentKey:string;prompt:string;model?:string;reasoningEffort?:string;conversationRef?:string;managedTask?:{taskId:string;credential:string;sourceBranch?:string;expectedSourceRevision?:string;expectedBaseRevision?:string;expectedRepository:{owner:string;repo:string;baseBranch:string}}}){
+ async start(input:{idempotencyKey:string;environmentKey:string;prompt:string;model?:string;reasoningEffort?:string;conversationRef?:string;resources?:CodexResources;managedTask?:{taskId:string;credential:string;sourceBranch?:string;expectedSourceRevision?:string;expectedBaseRevision?:string;expectedRepository:{owner:string;repo:string;baseBranch:string}}}){
   try{
+   if(input.resources){
+    if(input.conversationRef)throw new RunnerGatewayError("conversation_unavailable");
+    const {value}=await this.request("/v1/resource-capabilities").catch(error=>{
+     if(error instanceof RunnerGatewayError&&error.code==="not_found")throw new RunnerGatewayError("operation_unavailable");
+     throw error;
+    });
+    if(!value||typeof value!=="object"||!("version" in value)||value.version!==input.resources.version||
+      input.resources.tools.length&&(!("approvalBudget" in value)||value.approvalBudget!==true)||
+      input.resources.deliverables&&(!("deliveryAcknowledgement" in value)||value.deliveryAcknowledgement!==true))
+      throw new RunnerGatewayError("operation_unavailable");
+   }
    if(input.conversationRef){
     const {value,diagnostics}=await this.request("/v1/capabilities");
     if(!value||typeof value!=="object"||Array.isArray(value)||"conversationContinuation" in value&&typeof value.conversationContinuation!=="boolean")
      throw new RunnerGatewayError("invalid_response",false,diagnostics,{origin:"runner",failureCause:"runner_response_schema_invalid"});
     if(!("conversationContinuation" in value)||value.conversationContinuation!==true)throw new RunnerGatewayError("conversation_unavailable",false,diagnostics);
    }
-   const {value,diagnostics}=await this.request("/v1/jobs",{method:"POST",body:JSON.stringify(input)},true);
+   const {value,diagnostics}=await this.request(input.resources?"/v1/jobs/resources":"/v1/jobs",{method:"POST",body:JSON.stringify(input)},true);
    try{return this.job(value,undefined,false,diagnostics)}catch{
     throw new RunnerGatewayError("invalid_response",true,diagnostics,{origin:"runner",failureCause:"runner_response_schema_invalid"});
    }
@@ -117,6 +133,36 @@ export class CodexRunnerWorkflowGateway{
   const {value,diagnostics}=await this.request(`/v1/jobs/${id}`);
   return this.job(value,id,false,diagnostics);
  }
+ async toolCall(id:string){
+  if(!JOB_ID.test(id))throw new RunnerGatewayError("invalid_response");
+  const {value}=await this.request(`/v1/jobs/${id}/tool`);
+  if(!value||typeof value!=="object"||!("jobId" in value)||value.jobId!==id||!("call" in value))
+   throw new RunnerGatewayError("invalid_response");
+  return value.call===null?null:parseCodexToolCall(value.call);
+ }
+ async toolApprovalWait(id:string,call:CodexToolCall,until:number|null){
+  if(!JOB_ID.test(id))throw new RunnerGatewayError("invalid_response");
+  const {threadId,turnId,callId}=call;
+  const {value}=await this.request(`/v1/jobs/${id}/approval-wait`,{method:"POST",body:JSON.stringify({threadId,turnId,callId,until})});
+  if(!value||typeof value!=="object"||!("jobId" in value)||value.jobId!==id)throw new RunnerGatewayError("invalid_response");
+ }
+ async toolResult(id:string,result:CodexToolResult){
+  if(!JOB_ID.test(id))throw new RunnerGatewayError("invalid_response");
+  const {value}=await this.request(`/v1/jobs/${id}/tool`,{method:"POST",body:JSON.stringify(result)});
+  if(!value||typeof value!=="object"||!("jobId" in value)||value.jobId!==id)throw new RunnerGatewayError("invalid_response");
+ }
+ async acknowledgeDelivery(id:string,digest:string){
+  if(!JOB_ID.test(id)||!/^[a-f0-9]{64}$/.test(digest))throw new RunnerGatewayError("invalid_response");
+  const {value}=await this.request(`/v1/jobs/${id}/deliverables`,{method:"POST",body:JSON.stringify({digest})},true);
+  if(!value||typeof value!=="object"||!("jobId" in value)||value.jobId!==id)throw new RunnerGatewayError("invalid_response");
+ }
+ async delivery(id:string){
+  if(!JOB_ID.test(id))throw new RunnerGatewayError("invalid_response");
+  const {value}=await this.request(`/v1/jobs/${id}/deliverables`);
+  if(!value||typeof value!=="object"||!("jobId" in value)||value.jobId!==id||!("delivery" in value))
+   throw new RunnerGatewayError("invalid_response");
+  return parseCodexDelivery(value.delivery);
+ }
  async cancel(id:string):Promise<RunnerCancellation> {
   if(!JOB_ID.test(id))throw new RunnerGatewayError("invalid_response");
   const {value,diagnostics}=await this.request(`/v1/jobs/${id}/cancel`,{method:"POST"},true);
@@ -133,8 +179,9 @@ export class CodexRunnerWorkflowGateway{
   if(typeof v.jobId!=="string"||!JOB_ID.test(v.jobId)||id!==undefined&&v.jobId!==id)throw invalid();
   const diagnostic=parseRunnerJobDiagnostic(v.diagnostic);
   if(v.diagnostic!==undefined&&!diagnostic)throw invalid();
-  const base={jobId:v.jobId,...(diagnostic?{diagnostic}:{})};
-  const extra=Object.keys(v).filter(key=>!["jobId","state","diagnostic"].includes(key));
+  if(v.resourcesPrepared!==undefined&&v.resourcesPrepared!==true)throw invalid();
+  const base={jobId:v.jobId,...(v.resourcesPrepared?{resourcesPrepared:true as const}:{}),...(diagnostic?{diagnostic}:{})};
+  const extra=Object.keys(v).filter(key=>!["jobId","state","diagnostic","resourcesPrepared"].includes(key));
   if(v.state==="failed"&&extra.length===1&&extra[0]==="reason"&&FAILURES.has(v.reason as RunnerJobFailureReason))
    return {...base,state:v.state,reason:v.reason as RunnerJobFailureReason};
   if(v.state==="completed"&&extra.length===1&&extra[0]==="outputText"&&typeof v.outputText==="string"&&new TextEncoder().encode(v.outputText).length<=MAX_OUTPUT)

@@ -118,6 +118,10 @@ const runtimeControlOperationErrors = {
   file_turn_limit: { status: 422, error: "Use up to eight files and 50 MiB per execution." },
   file_image_limit: { status: 422, error: "Images can be up to 4 MiB each and 12 MiB in total." },
   file_image_target_unsupported: { status: 422, error: "A selected Agent or model cannot receive native images." },
+  file_original_mode_invalid: { status: 422, error: "Choose either the original file or a document passage. Check that the original filename is supported." },
+  file_original_target_unsupported: { status: 422, error: "Original files require Codex for every Agent configured to receive attachments." },
+  file_original_limit: { status: 422, error: "Codex original-file attachments must fit within the 12 MiB resource transfer budget." },
+  codex_integration_unavailable: { status: 503, error: "This Run requires a compatible ADT Runtime and split Codex Runner." },
   file_target_unsupported: { status: 422, error: "The execution target has no compatible Agent configured to receive attached files." },
   file_content_unsupported: { status: 422, error: "A selected file has no usable extracted text or supported image format." },
   file_selection_unavailable: { status: 422, error: "A selected file version is unavailable or no longer authorised." },
@@ -212,7 +216,7 @@ export function runtimeControlOperationErrorResponse(code: string) {
 // are classified at the boundary, without sending upstream exception messages.
 export const runtimeControlErrorCodeSchema = z.enum([
   "runtime_unavailable", "runtime_authentication_failed", "protocol_incompatible", "invalid_request",
-  "permission_denied", "knowledge_settings_conflict", "embedding_settings_invalid", "run_not_found", "github_broker_unavailable", "legacy_run_read_only",
+  "codex_delivery_not_recoverable", "permission_denied", "knowledge_settings_conflict", "embedding_settings_invalid", "run_not_found", "github_broker_unavailable", "legacy_run_read_only",
   "invalid_run_snapshot", "invalid_retry", "invalid_cancellation", "invalid_launch_state", "invalid_step_claim",
   "invalid_attempt_state", "invalid_run_state", "invalid_graph_activation", "invalid_conversation_source",
   "workflow_generation_conflict", "workflow_idempotency_conflict", "workflow_instance_conflict",
@@ -348,11 +352,17 @@ export const providerReadinessSchema = z.object({
 export type ProviderReadiness = z.infer<typeof providerReadinessSchema>;
 export type ProviderReadinessCause = NonNullable<ProviderReadiness["readinessCause"]>;
 
+export const codexDeliveryRecoverySchema=z.object({
+  nodeId:z.string().min(1).max(128),
+  iteration:z.number().int().positive().max(2147483647),
+  attempt:z.number().int().positive().max(2147483647),
+}).strict();
+
 export const runtimeControlSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("runs.health"), repositoryId, scope: repositoryContextSchema }).strict(),
   z.object({ operation: z.literal("runs.diagnose"), repositoryId, scope: repositoryContextSchema,
     includeFailureCauses: z.literal(true).optional() }).strict(),
-  z.object({ operation: z.literal("runs.list"), repositoryId, limit: z.number().int().min(1).max(100) }).strict(),
+  z.object({ operation: z.literal("runs.list"), repositoryId, limit: z.number().int().min(1).max(100), pendingCleanupActorId: githubUserIdSchema.optional() }).strict(),
   z.object({ operation: z.literal("runs.detail"), repositoryId, runId }).strict(),
   z.object({ operation: z.literal("runs.find"), repositoryId, key: z.string().min(1).max(128) }).strict(),
   z.object({ operation: z.literal("runs.launch"), repositoryId, snapshot: z.record(z.string(), z.unknown()), implementation: implementationRequestSchema.optional(), advisorVersion: z.literal(1).optional(),
@@ -365,7 +375,7 @@ export const runtimeControlSchema = z.discriminatedUnion("operation", [
     historicalGitReferences: historicalGitReferencesSchema.optional(),
     initiatorId: repositoryId.optional(),
     writing: z.object({ id: writingIdSchema, proposal: writingProposalSchema }).strict().optional(),
-    interactionVersion: z.literal(WORKFLOW_INTERACTION_VERSION).optional(),skillVersion:z.literal(SKILL_EXECUTION_VERSION).optional(),conditionVersion:z.literal(EVALUATOR_VERSION).optional(),
+    interactionVersion: z.literal(WORKFLOW_INTERACTION_VERSION).optional(),skillVersion:z.literal(SKILL_EXECUTION_VERSION).optional(),codexIntegrationVersion:z.literal(1).optional(),conditionVersion:z.literal(EVALUATOR_VERSION).optional(),
     publicationAuthorities: z.record(z.string(), z.string().regex(/^[A-Za-z0-9_-]{43}$/)).optional() }).strict(),
   z.object({ operation: z.literal("conversations.prepare"), repositoryId, scope: repositoryContextSchema,
     submission: conversationSubmissionSchema, advisorShortcut: z.literal(true).optional(), historicalContext: z.literal(true).optional() }).strict(),
@@ -415,6 +425,8 @@ export const runtimeControlSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("runs.display"), repositoryId, scope: repositoryContextSchema, runId,
     activationId: z.string().min(1).max(256) }).strict(),
   z.object({ operation: z.literal("runs.inspection"), repositoryId, runId, actor, actorId: githubUserIdSchema.optional() }).strict(),
+  z.object({ operation: z.literal("runs.codex-delivery"), repositoryId, runId,
+    actorId: githubUserIdSchema, target:codexDeliveryRecoverySchema }).strict(),
   z.object({ operation: z.literal("runs.tools"), repositoryId, runId, actor, actorId: githubUserIdSchema.optional(), decision: toolDecisionSchema.optional() }).strict(),
   publicationInput.extend({ operation: z.literal("runs.publish"), repositoryId }).strict(),
   z.object({ operation: z.literal("broker.claim"), nonce: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/),

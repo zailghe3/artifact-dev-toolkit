@@ -63,13 +63,24 @@ RUN ln -s /opt/codex/bin/codex /usr/local/bin/codex && \
     test ! -e /usr/local/lib/node_modules/@openai/codex
 # Install the minimal runtime libraries, trust store, and Git workspace tooling.
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends libssl3 ca-certificates git sqlite3 && \
+    apt-get install -y --no-install-recommends libssl3 ca-certificates git sqlite3 \
+      python3 python3-openpyxl python3-docx python3-pil python3-reportlab \
+      python3-xlsxwriter python3-lxml fonts-dejavu-core && \
     rm -rf /var/lib/apt/lists/* && \
     dpkg-query -W -f='${Status}\n' ca-certificates | grep -Fxq 'install ok installed' && \
     test -f /etc/ssl/certs/ca-certificates.crt && \
     test -r /etc/ssl/certs/ca-certificates.crt && \
     test -s /etc/ssl/certs/ca-certificates.crt && \
     grep -m 1 -Fq -- '-----BEGIN CERTIFICATE-----' /etc/ssl/certs/ca-certificates.crt
+# Bookworm packages the supporting libraries. Install the two additional
+# universal wheels at image build time with immutable content checks.
+ADD --checksum=sha256:160838e0b8565a8b1f67947675886e9fea18aa5e795db7ae531606d68e785cba https://files.pythonhosted.org/packages/d9/4f/00be2196329ebbff56ce564aa94efb0fbc828d00de250b1980de1a34ab49/python_pptx-1.0.2-py3-none-any.whl /tmp/python_pptx.whl
+ADD --checksum=sha256:f0fa19c6845758ab08074a0cfa8b7aecb71c999ca73d62883bc25cc018c4e548 https://files.pythonhosted.org/packages/18/67/36e9267722cc04a6b9f15c7f3441c2363321a3ea07da7ae0c0707beb2a9c/typing_extensions-4.15.0-py3-none-any.whl /tmp/typing_extensions.whl
+RUN document_site="$(python3 -c 'import site; print(site.getsitepackages()[0])')" && \
+    python3 -m zipfile -e /tmp/typing_extensions.whl "$document_site" && \
+    python3 -m zipfile -e /tmp/python_pptx.whl "$document_site" && \
+    rm /tmp/typing_extensions.whl /tmp/python_pptx.whl && \
+    python3 -c 'import io, openpyxl, docx, PIL, reportlab; from pptx import Presentation; Presentation().save(io.BytesIO())'
 RUN test -n "$(command -v git)" && git --version >/dev/null
 # Prove the copied executable's dynamic dependency closure in the slim image.
 RUN codex_ldd="$(ldd /opt/codex/bin/codex 2>&1)"; codex_ldd_status=$?; \

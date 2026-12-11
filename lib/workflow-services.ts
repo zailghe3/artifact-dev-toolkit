@@ -1,3 +1,4 @@
+import { CODEX_INTEGRATION_VERSION, requiresCodexIntegration } from "./codex-integration-admission.ts";
 import { SKILL_EXECUTION_VERSION } from "../adt-runtime/src/skill-contract.ts";
 import { EVALUATOR_VERSION, usesDeterministicConditions } from "../adt-runtime/src/workflow-condition.ts";
 import {executionFailureEvidenceSchema} from "../adt-runtime/src/provider-execution.ts";
@@ -62,6 +63,7 @@ export async function getWorkflowRunStorage(repositoryId:number){
  const launch=async<T>(run:WorkflowRun,conversation?:ConversationSubmission,initiatorId?:number,
   writing?:{id:string;proposal:import("../adt-runtime/src/writing-contract.ts").WritingProposal},gitReferences?:GitReferences,
   historicalGitReferences?:GitReference[],implementation?:ImplementationRequest,verification?:VerificationAdmission,files?:import("../adt-runtime/src/file-contract.ts").AttachmentSelection[],fileContextAcknowledged?:true,advisorShortcut?:true)=>runtimeControl<T>(config,{operation:"runs.launch",repositoryId,
+    ...(requiresCodexIntegration(run,[...(files??[]),...(conversation?.files??[])])?{codexIntegrationVersion:CODEX_INTEGRATION_VERSION}:{}),
     ...(run.skillSnapshot ? { skillVersion: SKILL_EXECUTION_VERSION } : {}),
   snapshot:run as unknown as Record<string,unknown>,conversation,advisorShortcut,initiatorId,writing,implementation,verification,files,fileContextAcknowledged,gitReferences,historicalGitReferences,publicationAuthorities:await signManagedRepositoryAuthorities(run,env.SESSION_SECRET),
   ...(run.executionPlan && "planVersion" in run.executionPlan && (usesAdvisorBlocks(run.executionPlan) || run.semanticWorkflowSnapshot?.knowledgeQuery)
@@ -72,7 +74,8 @@ export async function getWorkflowRunStorage(repositoryId:number){
     ? {conditionVersion:EVALUATOR_VERSION} : {})});
  return {
   getRun:async(runId:string)=>await runtimeControl<RunDetail|null>(config,{operation:"runs.detail",runId,repositoryId})??undefined,
-  listRuns:async(limit=25)=>await runtimeControl<WorkflowRun[]>(config,{operation:"runs.list",repositoryId,limit}),
+  listRuns:async(limit=25,pendingCleanupActorId?:number)=>
+    await runtimeControl<WorkflowRun[]>(config,{operation:"runs.list",repositoryId,limit,pendingCleanupActorId}),
   findRunByIdempotencyKey:async(key:string)=>await runtimeControl<RunDetail|null>(config,{operation:"runs.find",repositoryId,key})??undefined,
   createRun:(run:WorkflowRun,initiatorId?:number,files?:import("../adt-runtime/src/file-contract.ts").AttachmentSelection[],fileContextAcknowledged?:true)=>launch<RunDetail>(run,undefined,initiatorId,undefined,undefined,undefined,undefined,undefined,files,fileContextAcknowledged),
   createConversationRun:(run:WorkflowRun,submission:ConversationSubmission,initiatorId?:number,gitReferences?:GitReferences,
@@ -85,9 +88,9 @@ export async function getWorkflowRunStorage(repositoryId:number){
     launch<{runId:string}>(run,undefined,initiatorId,writing),
  };
 }
-export async function readWorkflowRunHistory(repositoryId: number, limit: number) {
+export async function readWorkflowRunHistory(repositoryId: number, limit: number, pendingCleanupActorId?:number) {
  try {
-  const runs = await (await getWorkflowRunStorage(repositoryId)).listRuns(limit);
+  const runs = await (await getWorkflowRunStorage(repositoryId)).listRuns(limit,pendingCleanupActorId);
   return { status: "available" as const, runs };
  } catch (error) {
   if (isRuntimeServiceFailure(error)) return { status: "unavailable" as const, observation: error.observation };

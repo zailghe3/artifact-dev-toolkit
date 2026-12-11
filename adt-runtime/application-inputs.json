@@ -1,5 +1,6 @@
 [
   "codex-runner/release.json",
+  "codex-runner/src/agent-resources-contract.ts",
   "codex-runner/src/runner-failure-contract.ts",
   "lib/adt-data-authority.ts",
   "lib/adt-data-contract.ts",
@@ -34,6 +35,7 @@
   "lib/bounded-json.ts",
   "lib/codex-cloud-adapter.ts",
   "lib/codex-cloud-gateway.ts",
+  "lib/codex-integration-admission.ts",
   "lib/codex-runner-adapter.ts",
   "lib/codex-runner-client.ts",
   "lib/codex-runner-operational-contract.ts",
@@ -99,6 +101,7 @@
   "lib/workflow-agent-output.ts",
   "lib/workflow-approvals.ts",
   "lib/workflow-block-registry.ts",
+  "lib/workflow-codex-integration.ts",
   "lib/workflow-connection-definition-repository.ts",
   "lib/workflow-connection-definitions.ts",
   "lib/workflow-connection-test.ts",

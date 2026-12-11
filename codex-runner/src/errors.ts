@@ -1,3 +1,4 @@
+import { ResourceContractError } from "./agent-resources-contract.js";
 import { randomUUID } from "node:crypto";
 import { AppServerProtocolFailure, type DeviceAuthFailureReason } from "./app-server-client.js";
 
@@ -22,6 +23,7 @@ export function filesystemFailure(error:unknown) {
 }
 export function safeError(error:unknown): SafeError {
  if(error instanceof SafeError)return error;
+ if(error instanceof ResourceContractError)return new SafeError("invalid_request",400);
  if(error instanceof AppServerProtocolFailure)return new SafeError("app_server_unavailable",503,{
   failureCause:error.causeCode,origin:"app_server",jsonRpcCode:error.jsonRpcCode,exitCode:error.exitCode,incidentId:randomUUID(),
  });

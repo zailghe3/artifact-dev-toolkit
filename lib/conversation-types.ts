@@ -33,6 +33,8 @@ export type ResponseSection = {
 };
 
 export type ConversationTurn = {
+  deliverables?: import("../adt-runtime/src/file-contract.ts").GeneratedFile[];
+  collectionFailed?: true;
   files?: import("./file-execution.ts").AdmittedFile[];
   id: string;
   ordinal: number;

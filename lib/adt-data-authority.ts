@@ -19,6 +19,8 @@ export function authorizeNativeAdtTool(detail:RunDetail|undefined,scope:GraphNod
   const plan=detail.run.executionPlan,node=plan&&"planVersion" in plan?plan.nodes.find(node=>node.id===scope.nodeId):undefined;
   const attempt=detail.attempts.filter(a=>a.stepId===scope.nodeId).sort((a,b)=>a.iteration-b.iteration||a.attempt-b.attempt).at(-1);
   const agent=node?.blockType==="agent"?detail.run.agentSnapshots[node.config.agentId]:undefined;
-  if(!agent?.tools?.map(grantKey).includes(name)||!attempt||attempt.agentId!==agent.id||attempt.connectionKey!==agent.connectionKey||attempt.graphActivationId!==scope.activationId||attempt.iteration!==scope.iteration||attempt.attempt!==scope.attempt||attempt.status!=="starting"||!getProviderConnectionType(detail.run.connectionSnapshots[attempt.connectionKey]?.adapter??"")?.capabilities.agentTools)throw new Error("adt_data_authority_invalid");
+  const adapter=attempt&&detail.run.connectionSnapshots[attempt.connectionKey]?.adapter;
+  const codex=adapter==="codex-runner";
+  if(!agent?.tools?.map(grantKey).includes(name)||!attempt||attempt.agentId!==agent.id||attempt.connectionKey!==agent.connectionKey||attempt.graphActivationId!==scope.activationId||attempt.iteration!==scope.iteration||attempt.attempt!==scope.attempt||attempt.status!==(codex?"waiting_provider":"starting")||!codex&&!getProviderConnectionType(adapter??"")?.capabilities.agentTools)throw new Error("adt_data_authority_invalid");
   return detail.run.repositoryContext!;
 }

@@ -9,8 +9,8 @@ import { browserMutationRejection } from '../lib/request-origin.ts';
 const require = installTsxHook();
 const Module = require('node:module');
 const { renderToReadableStream } = require('react-dom/server');
-async function renderPage(page) {
-  const stream = await renderToReadableStream(await page());
+async function renderPage(page, searchParams = {}) {
+  const stream = await renderToReadableStream(await page({searchParams: Promise.resolve(searchParams)}));
   await stream.allReady;
   return new Response(stream).text();
 }
@@ -18,6 +18,7 @@ const app = 'https://adt.example';
 const access = { repositoryId: 42 };
 
 let allowed = false;
+let cleanupOperator = false;
 let authorizationError;
 let history = { status: 'unavailable' };
 let scopedRequests = [];
@@ -36,11 +37,18 @@ Module._load = function(name, parent, isMain) {
     requireApiRepositoryAccess: async request => browserMutationRejection(request) ?? (allowed ? { access } : Response.json({}, { status: 401 })),
     requireRepositoryAccess: async () => {
       if (authorizationError) throw authorizationError;
-      return { access };
+      return { access, session: { githubId: 123 } };
     },
   };
   if (name === '@/lib/workflow-services') return {
-    readWorkflowRunHistory: async (repositoryId, limit) => { scopedRequests.push([repositoryId, limit]); return history; },
+    readWorkflowRunHistory: async (repositoryId, limit, pendingCleanupActorId) => {
+      scopedRequests.push(pendingCleanupActorId===undefined?[repositoryId,limit]:[repositoryId,limit,pendingCleanupActorId]);
+      return history;
+    },
+    workflowRuntimeCommand: async command => {
+      assert.deepEqual(command,{operation:'permissions.check',repositoryId:42,actorId:123,role:'operator'});
+      return cleanupOperator;
+    },
     diagnoseADTRuntimeExecutionPath: async scope => { scopedRequests.push(scope); return { schema: 'adt.runtime-management.v1' }; },
     getRuntimeCodexRunnerClient: async repositoryId => { scopedRequests.push(repositoryId); return runtimeClient; },
     getWorkflowRunStorage: repositoryId => realWorkflowServices.getWorkflowRunStorage(repositoryId),
@@ -79,6 +87,26 @@ test('Workflow pages render the retryable outage state and show an empty history
   authorizationError = denied;
   try { await assert.rejects(pages[0](), denied); }
   finally { authorizationError = undefined; }
+});
+
+test('Run history exposes the pending cleanup filter to repository operators', async () => {
+  scopedRequests = [];
+  history = { status: 'available', runs: [] };
+  const page = pages[1];
+  const denied = await renderPage(page, {runnerCleanup: 'pending'});
+  assert.match(denied, /no workflow runs yet/i);
+  assert.doesNotMatch(denied, /View runs awaiting Runner cleanup/);
+
+  cleanupOperator = true;
+  try {
+    assert.match(await renderPage(page), /View runs awaiting Runner cleanup/);
+    const filtered = await renderPage(page, {runnerCleanup: 'pending'});
+    assert.match(filtered, /Runs awaiting Runner cleanup/);
+    assert.match(filtered, /No pending Runner cleanup/);
+    assert.deepEqual(scopedRequests, [[42, 50], [42, 50], [42, 100, 123]]);
+  } finally {
+    cleanupOperator = false;
+  }
 });
 
 test('Workflow API and page loader keep Runtime service failures separate from repository denial', async t => {

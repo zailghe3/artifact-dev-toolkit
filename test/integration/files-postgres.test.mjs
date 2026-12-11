@@ -19,7 +19,7 @@ import { signedDigestHeaders } from "../../lib/adt-runtime-client.ts";
 import { compileWorkflowV2ExecutionPlan, workflowDefinitionSchema } from "../../lib/workflow-definitions.ts";
 import { conversationRunKey } from "../../adt-runtime/src/conversation-contract.ts";
 import { context, agent, connection as advisorConnection, run } from "../support/advisor-fixtures.mjs";
-import { deterministicConnection } from "../../lib/workflow-connections.ts";
+import { codexRunnerDescriptor, deterministicConnection } from "../../lib/workflow-connections.ts";
 
 import { defaultAdvisorDefinitions } from "../../lib/advisor-default.ts";
 import { WORKFLOW_INTERACTION_VERSION } from "../../adt-runtime/src/workflow-interaction-contract.ts";
@@ -29,6 +29,25 @@ import { DOCUMENT_CONTEXT_BYTES } from "../../adt-runtime/src/file-contract.ts";
 const { S3Client, CreateBucketCommand, PutBucketPolicyCommand, HeadBucketCommand, PutObjectCommand,
   CreateMultipartUploadCommand, ListMultipartUploadsCommand } = createRequire(new URL("../../adt-runtime/package.json", import.meta.url))("@aws-sdk/client-s3");
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+function revenueWorkbook(total) {
+  return execFileSync("python3",["-c",`
+import sys, zipfile
+from io import BytesIO
+folder = "http://schemas.openxmlformats.org"
+sheet = folder + "/spreadsheetml/2006/main"
+relations = folder + "/officeDocument/2006/relationships"
+package = folder + "/package/2006/relationships"
+types = folder + "/package/2006/content-types"
+buffer = BytesIO()
+with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as book:
+    book.writestr("[Content_Types].xml", f'<Types xmlns="{types}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>')
+    book.writestr("_rels/.rels", f'<Relationships xmlns="{package}"><Relationship Id="rId1" Type="{relations}/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+    book.writestr("xl/workbook.xml", f'<workbook xmlns="{sheet}" xmlns:r="{relations}"><sheets><sheet name="Analysis" sheetId="1" r:id="rId1"/></sheets></workbook>')
+    book.writestr("xl/_rels/workbook.xml.rels", f'<Relationships xmlns="{package}"><Relationship Id="rId1" Type="{relations}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+    book.writestr("xl/worksheets/sheet1.xml", f'<worksheet xmlns="{sheet}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Total revenue</t></is></c><c r="B1"><v>{int(sys.argv[1])}</v></c></row></sheetData></worksheet>')
+sys.stdout.buffer.write(buffer.getvalue())
+`,String(total)]);
+}
 const scope = { repositoryId: 42, actorId: 123 };
 const bucket = "adt-files";
 let endpoint = process.env.ADT_TEST_FILES_ENDPOINT;
@@ -70,7 +89,8 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
   const recoveryActorId = 999;
   const env = { ADT_RUNTIME_AUTH_SECRET: authSecret, ADT_RUNTIME_WRAPPING_PUBLIC_KEY: keys.publicKey,
     ADT_PERMISSION_RECOVERY_ADMINISTRATORS: `${scope.repositoryId}:${recoveryActorId}`,
-    WORKFLOW_ENABLE_DETERMINISTIC_TEST_CONNECTION: "true" };
+    WORKFLOW_ENABLE_DETERMINISTIC_TEST_CONNECTION: "true",
+    CODEX_RUNNER_BASE_URL:"https://runner.example.test",CODEX_RUNNER_SHARED_SECRET:"fixture-runner-secret" };
   const advisorInputs = [];
   const provider = async (url, init) => {
     assert.equal(new URL(url).pathname, "/v1/chat/completions");
@@ -86,11 +106,74 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
     return Response.json({ id: "advisor-fixture", object: "chat.completion", model: "gpt-5", created: 1,
       choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content } }] });
   };
+  const codexStarts = [], codexJobs = new Map();
+  let loseDeliveryOnce = true, loseRegistrationOnce = true, retainedMode;
+  let filesOffline=false, acknowledgementFailure;
+  const deliveryAcknowledgements=new Map();
+  const runnerFetcher = async (target, init) => {
+    assert.equal(new Headers(init.headers).get("x-codex-runner-secret"),"fixture-runner-secret");
+    const {pathname} = new URL(target);
+    if(pathname==="/v1/resource-capabilities")return Response.json({version:1,approvalBudget:true,deliveryAcknowledgement:true});
+    if(pathname==="/v1/jobs/resources"){
+      const submitted=JSON.parse(init.body);
+      const input=submitted.resources.inputs[0];
+      const rows=Buffer.from(input.base64,"base64").toString().trim().split("\n").slice(1);
+      const total=rows.reduce((sum,row)=>sum+Number(row.split(",")[1]),0);
+      const output=revenueWorkbook(total);
+      const jobId=sha(submitted.idempotencyKey).slice(0,48);
+      codexStarts.push({submitted,jobId});
+      codexJobs.set(jobId,{output,mode:retainedMode,outputText:`The total revenue is ${total}.`,
+        acknowledgementRequests:0, deliveryRequests:0, registrations:0});
+      return Response.json({jobId,state:"queued"},{status:202});
+    }
+    const [,jobId,suffix]=/^\/v1\/jobs\/([a-f0-9]{48})(?:\/(deliverables))?$/.exec(pathname)??[];
+    const job=codexJobs.get(jobId);
+    if(!job)return Response.json({error:"not_found"},{status:404});
+    if(suffix==="deliverables"){
+      if(init.method==="POST"){
+        job.acknowledgementRequests++;
+        if(job.mode==="acknowledgement"&&acknowledgementFailure==="before_accept")
+          throw new TypeError("simulated acknowledgement transport failure");
+        const {digest}=JSON.parse(init.body);
+        const prior=deliveryAcknowledgements.get(jobId);
+        if(prior)assert.equal(digest,prior);
+        deliveryAcknowledgements.set(jobId,digest);
+        if(job.mode==="acknowledgement"&&acknowledgementFailure==="lost_response")
+          throw new TypeError("simulated loss of the accepted acknowledgement response");
+        return Response.json({jobId});
+      }
+      job.deliveryRequests++;
+      if(job.mode==="missing")return Response.json({jobId,delivery:{status:"collection_failed"}});
+      if(job.mode==="invalid")return Response.json({jobId,delivery:{status:"ready",files:[{filename:"bad.txt",mediaType:"text/plain",base64:"WA==",size:1,sha256:"a".repeat(64)}]}});
+      if(loseDeliveryOnce){loseDeliveryOnce=false;throw new TypeError("simulated lost delivery response")}
+      return Response.json({jobId,delivery:{status:"ready",files:[{filename:"analysis.xlsx",mediaType:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        base64:job.output.toString("base64"),size:job.output.length,sha256:sha(job.output)},
+        ...(job.mode==="partial"?[{filename:"notes.txt",mediaType:"text/plain",base64:"WA==",size:1,sha256:sha("X")}]:[])]}});
+    }
+    return Response.json({jobId,state:"completed",resourcesPrepared:true,outputText:job.outputText});
+  };
   let runtime, application, config, service, storage;
   async function start(configuration = storageConfiguration()) {
     storage = configuration.adapter;
     service = new FileService(pool, configuration);
-    application = createRuntimeApplication({ pool, ...installation, env, files: service, providerFetcher: provider,
+    const register = service.registerCodexDeliverable.bind(service);
+    service.registerCodexDeliverable = async (...args) => {
+      const [authority,activation,file]=args;
+      const job=codexJobs.get(activation.jobId);
+      if(job)job.registrations++;
+      if(job?.mode==="partial"&&file.filename==="notes.txt"&&filesOffline){
+        await pool.query("UPDATE workflow_step_attempts SET provider_poll_count=720 WHERE run_id=$1 AND provider_task_id=$2",
+          [authority.runId,activation.jobId]);
+        throw new Error("simulated temporary loss of the Files service");
+      }
+      const result = await register(...args);
+      if (loseRegistrationOnce) {
+        loseRegistrationOnce = false;
+        throw new Error("simulated lost registration response after commit");
+      }
+      return result;
+    };
+    application = createRuntimeApplication({ pool, ...installation, env, files: service, providerFetcher: provider,runnerFetcher,
       permissionFetcher: async () => Response.json({ id: scope.actorId, login: "fixture-user" }) });
     runtime = await createRuntimeServer({ files: service, host: "127.0.0.1", port: 0, authSecret, privateKeyPem: keys.privateKey,
       revision: "files-integration", canOperateFiles: (repositoryId, actorId) => application.hasPermission(repositoryId, actorId, "operator"),
@@ -283,7 +366,7 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
       if (["succeeded", "failed"].includes(execution?.status)) break;
       await delay(100);
     }
-    assert.equal(execution?.status, "succeeded", execution?.failure);
+    assert.equal(execution?.status, "succeeded", execution?.failure??`Run ${runId} remained ${execution?.status}`);
     return execution;
   }
   const execution = await completed(first.runId);
@@ -368,6 +451,129 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
     const saved = await runtimeControl(config, { operation: "runs.detail", repositoryId: scope.repositoryId, runId: alternative.runId });
     assert.deepEqual(saved.files, chosenDetail.files);
     assert.match((await completed(alternative.runId)).output, new RegExp(finalPassage));
+  }
+
+  const incoming = Buffer.from("region,revenue\nUK,7\nNL,13\n");
+  const dataset = (await reserve("dataset.csv",incoming)).selection;
+  await checked(await transfer(dataset,"upload",incoming));
+  await assert.rejects(launch({...dataset,original:true}),error=>error.code==="codex_integration_unavailable");
+  const codexAgent = {...safeAgent,connectionKey:"codex-primary",adapterOptions:{environmentKey:"desk",collectDeliverables:true}};
+  for(const kind of ["agent","workflow"]){
+    const codexWorkflow = kind==="agent"?{...definition,id:`agent-${sha(codexAgent.id)}`,
+      nodes:[{id:"respond",blockType:"agent",blockVersion:1,config:{agentId:codexAgent.id}}],
+      limits:{maxStepExecutions:1}}:definition;
+    const submission={conversationId:randomUUID(),turnId:randomUUID(),after:null,exactTurnIds:[],
+      message:"Calculate total revenue",target:{kind,id:kind==="agent"?codexAgent.id:codexWorkflow.id},files:[{...dataset,original:true}]};
+    const snapshot=run({workflow:codexWorkflow,executionPlan:compileWorkflowV2ExecutionPlan(codexWorkflow,[codexAgent]),
+      agents:[codexAgent],connections:[codexRunnerDescriptor(true)],initialInput:submission.message,clientIdempotencyKey:conversationRunKey(submission)});
+    const admitted=await runtimeControl(config,{operation:"runs.launch",repositoryId:scope.repositoryId,snapshot,
+      initiatorId:scope.actorId,codexIntegrationVersion:1,conversation:submission});
+    assert.match((await completed(admitted.runId)).output,/total revenue is 20/);
+    const created=codexStarts.at(-1);
+    assert.equal(created.submitted.resources.inputs[0].versionId,dataset.versionId);
+    assert.equal(created.submitted.resources.inputs[0].sha256,sha(incoming));
+    assert.doesNotMatch(created.submitted.prompt,/UK,7/);
+    const result=await runtimeControl(config,{operation:"runs.detail",repositoryId:scope.repositoryId,runId:admitted.runId});
+    assert.equal(result.files[0].mode,"original");
+    const [delivery]=result.deliverables;
+    assert.equal(result.deliverables.length,1);
+    assert.equal(delivery.jobId,created.jobId);
+    assert.equal(delivery.nodeId,kind==="agent"?"respond":"analyse");
+    assert.equal(delivery.sha256,sha(codexJobs.get(created.jobId).output));
+    assert.deepEqual(Buffer.from(await (await transfer({id:delivery.id,versionId:delivery.versionId},"download")).arrayBuffer()),codexJobs.get(created.jobId).output);
+    const conversation=await runtimeControl(config,{operation:"conversations.detail",repositoryId:scope.repositoryId,
+      scope:context,id:admitted.conversationId});
+    assert.equal(conversation.turns[0].deliverables[0].versionId,delivery.versionId);
+  }
+  assert.equal(codexStarts.length,2);
+  assert.equal(loseRegistrationOnce,false);
+  assert.equal((await pool.query("SELECT count(*)::int AS count FROM codex_deliverables")).rows[0].count,2);
+
+  const recover=async(mode,verify)=>{
+    retainedMode=mode;
+    const workflow={...definition,id:`recovery-${mode}`};
+    const submission={conversationId:randomUUID(),turnId:randomUUID(),after:null,exactTurnIds:[],
+      message:"Calculate total revenue",target:{kind:"workflow",id:workflow.id},files:[{...dataset,original:true}]};
+    const snapshot=run({workflow,executionPlan:compileWorkflowV2ExecutionPlan(workflow,[codexAgent]),
+      agents:[codexAgent],connections:[codexRunnerDescriptor(true)],initialInput:submission.message,clientIdempotencyKey:conversationRunKey(submission)});
+    const admitted=await runtimeControl(config,{operation:"runs.launch",repositoryId:scope.repositoryId,snapshot,
+      initiatorId:scope.actorId,codexIntegrationVersion:1,conversation:submission});
+    assert.match((await completed(admitted.runId)).output,/total revenue is 20/);
+    const getDetail=()=>runtimeControl(config,{operation:"runs.detail",repositoryId:scope.repositoryId,runId:admitted.runId});
+    const detail=await getDetail(),attempt=detail.attempts.find(value=>value.providerTaskId);
+    assert.equal(detail.run.status,"succeeded");
+    const command={operation:"runs.codex-delivery",repositoryId:scope.repositoryId,actorId:scope.actorId,
+      runId:admitted.runId,target:{nodeId:attempt.stepId,iteration:attempt.iteration,attempt:attempt.attempt}};
+    await assert.rejects(runtimeControl(config,{...command,actorId:111}),error=>error.code==="permission_denied");
+    await verify({command,detail,attempt,getDetail});
+  };
+  filesOffline=true;
+  await recover("partial",async({command,detail,attempt,getDetail})=>{
+    assert.equal(attempt.providerState,"codex_collection_recoverable");
+    assert.equal(detail.deliverables.length,1);
+    const original=detail.deliverables[0].versionId;
+    assert.deepEqual(await runtimeControl(config,command),{status:"deferred"});
+    filesOffline=false;
+    assert.deepEqual(await runtimeControl(config,command),{status:"registered",count:2,acknowledgement:"confirmed"});
+    // A durable Files receipt can outlive the acknowledgement and status write.
+    await pool.query("UPDATE workflow_step_attempts SET provider_state='codex_collection_recoverable' WHERE run_id=$1 AND provider_task_id=$2",
+      [command.runId,attempt.providerTaskId]);
+    assert.deepEqual(await runtimeControl(config,command),{status:"registered",count:2,acknowledgement:"confirmed"});
+    const recovered=await getDetail();
+    assert.equal(recovered.deliverables.length,2);
+    assert.equal(recovered.deliverables.find(file=>file.filename==="analysis.xlsx").versionId,original);
+    assert.equal(recovered.attempts.find(item=>item.providerTaskId===attempt.providerTaskId).providerState,"codex_collection_complete");
+    assert.match(deliveryAcknowledgements.get(attempt.providerTaskId),/^[a-f0-9]{64}$/);
+  });
+  acknowledgementFailure="before_accept";
+  await recover("acknowledgement",async({command,detail,attempt,getDetail})=>{
+    const job=codexJobs.get(attempt.providerTaskId);
+    const [file]=detail.deliverables;
+    const selection={id:file.id,versionId:file.versionId};
+    const pendingList={operation:"runs.list",repositoryId:scope.repositoryId,limit:100,pendingCleanupActorId:scope.actorId};
+    const assertPending=async()=>assert.equal((await getDetail()).attempts.find(item=>item.attempt===attempt.attempt&&
+      item.stepId===attempt.stepId).codexDeliveryAcknowledgement,"pending");
+    assert.equal(attempt.status,"succeeded");
+    assert.equal(attempt.providerState,"codex_collection_complete");
+    assert.equal(attempt.codexDeliveryAcknowledgement,"pending");
+    assert.equal(job.acknowledgementRequests,2);
+    assert.equal(job.deliveryRequests,1);
+    assert.equal(deliveryAcknowledgements.has(attempt.providerTaskId),false);
+    assert.deepEqual(Buffer.from(await (await transfer(selection,"download")).arrayBuffer()),job.output);
+    assert.ok((await runtimeControl(config,pendingList)).some(run=>run.id===command.runId));
+    await assert.rejects(runtimeControl(config,{...pendingList,pendingCleanupActorId:111}),error=>error.code==="permission_denied");
+    await assert.rejects(runtimeControl(config,{...command,repositoryId:scope.repositoryId+1}),error=>error.code==="run_not_found");
+    assert.equal(job.acknowledgementRequests,2);
+
+    await stop();
+    await start();
+    application.start();
+    await assertPending();
+    acknowledgementFailure="lost_response";
+    assert.deepEqual(await runtimeControl(config,command),{status:"registered",count:1,acknowledgement:"pending"});
+    assert.match(deliveryAcknowledgements.get(attempt.providerTaskId),/^[a-f0-9]{64}$/);
+    assert.equal(job.acknowledgementRequests,4);
+    await assertPending();
+
+    acknowledgementFailure=undefined;
+    const confirmed={status:"registered",count:1,acknowledgement:"confirmed"};
+    assert.deepEqual(await runtimeControl(config,command),confirmed);
+    assert.deepEqual(await runtimeControl(config,command),confirmed);
+    assert.equal(job.acknowledgementRequests,5);
+    assert.equal(job.deliveryRequests,1);
+    assert.equal(job.registrations,1);
+    const after=await getDetail();
+    assert.equal(after.run.status,"succeeded");
+    assert.deepEqual(after.deliverables,[file]);
+    assert.equal(after.attempts.find(item=>item.providerTaskId===attempt.providerTaskId).codexDeliveryAcknowledgement,"confirmed");
+    assert.equal((await runtimeControl(config,pendingList)).some(run=>run.id===command.runId),false);
+  });
+  for(const mode of ["missing","invalid"]){
+    await recover(mode,async({command,detail,attempt})=>{
+      assert.equal(attempt.providerState,"codex_collection_lost");
+      assert.equal(detail.deliverables,undefined);
+      assert.deepEqual(await runtimeControl(config,command),{status:"lost"});
+    });
   }
 
   const removable = await checked(await command({ action: "get", id: large.id }));

@@ -1,3 +1,6 @@
+import {CodexRunnerWorkflowGateway,RunnerGatewayError} from "./codex-runner-workflow-gateway.ts";
+import {acknowledgeCodexRegistration,exactCodexDelivery} from "./workflow-codex-integration.ts";
+import { CODEX_INTEGRATION_VERSION, requiresCodexIntegration } from "./codex-integration-admission.ts";
 import { SKILL_EXECUTION_VERSION } from "../adt-runtime/src/skill-contract.ts";
 import { assertRunSkills, sameSkillSelections, skillSelections } from "./skill-admission.ts";
 import { EVALUATOR_VERSION, usesDeterministicConditions } from "../adt-runtime/src/workflow-condition.ts";
@@ -5,7 +8,7 @@ import { selectedAdvisorWorkflowId } from "../adt-runtime/src/operational-settin
 import { fileSelectionReceipt } from "../adt-runtime/src/file-contract.ts";
 import { ollamaVisionAvailable } from "../adt-runtime/src/ollama.ts";
 import { parseOllamaAllowedBaseUrls } from "../adt-runtime/src/ollama-configuration.ts";
-import { freezeFileInputs, recordFileInputs, runFileInputs } from "./file-execution.ts";
+import { freezeFileInputs, recordFileInputs, runFileDeliverables, runFileInputs } from "./file-execution.ts";
 import { freezeKnowledgeContext, workflowKnowledgeContext } from "./workflow-knowledge-context.ts";
 import { usesAdvisorBlocks, ADVISOR_WORKFLOW_VERSION } from "../adt-runtime/src/advisor-proposal-contract.ts";
 import { WorkflowProposals, workflowProposalActions } from "./workflow-proposals.ts";
@@ -78,12 +81,13 @@ export { createWorkflowCoordinator };
 
 export type RuntimeApplicationOptions = {
   pool: Pool;
-  files?: Pick<import("../adt-runtime/src/file-service.ts").FileService, "imagesForRun">;
+  files?: import("../adt-runtime/src/file-service.ts").CodexFileService & Pick<import("../adt-runtime/src/file-service.ts").FileService,"imagesForRun">;
   rootKey: RuntimeRootKey;
   activeKeyVersion: number;
   env: Record<string, string | undefined>;
   onError?: WorkflowExecutionOptions["onError"];
   providerFetcher?: typeof fetch;
+  runnerFetcher?: typeof fetch;
   permissionFetcher?: typeof fetch;
 };
 
@@ -93,7 +97,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
   const permissionsFor = (repositoryId: number) => new ToolPermissionStore(db, env, repositoryId, options.permissionFetcher);
   const hasPermission = (repositoryId: number, actorId: number, role: ToolPermission) => permissionsFor(repositoryId).has(actorId, role);
   const runnerTransport = runnerTransportCategory(env.CODEX_RUNNER_TRANSPORT);
-  const runnerFetcher = runnerTransport === "swarm-internal" ? fetchSwarmRunner : undefined;
+  const runnerFetcher = options.runnerFetcher ?? (runnerTransport === "swarm-internal" ? fetchSwarmRunner : undefined);
   const service = { base: env.ADT_RUNTIME_WORKER_URL, authSecret: env.ADT_RUNTIME_AUTH_SECRET };
   const credential = (context: RunRepositoryContext) => requestRepositoryCredential(service, { purpose: "artifacts", context });
   const vaultFor = (database: WorkflowD1Database, repositoryId: number) =>
@@ -137,7 +141,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
   const knowledgeIndex = (database: PostgresWorkflowDatabase, context: RunRepositoryContext, token: RepositoryCredential) =>
     createRuntimeKnowledgeIndex(database, context, token, vaultFor(database, context.repositoryId), env, options.providerFetcher);
   const coordinator = createWorkflowCoordinator({ pool, env, vaultFor, credential, managedCredential, runnerFetcher,
-    fileImages: options.files && (authority => options.files!.imagesForRun(authority)),
+    fileImages: options.files && (authority => options.files!.imagesForRun(authority)), fileService: options.files,
     nativeDataFor: database => createNativeAdtDataAccess(database, {}, credential, (context, token) => knowledgeIndex(database, context, token)),
     onError: options.onError });
   async function assertAdvisorTarget(database: PostgresWorkflowDatabase, repositoryId: number,
@@ -417,7 +421,11 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         const broker=await credential(command.scope).then(()=>true,()=>false);
         return {checkpoint:Boolean(check.rows[0]?.checkpoint),workflow:Boolean(check.rows[0]?.workflow),broker};
       }
-      case "runs.list": return storage.listRuns(command.limit);
+      case "runs.list": {
+        const pendingCleanup=command.pendingCleanupActorId!==undefined;
+        if(pendingCleanup&&!await permissions.has(command.pendingCleanupActorId,"operator"))throw new Error("permission_denied");
+        return storage.listRuns(command.limit,pendingCleanup);
+      }
       case "runs.find": {
         const detail = await storage.findRunByIdempotencyKey(command.key);
         if (!detail) return null;
@@ -453,6 +461,8 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
           run.workflowGeneration !== 1 || run.status !== "queued" || isLegacyRunReadOnly(run)) throw new Error("invalid_run_snapshot");
         if (run.executionOverrides !== undefined) throw new Error("invalid_run_snapshot");
         if (run.skillSnapshot && command.skillVersion !== SKILL_EXECUTION_VERSION) throw new Error("skill_runtime_unavailable");
+        if (requiresCodexIntegration(run,[...(command.files??[]),...(command.conversation?.files??[])]) &&
+            command.codexIntegrationVersion!==CODEX_INTEGRATION_VERSION) throw new Error("codex_integration_unavailable");
         assertRunSkills(run, command.conversation?.target.kind === "agent");
         if (command.conversation && !sameSkillSelections(run.skillSnapshot?.selections, skillSelections(command.conversation.settings)))
           throw new Error("skill_configuration");
@@ -654,8 +664,8 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         ? await new WorkflowRunContent(db).page(run.id) : undefined;
       const proposalActions = run.status === "succeeded" ? await workflowProposalActions(db, run.id) : [];
       const knowledgeContext = run.semanticWorkflowSnapshot?.knowledgeQuery ? await workflowKnowledgeContext(db, run.id) : undefined;
-      const files = await runFileInputs(db, run.id);
-      return { ...detail, ...(files.length ? { files } : {}), ...(knowledgeContext ? { knowledgeContext } : {}), ...(proposalActions.length ? { proposalActions } : {}), ...(conversation ? { conversation } : {}), ...(content ? { content } : {}) };
+      const [files,deliverables] = await Promise.all([runFileInputs(db, run.id),runFileDeliverables(db,run.id)]);
+      return { ...detail, ...(deliverables.length ? { deliverables } : {}), ...(files.length ? { files } : {}), ...(knowledgeContext ? { knowledgeContext } : {}), ...(proposalActions.length ? { proposalActions } : {}), ...(conversation ? { conversation } : {}), ...(content ? { content } : {}) };
     }
     if (!context || isLegacyRunReadOnly(run)) throw new Error("legacy_run_read_only");
     assertRunExecutionPolicy(run);
@@ -692,6 +702,41 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
       case "runs.inspection": {
         const operator = await permissions.has(command.actorId, "operator");
         return { approval: await approvals.active(run.id) ?? null, tools: await journal.inspect(run.id, operator, command.actor, command.actorId), operator };
+      }
+      case "runs.codex-delivery": {
+        if (!await permissions.has(command.actorId,"operator")) throw new Error("permission_denied");
+        const {target}=command;
+        const attempt=detail.attempts.find(item=>item.stepId===target.nodeId&&item.iteration===target.iteration&&item.attempt===target.attempt);
+        const optionsAtAdmission=attempt&&run.agentSnapshots[attempt.agentId]?.adapterOptions as {collectDeliverables?:boolean}|undefined;
+        if(!attempt?.providerTaskId||!attempt.graphActivationId||attempt.outputText===undefined||
+          run.connectionSnapshots[attempt.connectionKey]?.adapter!=="codex-runner"||!optionsAtAdmission?.collectDeliverables||
+          (["pending","starting","waiting_provider"].includes(attempt.status)&&!["succeeded","failed","cancelled","rejected"].includes(run.status))||
+          !["codex_collection_pending","codex_collection_recoverable","codex_collection_lost","codex_collection_failed","codex_collection_complete"].includes(attempt.providerState??""))
+          throw new Error("codex_delivery_not_recoverable");
+        const files=options.files;
+        if(!files)return {status:"deferred"};
+        const authority={runId:run.id,nodeId:attempt.stepId,generation:attempt.codexCompletedGeneration??run.workflowGeneration};
+        const activation={activationId:attempt.graphActivationId,iteration:attempt.iteration,attempt:attempt.attempt,jobId:attempt.providerTaskId};
+        const gateway=new CodexRunnerWorkflowGateway(runnerTransportFromEnvironment(env),options.runnerFetcher);
+        const repositoryId=context.repositoryId;
+        const registered=await files.registeredCodexDelivery(authority,activation,repositoryId);
+        if(registered)return acknowledgeCodexRegistration({gateway,files,authority,activation,repositoryId,registered});
+        if(attempt.providerState==="codex_collection_lost")return {status:"lost"};
+        try {
+          const job=await gateway.get(activation.jobId).catch(error=>{
+            if(error instanceof RunnerGatewayError&&error.code==="not_found")return undefined;
+            throw error;
+          });
+          if(job&&(job.state!=="completed"||job.outputText!==attempt.outputText))throw new Error("codex_delivery_not_recoverable");
+          const delivery=job?await exactCodexDelivery(gateway,job.jobId):{status:"collection_failed" as const};
+          const result=await files.registerCodexDelivery(authority,activation,delivery,context.repositoryId);
+          return result.status==="registered"
+            ? acknowledgeCodexRegistration({gateway,files,authority,activation,repositoryId,registered:result})
+            : result;
+        } catch(error) {
+          if(error instanceof Error&&error.message==="codex_delivery_not_recoverable")throw error;
+          return {status:"deferred"};
+        }
       }
       case "runs.tools":
         return operateRuntimeTools({ ...command, journal, repository: toolRepository(context),

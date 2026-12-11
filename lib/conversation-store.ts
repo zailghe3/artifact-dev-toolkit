@@ -1,3 +1,4 @@
+import { runFileDeliverables } from "./file-execution.ts";
 import { parseStoredOperationDiagnostics, workflowOperationDiagnosticSchema } from "./workflow-operation-diagnostics.ts";
 import { executionOverridesSchema } from "../adt-runtime/src/conversation-execution-contract.ts";
 import { MAX_CONVERSATION_REFERENCES, referencePartSchema, type ConversationReference, type ReferenceOption, type ResolvedReference } from "../adt-runtime/src/conversation-reference-contract.ts";
@@ -449,12 +450,16 @@ export class ConversationStore {
     const turns = await Promise.all(selected.map(async row => {
       const context = JSON.parse(row.context_json) as StoredConversationContext;
       const summaryUsed = context.version === 1 ? Boolean(context.summary) : context.summaryIncluded;
-      const [sections, content] = await Promise.all([
+      const [sections, content, deliverables, collectionFailure] = await Promise.all([
         row.status === "succeeded" ? actions.sections(row.run_id, row.final_output) : [],
         row.interactive ? contentStore.page(row.run_id, undefined, row.id === focus && before === undefined ? section : undefined) : undefined,
+        runFileDeliverables(this.db,row.run_id),
+        this.db.prepare("SELECT 1 FROM workflow_step_attempts WHERE run_id=? AND provider_state IN ('codex_collection_failed','codex_collection_recoverable','codex_collection_lost') LIMIT 1")
+          .bind(row.run_id).first(),
       ]);
       const hasDisplayedTerminal = content?.items.some(item => item.kind === "display" && item.section.terminal);
-      return { id: row.id, ordinal: row.ordinal, message: row.message, runId: row.run_id, status: row.status,
+      return { id: row.id, ordinal: row.ordinal, ...(deliverables.length?{deliverables}:{}),
+        ...(collectionFailure?{collectionFailed:true as const}:{}), message: row.message, runId: row.run_id, status: row.status,
         generation: row.workflow_generation, createdAt: row.created_at, targetName: row.target_name, inherited: row.conversation_id !== id,
         definitionChanged: Boolean(row.previous_definition_digest && row.previous_definition_digest !== row.definition_digest),
         summaryUsed, summaryLimited: context.version !== 1 && summaryUsed && context.summary?.detailsOmitted,

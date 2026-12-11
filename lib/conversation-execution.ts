@@ -43,14 +43,15 @@ export function executionOptions(run: SettingsRun, singleAgent: boolean): Execut
     const agent = run.agentSnapshots[node.config.agentId];
     const connection = agent && run.connectionSnapshots[agent.connectionKey];
     const provider = connection && getProviderConnectionType(connection.adapter);
-    if (!agent || !connection || !provider) return [];
+    if (!agent || !connection || (!provider && connection.adapter !== "codex-runner")) return [];
     const allowed = singleAgent ? executionOverrideFields : (node.blockVersion === 4 || node.blockVersion === 5) ? node.config.executionOverrides ?? [] : [];
     const skills = effectiveSkillGrants(agent.skills ?? [], node);
     const tools = [...(agent.tools ?? []).map(grantKey), ...(skills.length ? [SKILL_TOOL] : [])]
       .filter(key => isAgentToolAllowed(key, blockSkillToolRestrictions(node)?.allowlist));
-    const supported = allowed.filter(field => field === "tools" ? provider.capabilities.agentTools === true :
-      field === "skills" ? provider.capabilities.agentTools === true && skills.length > 0 :
-        field === "model" ? provider.model.required : provider.agentSettings === "openai-model");
+    const toolCapable = connection.adapter === "codex-runner" || provider?.capabilities.agentTools === true;
+    const supported = allowed.filter(field => field === "tools" ? toolCapable :
+      field === "skills" ? toolCapable && skills.length > 0 :
+        field === "model" ? provider?.model.required : provider?.agentSettings === "openai-model");
     if (!supported.length) return [];
     const options = (agent.adapterOptions ?? {}) as ExecutionOverride;
     return [{ nodeId: node.id, name: agent.name, connectionKey: connection.key, adapter: connection.adapter, model: connection.defaultModel, reasoningEffort: options.reasoningEffort,
@@ -85,7 +86,7 @@ export async function validateConversationExecution(run: WorkflowRun, input: Exe
     const base = run.agentSnapshots[node.config.agentId];
     const connection = run.connectionSnapshots[base.connectionKey];
     const skills = effectiveSkillGrants(base.skills ?? [], node, value.skills);
-    assertInitialSkillPolicy(base, skills.some(skill => skill.mandatory) || Boolean(value.skills?.selected.length),
+    assertInitialSkillPolicy(base, skills.some(skill => connection.adapter === "codex-runner" || skill.mandatory) || Boolean(value.skills?.selected.length),
       blockSkillToolRestrictions(node), value.tools);
     const effective = executionSettings({ ...run, executionOverrides: [value] }, node.id, base, connection);
     const agent = validateAgentAdapterOptions(effective.agent, connection.adapter);

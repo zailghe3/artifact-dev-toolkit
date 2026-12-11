@@ -159,8 +159,9 @@
 - Required and explicitly selected Skills load their frozen instructions as untrusted reference context during preparation. Initial loading requires repository read authority, compliance with all effective Skill and tool restrictions, and a configuration that permits access without exact-call approval or security review. ADT rejects conflicting required or selected Skills before model execution.
 - Other authorised Skills are discoverable during native execution by name, description, and revision. Model-directed discovery, instruction loading, and bounded text reads use the native Agent journal, exact-call approval and security policy, and execution budgets. Skill content carries no independent authority.
 - Run admission freezes the effective catalogue and selections. A later repository change leaves the admitted package revision in use while that immutable revision remains accessible. A new Conversation turn receives fresh admission against the current configuration.
-- Missing, changed or invalid references and conflicting selections produce explicit feedback. Native Skill reads support eligible OpenAI Agents, Anthropic and Ollama connections. Other connections reject Skill configuration.
-- Scripts and binary assets are available for human inspection and export. Native Skill consumption is limited to instructions and supported text resources.
+- Missing, changed or invalid references and conflicting selections produce explicit feedback. Native Skill reads support eligible OpenAI Agents, Anthropic and Ollama connections. Eligible split Codex Runner executions provision complete, frozen packages for native Codex discovery or explicit selection.
+- Codex can read supporting resources and run packaged scripts within the existing Executor policy. ADT rejects a local Skill catalogue if any provisioned package requires exact-call review, or if effective tool policy denies Skill access.
+- Codex activity reports the exact packages made available and the selected Skills. Actual content access requires separate harness evidence. New grants or resource configuration require a fresh Codex execution.
 - Conversation and Run activity identify available, required and selected Skills, with recorded discoveries, instruction loads and resource reads by revision. This evidence reports content access and remains independent of task success.
 - The Agent tool inspector identifies the exact action, package revision and resource path when applicable, alongside the invocation and activation. It keeps instruction and resource contents private.
 - Artifact Search remains restricted to its Markdown artifact namespaces.
@@ -182,6 +183,13 @@
 - Polling failures retain bounded transport, response, and Runner evidence on the admitted attempt until a verified status resolves the observation failure. Polling keeps using the original task identity.
 - Emergency stop and cancellation preserve uncertainty rather than claiming work has stopped without evidence.
 - Runner diagnostics preserve the cause of unavailable execution controls and evidence of the SQLite restore and rollback outcomes.
+- Codex can invoke explicitly granted ADT and MCP tools through the Runtime journal. Each invocation uses the same policy, approval, security and reconciliation rules as a native Agent invocation.
+- Human approval pauses the existing Codex turn’s active execution budget. A Controller restart preserves the remaining allowance.
+- Losing the Codex turn closes unadmitted calls and pending approvals. The original admission and authoritative result remain available in the Run’s tool journal. An operator can reconcile an uncertain call even after the Run ends. Reconciliation of a lost turn does not resume the model or repeat the call.
+- Configured Codex deliverable collection submits only files explicitly placed in the designated final-output directory. Registered files retain Run, activation and Codex job provenance and appear separately from textual output.
+- Model completion and deliverable registration have independent outcomes. The Run shows partial registration and unavailable deliveries. A repository operator can recover a retained delivery for its original attempt after the Run ends. Recovery reuses the verified delivery manifest and existing Files identities.
+- Registered deliverables stay available while Runner cleanup is pending. Repository operators can find affected Runs in Workflow history and retry acknowledgement of the original delivery after the Run ends.
+
 - Detailed deployment, storage, network, and recovery behaviour belongs in [Codex Runner](../codex-runner/README.md).
 
 ## 10. Runner workspaces and managed Git publication
@@ -233,6 +241,9 @@
 - Historical decoders may interpret immutable persisted snapshots but never grant current execution authority.
 
 ## Attached file context
+
+- Users can explicitly grant original-file access for eligible Codex recipients. A passage selection authorises only that passage. Workflows control which Agent blocks receive attachments.
+- Original workspace copies retain the admitted version and checksum. ADT applies transfer limits and validates paths and content on both sides of the transfer.
 
 - Workflow authors explicitly opt individual Agent blocks into attached files. Other blocks receive the normal Workflow inputs and outputs.
 - Admission preserves the exact file versions, authorised consumers and consumption modes. Retrieved file content is untrusted model input.

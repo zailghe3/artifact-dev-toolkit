@@ -29,7 +29,10 @@ export const fileChecksum = z.string().regex(/^[a-f0-9]{64}$/);
 export const fileSelection = z.object({ id: fileId, versionId: fileId }).strict();
 export const fileExcerpt = z.object({ start: z.number().int().min(0).max(MAX_EXTRACTED_TEXT_BYTES - 1),
   end: z.number().int().min(1).max(MAX_EXTRACTED_TEXT_BYTES) }).strict().refine(range => range.end > range.start);
-export const attachmentSelection = fileSelection.extend({ excerpt: fileExcerpt.optional() });
+export const attachmentSelection = fileSelection.extend({
+  excerpt: fileExcerpt.optional(),
+  original: z.literal(true).optional(),
+}).refine(value => !value.original || !value.excerpt);
 export const fileSelections = z.array(attachmentSelection).max(MAX_TURN_FILES).refine(values =>
   new Set(values.map(value => value.id)).size === values.length);
 const label = (size: number) => z.string().trim().min(1).max(size).refine(value => !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value));
@@ -102,11 +105,15 @@ export type FilePage = { files: LibraryFile[]; nextOffset: number | null; maxFil
 export type FileDetail = LibraryFile & { versions: FileVersion[]; nextVersionBefore: number | null; uses: { runId: string; conversationId: string | null; versionId: string }[] };
 export type FileReservation = FileSelection & { status: FileVersion["status"] };
 export type FrozenFileInput = FileSelection & { formatVersion: 1; filename: string; sha256: string; size: number; mediaType: string;
-  mode: "document" | "image"; text?: string; shortened?: boolean; textBytes?: number; textStart?: number;
+  mode: "document" | "image" | "original"; text?: string; shortened?: boolean; textBytes?: number; textStart?: number;
   extractedBytes?: number; extractionRevision?: number; contextBudget?: number; textSha256?: string; requestedExcerpt?: boolean };
 
 export function fileSelectionReceipt(file: FrozenFileInput): AttachmentSelection {
   const { id, versionId, requestedExcerpt, textStart, textBytes } = file;
-  return { id, versionId, ...(requestedExcerpt && textStart != null && textBytes
+  return { id, versionId, ...(file.mode === "original" ? { original: true as const } : {}), ...(requestedExcerpt && textStart != null && textBytes
     ? { excerpt: { start: textStart, end: textStart + textBytes } } : {}) };
 }
+
+
+export type GeneratedFile = FileSelection & { filename: string; size: number; sha256: string; mediaType: string;
+  nodeId: string; activationId: string; jobId: string };

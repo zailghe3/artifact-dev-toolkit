@@ -2,6 +2,7 @@
 
 import { attachmentSelection, MAX_TURN_FILES, type FileDetail, type AttachmentSelection, type FileExcerpt, type FileSelection } from "../adt-runtime/src/file-contract.ts";
 import { fileRequest, selectVersion, type SelectedFile } from "@/lib/file-client";
+import { GeneratedFiles } from "./GeneratedFiles";
 import { FilePicker, FileUploadJobs, SelectedFiles, fileDrop, selectFileError, useFileUploads } from "./FilePicker";
 import { AttachmentReview, useAttachmentReview } from "./AttachmentReview";
 import { MarkdownComposer } from "./MarkdownComposer";
@@ -36,13 +37,17 @@ import { isTerminalTurn, type ConversationDetail, type ConversationList, type Co
 type Focus = { turnId: string; sectionId?: string };
 type HistoryFilters = ConversationFilters & { target?: string };
 const storedFile = (file: NonNullable<ConversationTurn["files"]>[number]): SelectedFile =>
-  ({ ...file, image: file.mode === "image", extracted: file.mode === "document", historical: true,
+  ({ ...file, image: file.mode === "image", ...(file.mode === "original" ? { original: true as const } : {}), extracted: file.mode === "document", historical: true,
     ...(file.textBytes ? { excerpt: { start: file.textStart ?? 0, end: (file.textStart ?? 0) + file.textBytes } } : {}) });
 const pick = (current: SelectedFile[], incoming: SelectedFile) => current.some(item => item.id === incoming.id)
   ? current : [...current, incoming];
-const fileProof = ({ id, versionId, excerpt }: AttachmentSelection) => ({ id, versionId, ...(excerpt ? { excerpt } : {}) });
+const fileProof = ({ id, versionId, excerpt, original }: AttachmentSelection) => ({ id, versionId, ...(excerpt ? { excerpt } : {}), ...(original ? { original } : {}) });
 const updatePassage = (files: SelectedFile[], id: string, excerpt?: FileExcerpt) =>
   files.map(file => file.id === id ? { ...file, excerpt } : file);
+
+const updateOriginal = (files: SelectedFile[], id: string, original: boolean) =>
+  files.map(file => file.id === id && !file.excerpt && !file.historical ?
+    { ...file, original: original ? true as const : undefined } : file);
 
 const listUrl = (view: ConversationView, query: string, filters: HistoryFilters, before?: ConversationCursor) => {
   const params = new URLSearchParams({ q: query, view: view.slice(1) });
@@ -296,6 +301,7 @@ function Turn({ turn, selected, onSelect, showSelection, onChanged, onEvidenceAd
           ? turn.content.active.actionable ? "waiting for your response" : "response recorded" : turn.status} />
         {turn.generation > 1 && <span className="text-xs text-muted-foreground">Retry {turn.generation - 1} of this turn</span>}
       </div>
+      <GeneratedFiles files={turn.deliverables} collectionFailed={turn.collectionFailed}/>
       {(turn.definitionChanged || turn.summaryUsed || turn.omittedHistory > 0) && <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
         {turn.definitionChanged && "Execution definition updated for this turn. "}
         {turn.summaryUsed && "Earlier exchanges were summarized. "}
@@ -454,7 +460,8 @@ function AlternativeActions({ conversation, view, turn, earlierTurns, alternativ
       }} />
       <FileUploadJobs uploads={editUploads} compact />
       <AttachmentReview review={editReview} disabled={pending}
-        change={(fileId, excerpt) => setAddedFiles(previous => updatePassage(previous, fileId, excerpt))} />
+        change={(fileId, excerpt) => setAddedFiles(previous => updatePassage(previous, fileId, excerpt))}
+        changeOriginal={(fileId, original) => setAddedFiles(previous => updateOriginal(previous, fileId, original))} />
       {editFileError && <p role="alert" className="text-destructive">{editFileError}</p>}
       <MarkdownComposer value={edit} change={setEdit} label="Revised message" disabled={pending} addFiles={editUploads.add}
         attachmentNames={selectedFiles.map(file => file.filename)}
@@ -913,7 +920,8 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
             {seedLoading && <p role="status" className="text-xs">Loading the selected file…</p>}
           </div>}
           <AttachmentReview review={review} disabled={composerDisabled}
-            change={(fileId, excerpt) => setFiles(previous => updatePassage(previous, fileId, excerpt))} />
+            change={(fileId, excerpt) => setFiles(previous => updatePassage(previous, fileId, excerpt))}
+            changeOriginal={(fileId, original) => setFiles(previous => updateOriginal(previous, fileId, original))} />
           {fileIssue && <p role="alert" className="adt-submission-detail text-xs text-destructive">{fileIssue}</p>}
           {(exactTurns.length > 0 || references.length > 0 || executionSettings.length > 0) && <p className="text-xs text-muted-foreground">
             {[

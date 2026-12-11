@@ -75,10 +75,10 @@ export function FileUploadJobs({ uploads, compact = false }: { uploads: ReturnTy
 export function selectFileError(files: SelectedFile[]) {
   if (files.length > MAX_TURN_FILES || files.reduce((sum, file) => sum + file.size, 0) > MAX_TURN_FILE_BYTES)
     return "Use up to eight files and 50 MiB in total.";
-  const images = files.filter(file => file.image);
+  const images = files.filter(file => !file.original && file.image);
   if (images.some(file => file.size > MAX_IMAGE_BYTES) || images.reduce((sum, file) => sum + file.size, 0) > MAX_TURN_IMAGE_BYTES)
     return "Images can be up to 4 MiB each and 12 MiB in total.";
-  const unavailable = files.filter(file => !file.image && !file.extracted);
+  const unavailable = files.filter(file => !file.original && !file.image && !file.extracted);
   if (unavailable.length) return `No supported image or extracted text is available for ${unavailable.map(file => file.filename).join(", ")}. The originals are in Files. Remove these attachments before sending.`;
   return "";
 }
@@ -97,7 +97,7 @@ export function SelectedFiles({ files, remove, disabled }: { files: SelectedFile
         <img src={fileHref(file, true)} alt="" loading="lazy" className="size-8 rounded object-cover" /></a> :
         <Paperclip size={14} aria-hidden="true" />}
       <a href={fileHref(file)} title={file.mediaType} className="min-w-0 truncate underline">{file.filename}</a>
-      <span className="shrink-0 text-muted-foreground">{formatFileSize(file.size)}</span>
+      <span className="shrink-0 text-muted-foreground">{formatFileSize(file.size)}{file.original && " · Original file"}</span>
       {remove && <button type="button" disabled={disabled} aria-label={`Remove ${file.filename}`} onClick={() => remove(file.id)}><X size={15} /></button>}
     </li>)}
   </ul>;
