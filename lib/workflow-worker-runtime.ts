@@ -71,7 +71,7 @@ type WorkflowNodeDependencies={
  vault:D1ProviderCredentialVault;
  nativeData?:Parameters<typeof executeJournaledWorkflowAgent>[0]["nativeData"];
  repositoryCredential:NonNullable<Parameters<typeof executeJournaledWorkflowAgent>[0]["repositoryCredential"]>;
- fileService?: Pick<import("../adt-runtime/src/file-service.ts").FileService,"originalsForCodex"|"registerCodexDelivery" | "codexDeliveryReceipt">;
+ fileService?: import("../adt-runtime/src/file-service.ts").CodexFileService;
  fileImages?:(authority:RunFileAuthority)=>Promise<ProviderImage[]>;
  managedCredential?:(run:WorkflowRun,stepId:string,capability:"write"|"pull_requests")=>Promise<import("./github-app.ts").RepositoryCredential>;
 };

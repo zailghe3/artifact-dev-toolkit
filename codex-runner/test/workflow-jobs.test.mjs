@@ -1,3 +1,4 @@
+import {codexDeliveryDigest,resourceBytes} from "../dist/agent-resources-contract.js";
 import {SafeError} from "../dist/errors.js";
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -143,4 +144,36 @@ test("recovered approval wait uses its original expiry and active time resumes b
   assert.equal(JSON.parse(await readFile(path,"utf8")).approvalWait,undefined);
   await until(()=>recovered.get(jobId).state==="failed"&&recovered.list(1).capacity.activeJobId===null,"resumed tool work escaped the remaining budget");
   assert.equal(recovered.get(jobId).reason,"timeout");
+});
+
+test("an exact acknowledgement frees a full delivery slot and can be replayed after a lost response",async t=>{
+  const delivery={status:"ready",files:[{filename:"result.txt",mediaType:"text/plain",...resourceBytes(Buffer.from("report"))}]};
+  const app=fakeApp(async()=>({ok:true,outputText:"done",threadId:"t",turnId:"u",delivery}));
+  const {root,runner,environment}=await fixture(app);
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const input={environmentKey:"fixture",prompt:"Produce a report.",resources:{
+    version:1,limits:{activeMs:10_000,totalTokens:1000},skills:[],inputs:[],tools:[],deliverables:true,
+  }};
+  let firstJobId;
+  for(let i=0;i<64;i++){
+    const {jobId}=await runner.start({...input,idempotencyKey:`retained-${i}`});
+    firstJobId??=jobId;
+    await until(()=>runner.get(jobId).state==="completed"&&runner.list(1).capacity.activeJobId===null,"delivery job did not complete");
+  }
+  const next={...input,idempotencyKey:"after-cleanup"};
+  const atCapacity=error=>error.code==="workflow_storage_unavailable";
+  await assert.rejects(runner.start(next),atCapacity);
+  await assert.rejects(runner.acknowledgeDelivery(firstJobId,"a".repeat(64)),{code:"invalid_request"});
+  assert.deepEqual(await runner.delivery(firstJobId),delivery);
+  await assert.rejects(runner.start(next),atCapacity);
+
+  const digest=codexDeliveryDigest(delivery);
+  await runner.acknowledgeDelivery(firstJobId,digest);
+  // Simulate losing the successful response and replacing the Controller.
+  const reopened=await PersistentCodexJobRunner.create(app,[environment],join(root,"state"));
+  await reopened.acknowledgeDelivery(firstJobId,digest);
+  await assert.rejects(stat(join(root,"state",`${firstJobId}.json.delivery`)),{code:"ENOENT"});
+  const {jobId}=await reopened.start(next);
+  await until(()=>reopened.get(jobId).state==="completed"&&reopened.list(1).capacity.activeJobId===null,"cleanup did not free a slot");
+  await assert.rejects(reopened.start({...next,idempotencyKey:"still-at-capacity"}),atCapacity);
 });

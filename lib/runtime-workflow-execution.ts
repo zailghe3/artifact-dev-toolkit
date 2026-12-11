@@ -109,7 +109,7 @@ function schedulerDiagnostic(lease:WorkflowLease,{cause,execution}:ProgressionFa
 
 export type WorkflowExecutionOptions = {
   pool: Pool;
-  fileService?: Pick<import("../adt-runtime/src/file-service.ts").FileService,"originalsForCodex"|"registerCodexDelivery" | "codexDeliveryReceipt">;
+  fileService?: import("../adt-runtime/src/file-service.ts").CodexFileService;
   fileImages?: (authority: import("../adt-runtime/src/file-contract.ts").RunFileAuthority) => Promise<import("../adt-runtime/src/file-contract.ts").ProviderImage[]>;
   env: WorkflowExecutionEnvironment;
   runnerFetcher?: typeof fetch;

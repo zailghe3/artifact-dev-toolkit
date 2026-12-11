@@ -108,7 +108,7 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
   };
   const codexStarts = [], codexJobs = new Map();
   let loseDeliveryOnce = true, loseRegistrationOnce = true, retainedMode;
-  let filesOffline=false;
+  let filesOffline=false, acknowledgementFailure;
   const deliveryAcknowledgements=new Map();
   const runnerFetcher = async (target, init) => {
     assert.equal(new Headers(init.headers).get("x-codex-runner-secret"),"fixture-runner-secret");
@@ -122,7 +122,8 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
       const output=revenueWorkbook(total);
       const jobId=sha(submitted.idempotencyKey).slice(0,48);
       codexStarts.push({submitted,jobId});
-      codexJobs.set(jobId,{output,mode:retainedMode,outputText:`The total revenue is ${total}.`});
+      codexJobs.set(jobId,{output,mode:retainedMode,outputText:`The total revenue is ${total}.`,
+        acknowledgementRequests:0, deliveryRequests:0, registrations:0});
       return Response.json({jobId,state:"queued"},{status:202});
     }
     const [,jobId,suffix]=/^\/v1\/jobs\/([a-f0-9]{48})(?:\/(deliverables))?$/.exec(pathname)??[];
@@ -130,12 +131,18 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
     if(!job)return Response.json({error:"not_found"},{status:404});
     if(suffix==="deliverables"){
       if(init.method==="POST"){
+        job.acknowledgementRequests++;
+        if(job.mode==="acknowledgement"&&acknowledgementFailure==="before_accept")
+          throw new TypeError("simulated acknowledgement transport failure");
         const {digest}=JSON.parse(init.body);
         const prior=deliveryAcknowledgements.get(jobId);
         if(prior)assert.equal(digest,prior);
         deliveryAcknowledgements.set(jobId,digest);
+        if(job.mode==="acknowledgement"&&acknowledgementFailure==="lost_response")
+          throw new TypeError("simulated loss of the accepted acknowledgement response");
         return Response.json({jobId});
       }
+      job.deliveryRequests++;
       if(job.mode==="missing")return Response.json({jobId,delivery:{status:"collection_failed"}});
       if(job.mode==="invalid")return Response.json({jobId,delivery:{status:"ready",files:[{filename:"bad.txt",mediaType:"text/plain",base64:"WA==",size:1,sha256:"a".repeat(64)}]}});
       if(loseDeliveryOnce){loseDeliveryOnce=false;throw new TypeError("simulated lost delivery response")}
@@ -152,7 +159,9 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
     const register = service.registerCodexDeliverable.bind(service);
     service.registerCodexDeliverable = async (...args) => {
       const [authority,activation,file]=args;
-      if(codexJobs.get(activation.jobId)?.mode==="partial"&&file.filename==="notes.txt"&&filesOffline){
+      const job=codexJobs.get(activation.jobId);
+      if(job)job.registrations++;
+      if(job?.mode==="partial"&&file.filename==="notes.txt"&&filesOffline){
         await pool.query("UPDATE workflow_step_attempts SET provider_poll_count=720 WHERE run_id=$1 AND provider_task_id=$2",
           [authority.runId,activation.jobId]);
         throw new Error("simulated temporary loss of the Files service");
@@ -357,7 +366,7 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
       if (["succeeded", "failed"].includes(execution?.status)) break;
       await delay(100);
     }
-    assert.equal(execution?.status, "succeeded", execution?.failure);
+    assert.equal(execution?.status, "succeeded", execution?.failure??`Run ${runId} remained ${execution?.status}`);
     return execution;
   }
   const execution = await completed(first.runId);
@@ -505,16 +514,59 @@ test("VersityGW POSIX sidecar storage and PostgreSQL preserve signed binary file
     const original=detail.deliverables[0].versionId;
     assert.deepEqual(await runtimeControl(config,command),{status:"deferred"});
     filesOffline=false;
-    assert.deepEqual(await runtimeControl(config,command),{status:"registered",count:2});
+    assert.deepEqual(await runtimeControl(config,command),{status:"registered",count:2,acknowledgement:"confirmed"});
     // A durable Files receipt can outlive the acknowledgement and status write.
     await pool.query("UPDATE workflow_step_attempts SET provider_state='codex_collection_recoverable' WHERE run_id=$1 AND provider_task_id=$2",
       [command.runId,attempt.providerTaskId]);
-    assert.deepEqual(await runtimeControl(config,command),{status:"registered",count:2});
+    assert.deepEqual(await runtimeControl(config,command),{status:"registered",count:2,acknowledgement:"confirmed"});
     const recovered=await getDetail();
     assert.equal(recovered.deliverables.length,2);
     assert.equal(recovered.deliverables.find(file=>file.filename==="analysis.xlsx").versionId,original);
     assert.equal(recovered.attempts.find(item=>item.providerTaskId===attempt.providerTaskId).providerState,"codex_collection_complete");
     assert.match(deliveryAcknowledgements.get(attempt.providerTaskId),/^[a-f0-9]{64}$/);
+  });
+  acknowledgementFailure="before_accept";
+  await recover("acknowledgement",async({command,detail,attempt,getDetail})=>{
+    const job=codexJobs.get(attempt.providerTaskId);
+    const [file]=detail.deliverables;
+    const selection={id:file.id,versionId:file.versionId};
+    const pendingList={operation:"runs.list",repositoryId:scope.repositoryId,limit:100,pendingCleanupActorId:scope.actorId};
+    const assertPending=async()=>assert.equal((await getDetail()).attempts.find(item=>item.attempt===attempt.attempt&&
+      item.stepId===attempt.stepId).codexDeliveryAcknowledgement,"pending");
+    assert.equal(attempt.status,"succeeded");
+    assert.equal(attempt.providerState,"codex_collection_complete");
+    assert.equal(attempt.codexDeliveryAcknowledgement,"pending");
+    assert.equal(job.acknowledgementRequests,2);
+    assert.equal(job.deliveryRequests,1);
+    assert.equal(deliveryAcknowledgements.has(attempt.providerTaskId),false);
+    assert.deepEqual(Buffer.from(await (await transfer(selection,"download")).arrayBuffer()),job.output);
+    assert.ok((await runtimeControl(config,pendingList)).some(run=>run.id===command.runId));
+    await assert.rejects(runtimeControl(config,{...pendingList,pendingCleanupActorId:111}),error=>error.code==="permission_denied");
+    await assert.rejects(runtimeControl(config,{...command,repositoryId:scope.repositoryId+1}),error=>error.code==="run_not_found");
+    assert.equal(job.acknowledgementRequests,2);
+
+    await stop();
+    await start();
+    application.start();
+    await assertPending();
+    acknowledgementFailure="lost_response";
+    assert.deepEqual(await runtimeControl(config,command),{status:"registered",count:1,acknowledgement:"pending"});
+    assert.match(deliveryAcknowledgements.get(attempt.providerTaskId),/^[a-f0-9]{64}$/);
+    assert.equal(job.acknowledgementRequests,4);
+    await assertPending();
+
+    acknowledgementFailure=undefined;
+    const confirmed={status:"registered",count:1,acknowledgement:"confirmed"};
+    assert.deepEqual(await runtimeControl(config,command),confirmed);
+    assert.deepEqual(await runtimeControl(config,command),confirmed);
+    assert.equal(job.acknowledgementRequests,5);
+    assert.equal(job.deliveryRequests,1);
+    assert.equal(job.registrations,1);
+    const after=await getDetail();
+    assert.equal(after.run.status,"succeeded");
+    assert.deepEqual(after.deliverables,[file]);
+    assert.equal(after.attempts.find(item=>item.providerTaskId===attempt.providerTaskId).codexDeliveryAcknowledgement,"confirmed");
+    assert.equal((await runtimeControl(config,pendingList)).some(run=>run.id===command.runId),false);
   });
   for(const mode of ["missing","invalid"]){
     await recover(mode,async({command,detail,attempt})=>{

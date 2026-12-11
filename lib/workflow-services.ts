@@ -74,7 +74,8 @@ export async function getWorkflowRunStorage(repositoryId:number){
     ? {conditionVersion:EVALUATOR_VERSION} : {})});
  return {
   getRun:async(runId:string)=>await runtimeControl<RunDetail|null>(config,{operation:"runs.detail",runId,repositoryId})??undefined,
-  listRuns:async(limit=25)=>await runtimeControl<WorkflowRun[]>(config,{operation:"runs.list",repositoryId,limit}),
+  listRuns:async(limit=25,pendingCleanupActorId?:number)=>
+    await runtimeControl<WorkflowRun[]>(config,{operation:"runs.list",repositoryId,limit,pendingCleanupActorId}),
   findRunByIdempotencyKey:async(key:string)=>await runtimeControl<RunDetail|null>(config,{operation:"runs.find",repositoryId,key})??undefined,
   createRun:(run:WorkflowRun,initiatorId?:number,files?:import("../adt-runtime/src/file-contract.ts").AttachmentSelection[],fileContextAcknowledged?:true)=>launch<RunDetail>(run,undefined,initiatorId,undefined,undefined,undefined,undefined,undefined,files,fileContextAcknowledged),
   createConversationRun:(run:WorkflowRun,submission:ConversationSubmission,initiatorId?:number,gitReferences?:GitReferences,
@@ -87,9 +88,9 @@ export async function getWorkflowRunStorage(repositoryId:number){
     launch<{runId:string}>(run,undefined,initiatorId,writing),
  };
 }
-export async function readWorkflowRunHistory(repositoryId: number, limit: number) {
+export async function readWorkflowRunHistory(repositoryId: number, limit: number, pendingCleanupActorId?:number) {
  try {
-  const runs = await (await getWorkflowRunStorage(repositoryId)).listRuns(limit);
+  const runs = await (await getWorkflowRunStorage(repositoryId)).listRuns(limit,pendingCleanupActorId);
   return { status: "available" as const, runs };
  } catch (error) {
   if (isRuntimeServiceFailure(error)) return { status: "unavailable" as const, observation: error.observation };

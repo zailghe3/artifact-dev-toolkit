@@ -1,5 +1,6 @@
 import { isAgentToolAllowed } from "../adt-runtime/src/agent-contract.ts";
 import type { RunFileAuthority } from "../adt-runtime/src/file-contract.ts";
+import type { CodexFileService } from "../adt-runtime/src/file-service.ts";
 import {
   CODEX_RESOURCES_VERSION, ResourceContractError, codexDeliveryDigest, parseCodexResources, resourceBytes, type CodexResources, type CodexToolCall, type CodexInvocationIdentity,
 } from "../codex-runner/src/agent-resources-contract.ts";
@@ -24,7 +25,7 @@ export type WorkflowCodexIntegration = {
 export function workflowCodexIntegration(input: ToolContextInput & {
   attachments: AdmittedFile[];
   recordToolResult?:AgentJournal["finish"];
-  fileService?: Pick<import("../adt-runtime/src/file-service.ts").FileService,"originalsForCodex"|"registerCodexDelivery" | "codexDeliveryReceipt">;
+  fileService?: CodexFileService;
 }): WorkflowCodexIntegration {
   const { scope, attempt, storage, detail, agent } = input;
   const deliverables = (agent.adapterOptions as { collectDeliverables?: boolean }).collectDeliverables === true;
@@ -160,8 +161,11 @@ export function workflowCodexIntegration(input: ToolContextInput & {
           .bind(scope.workflowGeneration,job.outputText,scope.runId,scope.nodeId,activationId,scope.iteration,scope.attempt,job.jobId,scope.runId,scope.workflowGeneration).run();
         if(marked.meta?.changes!==1)return pending("codex_collection_pending",job.outputText);
         try {
-          const registered=await input.fileService!.registerCodexDelivery(fileAuthority,activation,await exactCodexDelivery(gateway,job.jobId));
-          if(registered.status==="registered")await acknowledgeCodexRegistration(gateway,job.jobId,registered.digest);
+          const files=input.fileService!,repositoryId=detail.run.repositoryContext!.repositoryId;
+          const registered=await files.registeredCodexDelivery(fileAuthority,activation,repositoryId)
+            ??await files.registerCodexDelivery(fileAuthority,activation,await exactCodexDelivery(gateway,job.jobId));
+          if(registered.status==="registered")
+            await acknowledgeCodexRegistration({gateway,files,authority:fileAuthority,activation,repositoryId,registered});
         } catch {
           return pending("codex_collection_pending",job.outputText);
         }
@@ -183,9 +187,25 @@ export async function exactCodexDelivery(gateway: CodexRunnerWorkflowGateway, jo
   }
 }
 
-export async function acknowledgeCodexRegistration(gateway:CodexRunnerWorkflowGateway,jobId:string,digest:string) {
-  for(let attempt=0;attempt<2;attempt++){
-    try { await gateway.acknowledgeDelivery(jobId,digest); return; }
-    catch { /* The registration receipt can acknowledge the original delivery again. */ }
+export async function acknowledgeCodexRegistration(input: {
+  gateway: CodexRunnerWorkflowGateway;
+  files: CodexFileService;
+  authority: RunFileAuthority;
+  activation: Parameters<CodexFileService["registeredCodexDelivery"]>[1];
+  repositoryId: number;
+  registered: NonNullable<Awaited<ReturnType<CodexFileService["registeredCodexDelivery"]>>>;
+}) {
+  const {gateway,files,authority,activation,repositoryId,registered}=input;
+  let acknowledgement=registered.acknowledgement;
+  if(acknowledgement==="pending"){
+    for(let attempt=0;attempt<2;attempt++){
+      try {
+        await gateway.acknowledgeDelivery(activation.jobId,registered.digest);
+        if(await files.recordCodexDeliveryAcknowledgement(authority,activation,repositoryId,registered.digest))
+          acknowledgement="confirmed";
+        break;
+      } catch { /* The durable receipt remains available for another exact retry. */ }
+    }
   }
+  return {status:registered.status,count:registered.count,acknowledgement};
 }

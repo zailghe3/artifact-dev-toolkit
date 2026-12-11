@@ -362,7 +362,7 @@ export const runtimeControlSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("runs.health"), repositoryId, scope: repositoryContextSchema }).strict(),
   z.object({ operation: z.literal("runs.diagnose"), repositoryId, scope: repositoryContextSchema,
     includeFailureCauses: z.literal(true).optional() }).strict(),
-  z.object({ operation: z.literal("runs.list"), repositoryId, limit: z.number().int().min(1).max(100) }).strict(),
+  z.object({ operation: z.literal("runs.list"), repositoryId, limit: z.number().int().min(1).max(100), pendingCleanupActorId: githubUserIdSchema.optional() }).strict(),
   z.object({ operation: z.literal("runs.detail"), repositoryId, runId }).strict(),
   z.object({ operation: z.literal("runs.find"), repositoryId, key: z.string().min(1).max(128) }).strict(),
   z.object({ operation: z.literal("runs.launch"), repositoryId, snapshot: z.record(z.string(), z.unknown()), implementation: implementationRequestSchema.optional(), advisorVersion: z.literal(1).optional(),

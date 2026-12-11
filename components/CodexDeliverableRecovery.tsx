@@ -5,7 +5,7 @@ import { useState } from "react";
 
 type Target = { nodeId:string; iteration:number; attempt:number };
 
-export function CodexDeliverableRecovery({runId,target}:{runId:string;target:Target}) {
+export function CodexDeliverableRecovery({runId,target,cleanup=false}:{runId:string;target:Target;cleanup?:boolean}) {
   const router=useRouter();
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState("");
@@ -20,17 +20,23 @@ export function CodexDeliverableRecovery({runId,target}:{runId:string;target:Tar
       const result=await response.json();
       if(!result||typeof result!=="object"||!("status" in result)||
         !["registered","lost","deferred"].includes(String(result.status)))throw new Error("recovery_unavailable");
-      setMessage(result.status==="registered"?"The original deliverables are registered in Files."
-        :result.status==="lost"?"The original delivery is unavailable or failed validation."
-        :"Recovery is temporarily unavailable. You can retry from this Run.");
+      if(result.status==="registered"){
+        if(!("acknowledgement" in result)||!["confirmed","pending"].includes(String(result.acknowledgement)))
+          throw new Error("recovery_unavailable");
+        setMessage(result.acknowledgement==="confirmed"?"Deliverables are registered and Runner cleanup is confirmed."
+          :"Deliverables are registered in Files. Runner cleanup is still pending. You can retry it from this Run.");
+      }else if(result.status==="lost")setMessage("The original delivery is unavailable or failed validation.");
+      else setMessage("Recovery is temporarily unavailable. You can retry from this Run.");
       router.refresh();
     } catch {
-      setMessage("Delivery recovery failed. Refresh the Run and try again.");
+      setMessage(cleanup?"Runner cleanup could not be confirmed. You can retry it from this Run."
+        :"Delivery recovery failed. Refresh the Run and try again.");
     } finally { setBusy(false); }
   }
   return <div className="mt-2">
     <button type="button" className="adt-button adt-button-secondary" disabled={busy} onClick={recover}>
-      {busy?"Recovering deliverables…":"Recover deliverables"}
+      {cleanup?(busy?"Retrying Runner cleanup…":"Retry Runner cleanup")
+        :(busy?"Recovering deliverables…":"Recover deliverables")}
     </button>
     {message&&<p role="status" className="text-sm">{message}</p>}
   </div>;

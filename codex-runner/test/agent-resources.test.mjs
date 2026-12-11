@@ -190,6 +190,9 @@ test("signed Controller and Executor relay exact App Server calls, copy current 
     [["summary.csv","measure,total\nrevenue,9\n"]]);
   const proof=codexDeliveryDigest(delivery.delivery);
   const acknowledge=digest=>fetch(restoredBase+`/v1/jobs/${jobId}/deliverables`,{method:"POST",headers,body:JSON.stringify({digest})});
+  assert.equal((await fetch(restoredBase+`/v1/jobs/${jobId}/deliverables`,{
+    method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({digest:proof}),
+  })).status,401);
   assert.equal((await acknowledge("a".repeat(64))).status,409);
   assert.equal((await acknowledge(proof)).status,200);
   assert.equal((await acknowledge(proof)).status,200);

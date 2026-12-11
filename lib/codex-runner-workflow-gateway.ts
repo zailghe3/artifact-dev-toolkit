@@ -45,7 +45,10 @@ export class CodexRunnerWorkflowGateway{
  }
  private async request(path:string,init:RequestInit={},mutation=false) {
   if (!this.transport) throw new RunnerGatewayError("connection_unavailable");
-  const started=Date.now(),clientRequestId=`adt-${crypto.randomUUID()}`,signal=AbortSignal.timeout(path.endsWith("/resources")||path.endsWith("/deliverables")?90_000:this.timeoutMs);
+  const acknowledgement=path.endsWith("/deliverables")&&init.method==="POST";
+  const transfer=path.endsWith("/resources")||path.endsWith("/deliverables")&&!acknowledgement;
+  const started=Date.now(),clientRequestId=`adt-${crypto.randomUUID()}`;
+  const signal=AbortSignal.timeout(transfer?90_000:acknowledgement?Math.min(this.timeoutMs,12_000):this.timeoutMs);
   let response:Response;
   try{response=await (this.injectedFetcher??globalThis.fetch)(new URL(path,this.transport.endpoint),{...init,
    headers:{...this.transport.headers,"X-ADT-Request-ID":clientRequestId},signal,redirect:"manual"})}
@@ -60,7 +63,7 @@ export class CodexRunnerWorkflowGateway{
    throw new RunnerGatewayError("invalid_response", mutation, diagnostics);
   }
   let value:unknown;
-  try{value=await readResponseJson(response,path.endsWith("/deliverables")?MAX_CODEX_RESOURCE_WIRE:300_000)}
+  try{value=await readResponseJson(response,path.endsWith("/deliverables")&&!acknowledgement?MAX_CODEX_RESOURCE_WIRE:300_000)}
   catch(error){
    const causes:Record<ResponseJsonError["causeCode"],RunnerFailureCause>={response_too_large:"runner_response_too_large",
     response_body_unreadable:"runner_response_body_unreadable",response_json_invalid:"runner_response_json_invalid"};
@@ -150,7 +153,7 @@ export class CodexRunnerWorkflowGateway{
  }
  async acknowledgeDelivery(id:string,digest:string){
   if(!JOB_ID.test(id)||!/^[a-f0-9]{64}$/.test(digest))throw new RunnerGatewayError("invalid_response");
-  const {value}=await this.request(`/v1/jobs/${id}/deliverables`,{method:"POST",body:JSON.stringify({digest})});
+  const {value}=await this.request(`/v1/jobs/${id}/deliverables`,{method:"POST",body:JSON.stringify({digest})},true);
   if(!value||typeof value!=="object"||!("jobId" in value)||value.jobId!==id)throw new RunnerGatewayError("invalid_response");
  }
  async delivery(id:string){

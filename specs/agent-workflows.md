@@ -188,6 +188,7 @@
 - Losing the Codex turn closes unadmitted calls and pending approvals. The original admission and authoritative result remain available in the Run’s tool journal. An operator can reconcile an uncertain call even after the Run ends. Reconciliation of a lost turn does not resume the model or repeat the call.
 - Configured Codex deliverable collection submits only files explicitly placed in the designated final-output directory. Registered files retain Run, activation and Codex job provenance and appear separately from textual output.
 - Model completion and deliverable registration have independent outcomes. The Run shows partial registration and unavailable deliveries. A repository operator can recover a retained delivery for its original attempt after the Run ends. Recovery reuses the verified delivery manifest and existing Files identities.
+- Registered deliverables stay available while Runner cleanup is pending. Repository operators can find affected Runs in Workflow history and retry acknowledgement of the original delivery after the Run ends.
 
 - Detailed deployment, storage, network, and recovery behaviour belongs in [Codex Runner](../codex-runner/README.md).
 

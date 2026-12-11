@@ -81,7 +81,7 @@ export { createWorkflowCoordinator };
 
 export type RuntimeApplicationOptions = {
   pool: Pool;
-  files?: Pick<import("../adt-runtime/src/file-service.ts").FileService, "imagesForRun" | "originalsForCodex" | "registerCodexDelivery" | "codexDeliveryReceipt">;
+  files?: import("../adt-runtime/src/file-service.ts").CodexFileService & Pick<import("../adt-runtime/src/file-service.ts").FileService,"imagesForRun">;
   rootKey: RuntimeRootKey;
   activeKeyVersion: number;
   env: Record<string, string | undefined>;
@@ -421,7 +421,11 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         const broker=await credential(command.scope).then(()=>true,()=>false);
         return {checkpoint:Boolean(check.rows[0]?.checkpoint),workflow:Boolean(check.rows[0]?.workflow),broker};
       }
-      case "runs.list": return storage.listRuns(command.limit);
+      case "runs.list": {
+        const pendingCleanup=command.pendingCleanupActorId!==undefined;
+        if(pendingCleanup&&!await permissions.has(command.pendingCleanupActorId,"operator"))throw new Error("permission_denied");
+        return storage.listRuns(command.limit,pendingCleanup);
+      }
       case "runs.find": {
         const detail = await storage.findRunByIdempotencyKey(command.key);
         if (!detail) return null;
@@ -714,12 +718,9 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
         const authority={runId:run.id,nodeId:attempt.stepId,generation:attempt.codexCompletedGeneration??run.workflowGeneration};
         const activation={activationId:attempt.graphActivationId,iteration:attempt.iteration,attempt:attempt.attempt,jobId:attempt.providerTaskId};
         const gateway=new CodexRunnerWorkflowGateway(runnerTransportFromEnvironment(env),options.runnerFetcher);
-        const receipt=await files.codexDeliveryReceipt(authority,activation,context.repositoryId);
-        if(receipt?.registered_at){
-          await files.registerCodexDelivery(authority,activation,{status:"collection_failed"},context.repositoryId);
-          await acknowledgeCodexRegistration(gateway,activation.jobId,receipt.manifest_sha256);
-          return {status:"registered",count:receipt.file_count};
-        }
+        const repositoryId=context.repositoryId;
+        const registered=await files.registeredCodexDelivery(authority,activation,repositoryId);
+        if(registered)return acknowledgeCodexRegistration({gateway,files,authority,activation,repositoryId,registered});
         if(attempt.providerState==="codex_collection_lost")return {status:"lost"};
         try {
           const job=await gateway.get(activation.jobId).catch(error=>{
@@ -729,8 +730,9 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
           if(job&&(job.state!=="completed"||job.outputText!==attempt.outputText))throw new Error("codex_delivery_not_recoverable");
           const delivery=job?await exactCodexDelivery(gateway,job.jobId):{status:"collection_failed" as const};
           const result=await files.registerCodexDelivery(authority,activation,delivery,context.repositoryId);
-          if(result.status==="registered")await acknowledgeCodexRegistration(gateway,activation.jobId,result.digest);
-          return {status:result.status,...(result.status==="registered"?{count:result.count}:{})};
+          return result.status==="registered"
+            ? acknowledgeCodexRegistration({gateway,files,authority,activation,repositoryId,registered:result})
+            : result;
         } catch(error) {
           if(error instanceof Error&&error.message==="codex_delivery_not_recoverable")throw error;
           return {status:"deferred"};
