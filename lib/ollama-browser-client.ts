@@ -56,9 +56,9 @@ async function relay(action: string) {
   return response.json() as Promise<Record<string, unknown>>;
 }
 
-const waitForTab = (id: string) => new Promise<boolean>(resolve => {
+const waitForTab = (id: string, epoch: number) => new Promise<boolean>(resolve => {
   void navigator.locks.request("adt.local-ollama." + id, { ifAvailable: true }, lock => {
-    if (!lock) { resolve(false); return; }
+    if (!lock || epoch !== attempt) { resolve(false); return; }
     return new Promise<void>(release => { unlock = release; resolve(true); });
   }).catch(() => resolve(false));
 });
@@ -149,7 +149,12 @@ async function openSocket(ticket: string, models: string[], epoch: number) {
       const { id, generation } = parsed;
       const task = active.get(id);
       if (parsed.type === "dispatch") {
-        if (task || active.size >= 4 || parsed.deadline <= Date.now()) return;
+        const now = Date.now();
+        for (const [key, pending] of active) if (pending.deadline <= now) {
+          pending.abort?.abort();
+          active.delete(key);
+        }
+        if (active.has(id) || active.size >= 4 || parsed.deadline <= now) return;
         active.set(id, { generation, request: parsed.request, deadline: parsed.deadline });
         ws.send(relayJson({ type: "accept", id, generation }));
       } else if (!task || task.generation !== generation) return;
@@ -157,6 +162,7 @@ async function openSocket(ticket: string, models: string[], epoch: number) {
         task.abort?.abort();
         active.delete(id);
       } else if (!task.abort) {
+        if (task.deadline <= Date.now()) { active.delete(id); return; }
         const abort = new AbortController();
         task.abort = abort;
         const delay = Math.max(1, Math.min(900_000, task.deadline - Date.now()));
@@ -204,7 +210,7 @@ export async function connectLocalOllama(localPort: number, reconnect = false) {
     const ticket = result.ticket;
     const credentials = browserBridgeProof.parse({ id: result.id, secret: result.secret });
     if (typeof ticket !== "string") throw new Error("relay");
-    if (!unlock && !await waitForTab(credentials.id)) throw new Error("relay");
+    if (!unlock && !await waitForTab(credentials.id, epoch)) throw new Error("relay");
     if (epoch !== attempt) return;
     proof = credentials;
     remember();
@@ -233,7 +239,7 @@ export function restoreLocalOllama() {
     const saved = JSON.parse(sessionStorage.getItem(savedKey) ?? "null");
     if (!saved) return;
     const stored = browserBridgeProof.parse({ id: saved.id, secret: saved.secret });
-    void waitForTab(stored.id).then(acquired => {
+    void waitForTab(stored.id, attempt).then(acquired => {
       if (!acquired) { sessionStorage.removeItem(savedKey); return; }
       proof = stored;
       void connectLocalOllama(Number(saved.port), true);
