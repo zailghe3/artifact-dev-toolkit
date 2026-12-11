@@ -293,7 +293,7 @@ export async function inspectAgentOrchestration(db: PostgresWorkflowDatabase, ru
       id:row.node_id,nodeId:row.root_node_id,parentNodeId:row.parent_node,parentActivationId:row.parent_activation,
       generation:row.generation,parentIteration:row.parent_iteration,parentAttempt:row.parent_attempt,
       name:run.agentSnapshots[row.agent_id]?.name??row.agent_id,revision:row.agent_revision,
-      objective:redactToolData(row.objective),status:row.waiting?"waiting":row.status,
+      objective:redactToolData(row.objective),status:row.waiting&&active(row.status)?"waiting":row.status,
       outcome:row.outcome?JSON.parse(row.outcome).result:row.status==="succeeded"?
         {status:"completed",output:redactToolData(row.output_text?.slice(0,12000)??"")}:undefined,
       message:row.safe_failure_message??undefined,

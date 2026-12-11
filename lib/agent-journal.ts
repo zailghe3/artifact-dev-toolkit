@@ -288,6 +288,8 @@ export class AgentJournal{
     id:row.id,nodeId:row.node_id,activationId:row.activation_id,iteration:row.iteration,attempt:row.attempt,
     tool:frozen.tool?.name?`${frozen.serverId} / ${frozen.tool.name}`:row.alias,providerCallId:row.tool_key===SKILL_TOOL?undefined:row.provider_call_id,
     target:row.target,state:row.state,agentState:row.agent_state,codexTurnLost:row.codex_turn_lost_at!==null,
+    executionEnded:!row.lineage_active||row.codex_turn_lost_at!==null||Boolean(row.failure_code||row.cancel_requested_at)||
+     row.generation!==row.workflow_generation||["succeeded","failed","cancelled","rejected"].includes(row.run_status),
     arguments:delegation?exact??{agentId:proposal?.data?.agentId,details:"unavailable"}:row.tool_key===PLAN_TOOL?{}:
      row.tool_key===SKILL_TOOL?(readSkillInvocation(row.frozen_json,row.arguments_json)??{}):redactToolData(JSON.parse(row.arguments_json)),
     security:row.security_json?JSON.parse(row.security_json):undefined,
