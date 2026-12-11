@@ -6,10 +6,27 @@ image=postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a07
 scratch=$(mktemp -d)
 container="adt-postgres-test-$(basename "$scratch")"
 vector_container="${container}-vector"
+files_container="${container}-files"
 vector_image=pgvector/pgvector:0.8.2-pg17@sha256:feb68f4f15446397d8cac7f4fe48fe4586de83160d1fc48b46283312d1a33966
+report_storage() {
+  printf '\n%s\n' "$1"
+  df -h "$repo" "$scratch"
+  shift
+  for database in "$@"; do
+    if docker inspect "$database" >/dev/null 2>&1; then
+      docker exec "$database" sh -c 'df -h "$PGDATA"; du -sh "$PGDATA"; du -sh "$PGDATA/pg_wal"'
+    fi
+  done
+}
 cleanup() {
-  docker rm -fv "$container" "$vector_container" >/dev/null 2>&1 || true
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    report_storage "Integration fixture storage at failure" "$container" "$vector_container" "$files_container" || true
+    docker system df || true
+  fi
+  docker rm -fv "$container" "$vector_container" "$files_container" >/dev/null 2>&1 || true
   rm -rf "$scratch"
+  exit "$status"
 }
 trap cleanup EXIT
 cp "$repo/adt-runtime/scripts/init-postgres.sh" "$scratch/init-postgres.sh"
@@ -20,7 +37,7 @@ chmod 0444 "$scratch/app-password" "$scratch/bootstrap-password"
 
 start_database() {
   docker run --detach --name "$1" -p 127.0.0.1::5432 \
-  --tmpfs /var/lib/postgresql/data:rw,mode=1777,size=256m \
+  --volume /var/lib/postgresql/data \
   -e POSTGRES_DB=adt -e POSTGRES_USER=adt_bootstrap \
   -e POSTGRES_PASSWORD_FILE=/run/secrets/adt_postgres_bootstrap_password \
   --mount "type=bind,src=$scratch/app-password,dst=/run/secrets/adt_postgres_app_password,readonly" \
@@ -41,7 +58,6 @@ start_database "$container" "$image"
 start_database "$vector_container" "$vector_image"
 
 docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_ollama_browser
-docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_files
 docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_restore
 docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_coordinator
 docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_conversations
@@ -64,6 +80,7 @@ docker exec "$vector_container" psql -U adt_bootstrap -d adt_vector_private -v O
 vector_endpoint=$(docker port "$vector_container" 5432/tcp)
 endpoint=$(docker port "$container" 5432/tcp)
 cd "$repo"
+report_storage "Operational PostgreSQL fixtures before integration" "$container" "$vector_container"
 ADT_TEST_ADVISOR_POSTGRES_URL="postgresql://adt_runtime:disposable-app-test-password@$endpoint/adt_advisor" \
 ADT_TEST_ADVISOR_LIFECYCLE_URL="postgresql://adt_runtime:disposable-app-test-password@$endpoint/adt_advisor_lifecycle" \
 ADT_TEST_CONFIGURATION_POSTGRES_URL="postgresql://adt_runtime:disposable-app-test-password@$vector_endpoint/adt_configuration" \
@@ -80,5 +97,15 @@ ADT_TEST_POSTGRES_RESTORE_URL="postgresql://adt_runtime:disposable-app-test-pass
     test/integration/advisor-improvement-postgres.test.mjs \
     test/integration/advisor-lifecycle-postgres.test.mjs test/integration/application-configuration-postgres.test.mjs
 
-ADT_TEST_FILES_POSTGRES_URL="postgresql://adt_runtime:disposable-app-test-password@$endpoint/adt_files" \
+report_storage "Operational PostgreSQL fixtures after integration" "$container" "$vector_container"
+docker rm -fv "$container" "$vector_container" >/dev/null
+
+# The Files suite owns a fresh cluster and a separate object gateway. Reclaim
+# the operational databases and their WAL before starting either fixture.
+start_database "$files_container" "$image"
+docker exec "$files_container" createdb -U adt_bootstrap -O adt_runtime adt_files
+files_endpoint=$(docker port "$files_container" 5432/tcp)
+report_storage "Files PostgreSQL fixture before integration" "$files_container"
+ADT_TEST_FILES_POSTGRES_URL="postgresql://adt_runtime:disposable-app-test-password@$files_endpoint/adt_files" \
   adt-runtime/scripts/test-files.sh
+report_storage "Files PostgreSQL fixture after integration" "$files_container"

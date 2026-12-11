@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   OLLAMA_BRIDGE_LEASE_MS, OLLAMA_MAX_DURATION_MS, OLLAMA_RECONNECT_MS, OLLAMA_RELAY_BODY_BYTES,
-  OLLAMA_RELAY_MAX_BYTES, OLLAMA_RELAY_PROTOCOL, relayBrowserMessage, relayJson, relayRequest,
+  OLLAMA_RELAY_MAX_BYTES, OLLAMA_RELAY_PROTOCOL, OLLAMA_RESULT_RETENTION_MS, relayBrowserMessage, relayJson, relayRequest,
   type BrowserOllamaBinding, type RelayRequest,
 } from "../adt-runtime/src/ollama-browser-contract.ts";
 import { readBoundedText } from "./bounded-json.ts";
@@ -11,12 +11,11 @@ export type BridgeOwner = { actorId: number; repositoryId: number; session: stri
 type Bridge = BridgeOwner & { secret: string; ticket?: string; ticketUntil: number; generation?: string;
   leaseUntil: number; authorizedUntil?: number; models?: string[]; revoked?: true };
 type Operation = { id: string; runId: string; deadline: number; waitUntil: number; fingerprint: string;
-  generation?: string; state: "waiting" | "sent" | "accepted" | "complete" | "collected" | "not_dispatched" | "uncertain" | "cancelled";
-  result?: unknown; resultUntil?: number };
+  generation?: string; state: "waiting" | "sent" | "accepted" | "complete" | "collected" | "acknowledged" | "not_dispatched" | "uncertain" | "cancelled";
+  result?: unknown; resultUntil?: number; receipt?: string };
 type Run = { models: string[]; expires: number; cancelled?: boolean };
 
 const maxActive = 4;
-const resultRetentionMs = 60_000;
 const operationRetentionMs = 30 * 60_000;
 const nonceRetentionMs = 3 * 60_000;
 const bridgeRetentionMs = 12 * 60 * 60_000;
@@ -35,6 +34,8 @@ async function digest(value: string) {
 
 /** Stores dispatch metadata and short-lived result handoffs. Request bodies only travel over the socket. */
 export class OllamaBrowserRelay extends DurableObject<CloudflareEnv> {
+  protected get resultRetentionMs() { return OLLAMA_RESULT_RETENTION_MS; }
+
   private async guard<T>(work: () => Promise<T>) {
     return this.ctx.blockConcurrencyWhile(work);
   }
@@ -119,6 +120,10 @@ export class OllamaBrowserRelay extends DurableObject<CloudflareEnv> {
       headers: { "Sec-WebSocket-Protocol": OLLAMA_RELAY_PROTOCOL } });
   }
 
+  private expired(op: Operation, now: number) {
+    return (op.state === "complete" ? op.resultUntil ?? op.deadline : op.deadline) <= now;
+  }
+
   private operations() { return this.ctx.storage.list<Operation>({ prefix: "operation:" }); }
   private put(op: Operation) { return this.ctx.storage.put("operation:" + op.id, op); }
   private async schedule(now: number) {
@@ -162,7 +167,7 @@ export class OllamaBrowserRelay extends DurableObject<CloudflareEnv> {
     if (command.action === "cancel") {
       await this.ctx.storage.put(runKey, { ...run, cancelled: true });
       for (const op of (await this.operations()).values()) if (op.runId === command.runId && isActive(op.state)) {
-        await this.put({ ...op, state: "cancelled", result: undefined });
+        await this.put({ ...op, state: "cancelled", result: undefined, receipt: undefined });
         if (socket && op.generation === bridge.generation) {
           try { socket.send(relayJson({ type: "cancel", id: op.id, generation: op.generation })); } catch { /* already disconnected */ }
         }
@@ -178,17 +183,26 @@ export class OllamaBrowserRelay extends DurableObject<CloudflareEnv> {
       await this.put({ ...op, state, generation: undefined });
       return reply(state);
     }
-    if (op && isActive(op.state) && (op.deadline <= now || op.resultUntil && op.resultUntil <= now)) {
+    if (op && isActive(op.state) && (this.expired(op, now) || op.state === "waiting" && op.waitUntil <= now)) {
       const state = op.state === "accepted" || op.state === "complete" ? "uncertain" : "not_dispatched";
-      await this.put({ ...op, state, result: undefined });
+      await this.put({ ...op, state, result: undefined, receipt: undefined });
       return reply(state);
     }
-    if (command.action === "collect") {
-      if (op?.state !== "complete") return reply(op?.state === "collected" ? "uncertain" : op?.state ?? "unknown");
-      await this.put({ ...op, result: undefined, state: "collected" });
-      return Response.json({ state: "collected", result: op.result }, ephemeral);
+    if (command.action === "ack-result") {
+      if (!op || !constantTimeEqual(op.receipt, command.receipt)) return reply("denied");
+      if (op.state === "acknowledged") return reply("acknowledged");
+      if (op.state !== "complete") return reply("denied");
+      await this.put({ ...op, result: undefined, state: "acknowledged" });
+      return reply("acknowledged");
     }
-    if (command.action === "status") return reply(op?.state === "collected" ? "uncertain" : op?.state ?? "unknown");
+    if (command.action === "read-result" && op?.state === "complete") {
+      // A result saved just before a Worker upgrade can still be held by this
+      // object. Issue its receipt before exposing it to the new protocol.
+      const receipt = op.receipt ?? crypto.randomUUID();
+      if (!op.receipt) await this.put({ ...op, receipt });
+      return Response.json({ state: "result", receipt, result: op.result }, ephemeral);
+    }
+    if (command.action !== "submit") return reply(op?.state === "collected" ? "uncertain" : op?.state ?? "unknown");
 
     if (command.startedAt > now + 5_000 || command.deadline <= now ||
         command.deadline - command.startedAt > OLLAMA_MAX_DURATION_MS + OLLAMA_RECONNECT_MS) return reply("not_dispatched");
@@ -242,7 +256,7 @@ export class OllamaBrowserRelay extends DurableObject<CloudflareEnv> {
         catch { await this.put({ ...op, state: "uncertain" }); }
       }
       if (message.type === "result" && op.state === "accepted") {
-        await this.put({ ...op, state: "complete", result: message.result, resultUntil: Date.now() + resultRetentionMs });
+        await this.put({ ...op, state: "complete", result: message.result, receipt: crypto.randomUUID(), resultUntil: Date.now() + this.resultRetentionMs });
       }
     });
   }
@@ -276,8 +290,8 @@ export class OllamaBrowserRelay extends DurableObject<CloudflareEnv> {
       for (const [key, run] of await this.ctx.storage.list<Run>({ prefix: "run:" })) if (run.expires <= now) stale.push(key);
       for (const [key, op] of await this.operations()) {
         if (op.deadline + operationRetentionMs <= now) stale.push(key);
-        else if (isActive(op.state) && (op.deadline <= now || op.resultUntil && op.resultUntil <= now || op.state === "waiting" && op.waitUntil <= now)) {
-          await this.put({ ...op, result: undefined,
+        else if (isActive(op.state) && (this.expired(op, now) || op.state === "waiting" && op.waitUntil <= now)) {
+          await this.put({ ...op, result: undefined, receipt: undefined,
             state: op.state === "accepted" || op.state === "complete" ? "uncertain" : "not_dispatched" });
         }
       }

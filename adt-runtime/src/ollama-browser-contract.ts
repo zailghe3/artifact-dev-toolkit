@@ -9,6 +9,8 @@ export const OLLAMA_RECONNECT_MS = 60_000;
 export const OLLAMA_RELAY_MAX_BYTES = 1_200_000;
 export const OLLAMA_RELAY_BODY_BYTES = 1_100_000;
 export const OLLAMA_BRIDGE_LEASE_MS = 300_000;
+export const OLLAMA_RESULT_RETENTION_MS = 300_000;
+export const OLLAMA_HANDOFF_VERSION = 2;
 export const OLLAMA_MAX_DURATION_MS = 900_000;
 
 export const bridgeId = z.uuid();
@@ -62,20 +64,21 @@ export const relaySocketMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("execute"), ...identity }).strict(),
   z.object({ type: z.literal("cancel"), ...identity }).strict(),
 ]);
-const scope = { binding: browserOllamaBinding, runId: z.uuid() };
+const scope = { handoffVersion: z.literal(OLLAMA_HANDOFF_VERSION), binding: browserOllamaBinding, runId: z.uuid() };
 const operationId = identity.id;
 export const relayRequest = z.discriminatedUnion("action", [
   z.object({ action: z.literal("admit"), ...scope, models: ollamaModelNames.min(1) }).strict(),
   z.object({ action: z.literal("submit"), ...scope, id: operationId, startedAt: z.number().int(), deadline: z.number().int(), request: ollamaOperation }).strict(),
   z.object({ action: z.literal("status"), ...scope, id: operationId }).strict(),
-  z.object({ action: z.literal("collect"), ...scope, id: operationId }).strict(),
+  z.object({ action: z.literal("read-result"), ...scope, id: operationId }).strict(),
+  z.object({ action: z.literal("ack-result"), ...scope, id: operationId, receipt: z.uuid() }).strict(),
   z.object({ action: z.literal("cancel"), ...scope }).strict(),
 ]);
 export type RelayRequest = z.infer<typeof relayRequest>;
 export const relayResult = z.discriminatedUnion("state", [
   z.object({ state: z.enum(["admitted","waiting","sent","accepted","complete","not_dispatched","uncertain",
-    "cancelled","unknown","unavailable","model_unavailable","full","denied"]) }).strict(),
-  z.object({ state: z.literal("collected"), result: ollamaLocalResult }).strict(),
+    "cancelled","unknown","unavailable","model_unavailable","full","denied","acknowledged"]) }).strict(),
+  z.object({ state: z.literal("result"), receipt: z.uuid(), result: ollamaLocalResult }).strict(),
 ]);
 export function relayJson(value: unknown, max = OLLAMA_RELAY_MAX_BYTES) {
   const raw = JSON.stringify(value);

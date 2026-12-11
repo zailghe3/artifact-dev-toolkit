@@ -1,3 +1,5 @@
+import { OLLAMA_RESULT_RETENTION_MS } from "../adt-runtime/src/ollama-browser-contract.ts";
+import type { BrowserRelay } from "./ollama-browser-runtime.ts";
 import { DELEGATION_TOOL, PLAN_TOOL } from "../adt-runtime/src/agent-team-contract.ts";
 import { teamTool } from "../adt-runtime/src/agent-team-contract.ts";
 import type { CodexInvocationIdentity } from "../codex-runner/src/agent-resources-contract.ts";
@@ -11,7 +13,7 @@ import {AgentJournal,agentDigest,type ToolInvocation} from "./agent-journal.ts";
 import {approvalPolicySchema,blockToolsSchema,conversationSchema,evaluateToolPolicy,isAgentToolAllowed,modelProgressResultSchema,narrowLimits,validateToolArguments,type ApprovalPolicy,type Conversation,type ModelProgress,type ToolProposal} from "../adt-runtime/src/agent-contract.ts";
 import type {AgentDefinitionV1} from "./workflow-definitions.ts";
 export type AgentTool={key:string;alias:string;description:string;schema:Record<string,unknown>;target:string;policy:ApprovalPolicy;frozen:unknown};
-export type AgentExecutionDependencies={journal:AgentJournal;id:string;runId:string;generation:number;nodeId:string;activationId:string;iteration:number;attempt:number;agent:AgentDefinitionV1;provider:ModelProgress["provider"]|"codex-runner";model:string;input:string;initialSkills?:SkillUsage[];configuration?:Record<string,string>;timeoutMs:number;presentation?:boolean;restrictions?:unknown;tools:AgentTool[];initialize:boolean;internal?:(call:ToolInvocation)=>Promise<unknown>;admissionAuthority?:(tool:AgentTool)=>McpAdmissionAuthority|undefined;progress?:(request:ModelProgress)=>Promise<unknown>;recoverModel?:(turn:number)=>Promise<unknown>;externalProposal?:ToolProposal;codexInvocation?:CodexInvocationIdentity;beforeAdmission?:()=>Promise<void>;recordToolResult?:AgentJournal["finish"];authorize:(tool:AgentTool,call:ToolProposal)=>Promise<ApprovalPolicy[]>;security:(conversation:Conversation,call:ToolProposal,identity:string)=>Promise<unknown>;execute:(tool:AgentTool,call:ToolInvocation,admissionId:string)=>Promise<unknown>};
+export type AgentExecutionDependencies={journal:AgentJournal;id:string;runId:string;generation:number;nodeId:string;activationId:string;iteration:number;attempt:number;agent:AgentDefinitionV1;provider:ModelProgress["provider"]|"codex-runner";model:string;input:string;initialSkills?:SkillUsage[];configuration?:Record<string,string>;timeoutMs:number;presentation?:boolean;restrictions?:unknown;tools:AgentTool[];initialize:boolean;internal?:(call:ToolInvocation)=>Promise<unknown>;admissionAuthority?:(tool:AgentTool)=>McpAdmissionAuthority|undefined;progress?:(request:ModelProgress)=>Promise<unknown>;browserModel?:BrowserRelay;externalProposal?:ToolProposal;codexInvocation?:CodexInvocationIdentity;beforeAdmission?:()=>Promise<void>;recordToolResult?:AgentJournal["finish"];authorize:(tool:AgentTool,call:ToolProposal)=>Promise<ApprovalPolicy[]>;security:(conversation:Conversation,call:ToolProposal,identity:string)=>Promise<unknown>;execute:(tool:AgentTool,call:ToolInvocation,admissionId:string)=>Promise<unknown>};
 export type AgentProgressOutcome={state:"pending";waiting?:boolean}|{state:"tool_result";text:string;success:boolean}|{state:"completed";outputText:string}|{state:"failed";failure:JournaledAgentFailure};
 const denial=(reason:ToolDiagnosticCode)=>({ok:false,denied:true,code:reason});
 export function initializeAgentJournal(input:Pick<AgentExecutionDependencies,
@@ -32,6 +34,7 @@ export async function progressDurableAgent(input:AgentExecutionDependencies):Pro
   return{state:"failed",failure};
  };
  const pending=(waiting=false):AgentProgressOutcome=>({state:"pending",waiting});
+ if(c.browser_result_receipt)await input.browserModel?.acknowledge();
  if(c.state==="failed"){
   const failure=parseJournaledAgentFailure(c.failure_json);
   return{state:"failed",failure:failure??{category:"internal_error",safeMessage:"Agent activation is terminal. No structured failure was recorded."}};
@@ -62,7 +65,7 @@ export async function progressDurableAgent(input:AgentExecutionDependencies):Pro
    return fail("Codex advanced before its prior invocation was settled.","malformed_response",undefined,"provider_response_invalid");
  }
  const recover = c.state === "model_running" && !input.externalProposal;
- if (recover && !input.recoverModel) {
+ if (recover && !input.browserModel) {
   if (journal.now() - (c.operation_started_at ?? 0) > input.timeoutMs + 30_000)
    return fail("The model request outcome is uncertain; ADT did not repeat it.","provider_start_ambiguous",undefined,"model_outcome_unknown",undefined,"unknown");
   return pending();
@@ -76,8 +79,14 @@ export async function progressDurableAgent(input:AgentExecutionDependencies):Pro
   if(!await journal.claimModel(c,limits.modelTurns,limits.activeMs))return pending();c=(await journal.get(id))!;
   }
   let response: unknown;
+  let browserReceipt: string | undefined;
   try{
-   response=recover?await input.recoverModel!(c.model_turns):input.externalProposal?{version:1,text:"",calls:[input.externalProposal]}:await input.progress!({version:1,provider:input.provider as ModelProgress["provider"],model:input.model,instructions:input.agent.masterPrompt,conversation:conversation(),turn:c.model_turns,tools:tools.map(tool=>({name:tool.alias,description:tool.description,schema:tool.schema})),options:{...providerOptions(input.agent.adapterOptions),maxOutputTokens:Math.min(providerOptions(input.agent.adapterOptions).maxOutputTokens??4096,limits.totalTokens-c.tokens_used)},timeoutMs:Math.max(1000,Math.min(input.timeoutMs,limits.activeMs-c.active_ms)),configuration:input.configuration,...(input.presentation?{presentation:{continuationId:c.id,revision:c.revision}}:{})});
+   const request = ():ModelProgress=>({version:1,provider:input.provider as ModelProgress["provider"],model:input.model,instructions:input.agent.masterPrompt,conversation:conversation(),turn:c.model_turns,tools:tools.map(tool=>({name:tool.alias,description:tool.description,schema:tool.schema})),options:{...providerOptions(input.agent.adapterOptions),maxOutputTokens:Math.min(providerOptions(input.agent.adapterOptions).maxOutputTokens??4096,limits.totalTokens-c.tokens_used)},timeoutMs:Math.max(1000,Math.min(input.timeoutMs,limits.activeMs-c.active_ms)),configuration:input.configuration,...(input.presentation?{presentation:{continuationId:c.id,revision:c.revision}}:{})});
+   if (input.browserModel) {
+    const received = recover ? await input.browserModel.recover(c.model_turns) : await input.browserModel.progress(request());
+    response = received?.response;
+    browserReceipt = received?.receipt;
+   } else response=input.externalProposal?{version:1,text:"",calls:[input.externalProposal]}:await input.progress!(request());
   }catch(error){
    if(error instanceof AgentOperationFailure)return fail(error.safeMessage,error.category,error.diagnostics,undefined,error.executionEvidence,
     error.ambiguous?"unknown":error.diagnostics.stage==="readiness"||error.diagnostics.providerExecutionEntered===false||error.diagnostics.outcome==="not_dispatched"?"not_started":"failed");
@@ -85,8 +94,8 @@ export async function progressDurableAgent(input:AgentExecutionDependencies):Pro
    const ambiguous=!!error&&typeof error==="object"&&(("ambiguous" in error&&error.ambiguous===true)||("category" in error&&error.category==="provider_start_ambiguous"));
    return fail("ADT could not establish the model request result. The request was not repeated.",ambiguous?"provider_start_ambiguous":"internal_error",undefined,"model_failure_unknown");
   }
-  if (recover && response === undefined) {
-   if (journal.now() - (c.operation_started_at ?? 0) > input.timeoutMs + 30_000)
+  if (input.browserModel && response === undefined) {
+   if (journal.now() - (c.operation_started_at ?? 0) > input.timeoutMs + OLLAMA_RESULT_RETENTION_MS)
     return fail("The model request outcome is uncertain; ADT did not repeat it.","provider_start_ambiguous",undefined,"model_outcome_unknown",undefined,"unknown");
    return pending();
   }
@@ -105,12 +114,14 @@ export async function progressDurableAgent(input:AgentExecutionDependencies):Pro
    calls.push({proposal,key:tool.key,frozen:tool.frozen,target:tool.target});
   }
   try{
-   if(!await journal.persistResponse(c,result.text,calls,limits.toolProposals,(result.usage?.inputTokens??0)+(result.usage?.outputTokens??0),result.usage!==undefined,c.model_turns===1?input.initialSkills:undefined,input.codexInvocation))return pending();
+   if(!await journal.persistResponse(c,result.text,calls,limits.toolProposals,(result.usage?.inputTokens??0)+(result.usage?.outputTokens??0),result.usage!==undefined,c.model_turns===1?input.initialSkills:undefined,input.codexInvocation,browserReceipt))return pending();
   }catch(error){
    const cause=recordedPostgresFailureCause(error);
+   if(browserReceipt && cause)return pending();
    return fail("ADT could not persist the model response. The model request was not repeated.","internal_error",undefined,"model_result_persistence_failed",
     cause?{component:"adt_runtime",cause,outcome:"completed"}:undefined,"completed");
   }
+  if(browserReceipt)await input.browserModel?.acknowledge();
   await journal.event(id,"model_response_persisted",undefined,{turn:c.model_turns,calls:calls.length});return pending();
  }
  const calls=await journal.calls(id);let call=calls.find(call=>!["completed","denied"].includes(call.state));

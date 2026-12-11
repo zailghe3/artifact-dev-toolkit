@@ -1,17 +1,32 @@
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+import { dirname, resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
 import { hashSessionId, insertSession, revokeSessionId } from '../../lib/auth-session-store.ts';
 import { signedHeaders } from '../../lib/adt-runtime-client.ts';
-import { OLLAMA_RELAY_PROTOCOL, OLLAMA_RELAY_RUNTIME, OLLAMA_RELAY_SOCKET } from '../../adt-runtime/src/ollama-browser-contract.ts';
+import { OLLAMA_HANDOFF_VERSION, OLLAMA_RELAY_PROTOCOL, OLLAMA_RELAY_RUNTIME, OLLAMA_RELAY_SOCKET } from '../../adt-runtime/src/ollama-browser-contract.ts';
 
 const sessionSecret = "test-session-hash-key-".repeat(3);
 const hash = value => createHash('sha256').update(value).digest('hex');
 export async function ollamaRelayFixture(t, secret = 'fixture-ollama-relay-signing-secret-'.repeat(2), restored = {}) {
-  const bundled = await build({
-    entryPoints: ['cloudflare-worker.ts'], bundle: true, write: false, format: 'esm',
+  const packaged = process.env.ADT_OLLAMA_WORKER_BUNDLE;
+  const bundled = packaged ? undefined : await build({
+    ...(restored.retentionMs ? { stdin: { resolveDir: process.cwd(), contents: `
+      import worker, { OllamaBrowserRelay as Relay } from './cloudflare-worker.ts';
+      export default worker;
+      export class OllamaBrowserRelay extends Relay {
+        get resultRetentionMs() { return ${restored.retentionMs}; }
+        async fetch(request) {
+          if (new URL(request.url).pathname !== '/test-expire') return super.fetch(request);
+          const { id } = await request.json();
+          await this.alarm();
+          return Response.json(await this.ctx.storage.get('operation:' + id));
+        }
+      }
+    ` } } : { entryPoints: ['cloudflare-worker.ts'] }),
+    bundle: true, write: false, format: 'esm',
     platform: 'node', external: ['cloudflare:workers'],
     plugins: [{
       name: 'generated-next-fixture',
@@ -22,13 +37,22 @@ export async function ollamaRelayFixture(t, secret = 'fixture-ollama-relay-signi
       },
     }],
   });
-  const miniflare = new Miniflare(convertV4MiniflareOptions({
-    modules: true, script: bundled.outputFiles[0].text, compatibilityDate: '2026-07-09',
-    compatibilityFlags: ['nodejs_compat'], bindings: { ADT_RUNTIME_AUTH_SECRET: secret, SESSION_SECRET: sessionSecret },
+  const production = JSON.parse(await readFile(new URL('../../wrangler.jsonc', import.meta.url), 'utf8'));
+  const relay = production.durable_objects.bindings.find(binding => binding.name === 'OLLAMA_BROWSER_RELAY');
+  assert.deepEqual(production.exports[relay.class_name], { type: 'durable-object', storage: 'sqlite' });
+  const options = convertV4MiniflareOptions({
+    modules: true, ...(packaged ? { scriptPath: resolve(packaged), modulesRoot: dirname(resolve(packaged)),
+      assets: { directory: resolve(production.assets.directory), binding: production.assets.binding },
+      kvNamespaces: ['ARTIFACT_CATALOGUE_CACHE'],
+    } : { script: bundled.outputFiles[0].text }),
+    compatibilityDate: production.compatibility_date, compatibilityFlags: production.compatibility_flags,
+    bindings: { ADT_RUNTIME_AUTH_SECRET: secret, SESSION_SECRET: sessionSecret, ...(packaged ? { NODE_ENV: 'production' } : {}) },
     d1Databases: ["AUTH_SESSIONS_DB"],
-    durableObjects: { OLLAMA_BROWSER_RELAY: { className: 'OllamaBrowserRelay', useSQLite: true } },
+    durableObjects: { [relay.name]: { className: relay.class_name, useSQLite: true } },
     resourcePersistencePath: restored.storage,
-  }));
+  });
+  if (packaged) options.workers[0].config.assets.hasUserWorker = true;
+  const miniflare = new Miniflare(options);
   let closed = false;
   const dispose = async () => { if (!closed) { closed = true; await miniflare.dispose(); } };
   t.after(dispose);
@@ -56,7 +80,7 @@ export async function ollamaRelayFixture(t, secret = 'fixture-ollama-relay-signi
     });
   }
   async function request(command, nonce = crypto.randomUUID(), extra = {}) {
-    const body = JSON.stringify({ binding, ...command });
+    const body = JSON.stringify({ binding, handoffVersion: OLLAMA_HANDOFF_VERSION, ...command });
     const headers = await signedHeaders(secret, 'POST', OLLAMA_RELAY_RUNTIME, body, nonce);
     return miniflare.dispatchFetch(url + OLLAMA_RELAY_RUNTIME, { method: 'POST', headers: { ...headers, ...extra }, body });
   }

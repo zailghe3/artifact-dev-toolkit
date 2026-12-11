@@ -61,18 +61,38 @@ test('Worker authenticates upgrades and Runtime authority, and the SQLite relay 
   assert.equal(b.id, secondSubmit.id);
   const outcome = { status: 200, body: { done: true, message: { role: 'assistant', content: 'answer' }, eval_count: 1 } };
   send(socket, { type: 'result', id: a.id, generation: a.generation, result: outcome });
-  assert.equal(await wire(await fixture.request({ action: 'collect', runId, id: a.id })), 'sent');
+  assert.equal(await wire(await fixture.request({ action: 'read-result', runId, id: a.id })), 'sent');
   send(socket, { type: 'accept', id: a.id, generation: a.generation });
   assert.deepEqual(await next(), { type: 'execute', id: a.id, generation: a.generation });
   send(socket, { type: 'result', id: a.id, generation: a.generation, result: outcome });
-  const collect = { action: 'collect', runId, id: a.id };
-  assert.deepEqual(await (await fixture.request(collect)).json(), { state: 'collected', result: outcome });
-  assert.equal(await wire(await fixture.request(collect)), 'uncertain');
-  assert.equal(await wire(await fixture.request(firstSubmit)), 'uncertain');
+  const read = { action: 'read-result', runId, id: a.id };
+  // Simulate a response lost after the relay has processed the retrieval.
+  const lost = await fixture.request(read);
+  await lost.body.cancel();
+  const [left, right] = await Promise.all([fixture.request(read), fixture.request(read)]);
+  const result = await left.json();
+  assert.deepEqual(result, { state: 'result', receipt: result.receipt, result: outcome });
+  assert.deepEqual(await right.json(), result);
+  assert.equal(await wire(await fixture.request(firstSubmit)), 'complete');
+  const ack = { ...read, action: 'ack-result', receipt: result.receipt };
+  assert.equal((await fixture.request({ ...read, action: 'collect', handoffVersion: undefined })).status, 400);
+  assert.equal(await wire(await fixture.request({ ...ack, runId: otherRun })), 'denied');
+  assert.equal(await wire(await fixture.request({ ...ack, receipt: crypto.randomUUID() })), 'denied');
+  const acks = await Promise.all([fixture.request(ack), fixture.request(ack)]);
+  assert.deepEqual(await Promise.all(acks.map(wire)), ['acknowledged','acknowledged']);
+  assert.deepEqual(await (await fixture.request(read)).json(), { state: 'acknowledged' });
+  assert.equal(await wire(await fixture.request(firstSubmit)), 'acknowledged');
+
+  send(socket, { type: 'accept', id: b.id, generation: b.generation });
+  assert.equal((await next()).type, 'execute');
+  send(socket, { type: 'result', id: b.id, generation: b.generation, result: outcome });
+  const readOther = { action: 'read-result', runId: otherRun, id: b.id };
+  const cancelled = await (await fixture.request(readOther)).json();
+  assert.equal(cancelled.state, 'result');
   assert.equal(await wire(await fixture.request({ action: 'cancel', runId: otherRun })), 'cancelled');
   assert.deepEqual(await next(), { type: 'cancel', id: b.id, generation: b.generation });
-  send(socket, { type: 'accept', id: b.id, generation: b.generation });
-  assert.equal(await wire(await fixture.request({ action: 'collect', runId: otherRun, id: b.id })), 'cancelled');
+  assert.equal(await wire(await fixture.request(readOther)), 'cancelled');
+  assert.equal(await wire(await fixture.request({ ...readOther, action: 'ack-result', receipt: cancelled.receipt })), 'cancelled');
   socket.close(1000);
 });
 
@@ -114,7 +134,7 @@ test('Same bridge reconnects with a new generation and never reruns an accepted 
 });
 
 
-test('Relay restart retains a result for one handoff and fences an accepted operation without a socket', async t => {
+test('Relay restart retains an unacknowledged result and fences an accepted operation without a socket', async t => {
   const storage = await mkdtemp(join(tmpdir(), 'adt-ollama-relay-test-'));
   const fixture = await ollamaRelayFixture(t, undefined, { storage });
   const { socket, next } = await createSocket(fixture);
@@ -133,9 +153,15 @@ test('Relay restart retains a result for one handoff and fences an accepted oper
   assert.equal(await wire(await fixture.request({ action: 'status', runId, id: finished.id })), 'complete');
   await fixture.dispose();
   const replacement = await ollamaRelayFixture(t, fixture.secret, { storage, owner: fixture.owner, binding: fixture.binding });
-  const collect = { action: 'collect', runId, id: finished.id };
-  assert.equal(await wire(await replacement.request(collect)), 'collected');
-  assert.equal(await wire(await replacement.request(collect)), 'uncertain');
+  const read = { action: 'read-result', runId, id: finished.id };
+  const result = await (await replacement.request(read)).json();
+  assert.equal(result.state, 'result');
+  const { socket: reconnected } = await createSocket(replacement, true);
+  send(reconnected, { type: 'result', id: finished.id, generation: crypto.randomUUID(),
+    result: { status: 200, body: { wrong: true } } });
+  assert.deepEqual(await (await replacement.request(read)).json(), result);
+  assert.equal(await wire(await replacement.request({ ...read, action: 'ack-result', receipt: result.receipt })), 'acknowledged');
+  assert.equal(await wire(await replacement.request(read)), 'acknowledged');
   assert.equal(await wire(await replacement.request(pending)), 'uncertain');
   await replacement.dispose();
   await rm(storage, { recursive: true, force: true });
@@ -159,4 +185,29 @@ test('Relay rejects unsupported operations, oversized messages and revoked brows
   assert.equal((await fixture.connect(ticket)).status, 403);
   assert.equal(await wire(await fixture.request(command)), 'not_dispatched');
   active.socket.close(1000);
+});
+
+
+test('Unacknowledged relay payloads expire without becoming dispatchable again', async t => {
+  const fixture = await ollamaRelayFixture(t, undefined, { retentionMs: 2_000 });
+  const { socket, next } = await createSocket(fixture);
+  const runId = crypto.randomUUID();
+  assert.equal(await wire(await fixture.request({ action: 'admit', runId, models: [model] })), 'admitted');
+  const command = submit(runId, 'a'.repeat(64));
+  assert.equal(await wire(await fixture.request(command)), 'sent');
+  const { id, generation } = await next();
+  send(socket, { type: 'accept', id, generation });
+  assert.equal((await next()).type, 'execute');
+  send(socket, { type: 'result', id, generation, result: { status: 200, body: { answer: 'expiring payload' } } });
+  const read = { action: 'read-result', runId, id };
+  const result = await (await fixture.request(read)).json();
+  assert.equal(result.state, 'result');
+  await new Promise(resolve => setTimeout(resolve, 2_050));
+  const stored = await (await fixture.internal('test-expire', { id })).json();
+  assert.equal(stored.state, 'uncertain');
+  assert.equal(stored.result, undefined);
+  assert.equal(stored.receipt, undefined);
+  assert.deepEqual(await (await fixture.request(read)).json(), { state: 'uncertain' });
+  assert.equal(await wire(await fixture.request(command)), 'uncertain');
+  assert.equal(await wire(await fixture.request({ ...read, action: 'ack-result', receipt: result.receipt })), 'denied');
 });

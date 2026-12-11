@@ -1,4 +1,4 @@
-import { progressBrowserOllama, recoverBrowserOllama } from "./ollama-browser-runtime.ts";
+import { browserOllamaModel } from "./ollama-browser-runtime.ts";
 import { runFileInputs } from "./file-execution.ts";
 import { orchestrationTools, progressTeamTool, teamBudget, type DelegatedExecution } from "./agent-team-execution.ts";
 import { DELEGATION_TOOL, PLAN_TOOL, teamTool } from "../adt-runtime/src/agent-team-contract.ts";
@@ -42,6 +42,18 @@ import type {RepositoryAccessContext} from "./repository-authorization.ts";
 import {blockToolsSchema,grantKey,type ModelProgress} from "../adt-runtime/src/agent-contract.ts";
 
 export type WorkflowAgentContext = {env:import("./workflow-worker-runtime.ts").WorkflowExecutionEnvironment;scope:GraphNodeAuthorityScope;inputText:string;fileInputAuthority?:import("../adt-runtime/src/file-contract.ts").RunFileAuthority;detail:RunDetail;attempt:StepAttempt;agent:AgentDefinitionV1;restrictions?:unknown;delegation?:DelegatedExecution;delegatedSkillAllowlist?:string[];advanceDelegation?:(child:DelegatedExecution)=>Promise<void>;storage:WorkflowRunStorage;configuration:ADTRuntimeConfiguration;vault?:D1ProviderCredentialVault;nativeData?:NativeAdtDataAccess;database?:WorkflowD1Database;repositoryCredential?:(context:RunRepositoryContext)=>Promise<RepositoryCredential>;skillRepository?:Pick<GitHubSkillRepository,"manifest"|"resource">;toolRepository?:Pick<import("./tool-definition-repository.ts").ToolDefinitionRepository,"get">;runtime?:Pick<RemoteOpenAIAgentsRuntime,"agentOperation">;resolveConnection:(key:string,snapshot?:ConnectionDescriptor)=>Promise<ResolvedConnection>};
+function workflowBrowserModel(input:WorkflowAgentContext,journal:AgentJournal,continuationId:string) {
+ const {detail,env,scope,storage}=input;
+ const binding=detail.run.browserOllama;
+ if(!binding||binding.repositoryId!==detail.run.repositoryContext?.repositoryId||input.fileInputAuthority)
+  throw new Error("ollama_browser_required");
+ return browserOllamaModel(env,{binding,runId:scope.runId,continuationId,generation:scope.workflowGeneration,stillActive:async()=>{
+  const current=await storage.getRun(scope.runId);
+  return Boolean(current&&current.run.workflowGeneration===scope.workflowGeneration&&current.run.browserOllama?.id===binding.id&&
+   !current.run.cancelRequestedAt&&!current.run.failureCode&&["running","waiting_approval"].includes(current.run.status));
+ }},journal);
+}
+
 export async function executeJournaledWorkflowAgent(input:WorkflowAgentContext){
  const {env,scope,storage,agent:baseAgent}=input,values=env as unknown as Record<string,string>,database=input.database??env.AUTH_SESSIONS_DB as unknown as WorkflowD1Database,detail=input.detail;
  const repositoryId=detail.run.repositoryContext?.repositoryId;
@@ -94,6 +106,7 @@ export async function executeJournaledWorkflowAgent(input:WorkflowAgentContext){
  const recordedFailure=parseJournaledAgentFailure(existingContinuation?.failure_json);
  if(existingContinuation?.state==="failed"&&recordedFailure)return failAttempt(recordedFailure);
  if(existingContinuation?.state==="completed"){
+  if(existingContinuation.browser_result_receipt)await workflowBrowserModel(input,journal,id).acknowledge();
   const result=readCompletedAgentResult(existingContinuation.conversation_json);
   if(result.state==="failed")return failAttempt(result.failure);
   return finishOutput(result.outputText);
@@ -202,17 +215,9 @@ export async function workflowAgentToolContext(input:WorkflowAgentContext, journ
     provider:codex?"codex-runner" as const:connection.adapter as ModelProgress["provider"],
     model:codex?String((agent.adapterOptions as {model?:string}).model??"codex-default"):connection.defaultModel!,
     input:withSkills,restrictions:journalRestrictions,initialize};
-  const browserRelay = connection.adapter === "ollama-browser" ? (() => {
-    const binding = detail.run.browserOllama;
-    if (!binding || binding.repositoryId !== repository?.repositoryId || input.fileInputAuthority)
-      throw new Error("ollama_browser_required");
-    return { binding, runId: scope.runId, continuationId: id, stillActive: async () => {
-      const current = await storage.getRun(scope.runId);
-      return Boolean(current && current.run.workflowGeneration === scope.workflowGeneration &&
-        !current.run.cancelRequestedAt && !current.run.failureCode &&
-        (current.run.status === "running" || current.run.status === "waiting_approval"));
-    } };
-  })() : undefined;
+  const modelRequest = (request:ModelProgress) =>
+    outputContract?.mode==="json"&&!request.tools.length?{...request,outputSchema:outputContract.schema}:request;
+  const browserModel = connection.adapter==="ollama-browser" ? workflowBrowserModel(input,journal,id) : undefined;
   return {tools,restrictions,limits,initializeJournal:()=>initializeAgentJournal(continuation),execute:()=>progressDurableAgent({
     ...continuation,externalProposal:codex?.proposal,codexInvocation:codex?.identity,beforeAdmission:codex?.verify,recordToolResult:journalContext.recordToolResult,
     initialSkills,configuration:connection.providerConfiguration,presentation:connection.adapter!=="ollama-browser"&&database.dialect==="postgres"&&!input.delegation,
@@ -220,12 +225,9 @@ export async function workflowAgentToolContext(input:WorkflowAgentContext, journ
    internal:database.dialect==="postgres"?call=>progressTeamTool({db:database as PostgresWorkflowDatabase,journal,call,
      detail,parentAttempt:attempt,agent,budget,verifyAuthority:()=>access().installationCredentialProvider("read"),advance:input.advanceDelegation??(async()=>{throw Error("delegation_runtime_unavailable")})}):undefined,
    admissionAuthority:tool=>{if(teamTool(tool.key)||tool.key===SKILL_TOOL||tool.key==="artifact_search"||isAdtDataTool(tool.key))return undefined;const proof=admissionAuthorities.get(tool.alias);if(!proof)throw Error("mcp_policy_unverified");return proof},
-   progress:request=>{
-    const model = outputContract?.mode==="json"&&!request.tools.length?{...request,outputSchema:outputContract.schema}:request;
-    if (browserRelay) return progressBrowserOllama(env, browserRelay, model);
-    return remote.agentOperation("/v1/agents/progress",{request:model,...(input.fileInputAuthority?{fileInputAuthority:input.fileInputAuthority}:{})},connection.credential);
-   },
-   ...(browserRelay?{recoverModel:(turn:number)=>recoverBrowserOllama(env,browserRelay,turn)}:{}),
+   progress:request=>remote.agentOperation("/v1/agents/progress",{request: modelRequest(request),
+     ...(input.fileInputAuthority?{fileInputAuthority:input.fileInputAuthority}:{})},connection.credential),
+   ...(browserModel?{browserModel:{...browserModel,progress:(request:ModelProgress)=>browserModel.progress(modelRequest(request))}}:{}),
    authorize:async(tool,proposal)=>{
     await codex?.verify();
     const current=await storage.getRun(scope.runId);if(!current||current.run.workflowGeneration!==scope.workflowGeneration||current.run.cancelRequestedAt||current.run.failureCode||["succeeded","failed","cancelled","cancelling"].includes(current.run.status))throw Error("run_not_active");
