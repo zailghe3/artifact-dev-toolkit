@@ -1,3 +1,4 @@
+import { RestoreLocalOllama } from "@/components/LocalOllamaBridge";
 import { cookies } from "next/headers";
 import { sidebarPreference } from "@/lib/app-navigation";
 import { ApplicationShell } from "@/components/ApplicationShell";
@@ -12,5 +13,5 @@ export default async function ApplicationLayout({ children }: { children: React.
   const preference = cookieStore.get(sidebarPreference)?.value;
   const initialExpanded = preference === "expanded" ? true : preference === "collapsed" ? false : undefined;
   return <ApplicationShell login={session.login} initialExpanded={initialExpanded}
-    footer={<DeploymentFooter metadata={getDeploymentMetadata()} />}>{children}</ApplicationShell>;
+    footer={<DeploymentFooter metadata={getDeploymentMetadata()} />}><RestoreLocalOllama />{children}</ApplicationShell>;
 }

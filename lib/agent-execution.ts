@@ -11,7 +11,7 @@ import {AgentJournal,agentDigest,type ToolInvocation} from "./agent-journal.ts";
 import {approvalPolicySchema,blockToolsSchema,conversationSchema,evaluateToolPolicy,isAgentToolAllowed,modelProgressResultSchema,narrowLimits,validateToolArguments,type ApprovalPolicy,type Conversation,type ModelProgress,type ToolProposal} from "../adt-runtime/src/agent-contract.ts";
 import type {AgentDefinitionV1} from "./workflow-definitions.ts";
 export type AgentTool={key:string;alias:string;description:string;schema:Record<string,unknown>;target:string;policy:ApprovalPolicy;frozen:unknown};
-export type AgentExecutionDependencies={journal:AgentJournal;id:string;runId:string;generation:number;nodeId:string;activationId:string;iteration:number;attempt:number;agent:AgentDefinitionV1;provider:ModelProgress["provider"]|"codex-runner";model:string;input:string;initialSkills?:SkillUsage[];configuration?:Record<string,string>;timeoutMs:number;presentation?:boolean;restrictions?:unknown;tools:AgentTool[];initialize:boolean;internal?:(call:ToolInvocation)=>Promise<unknown>;admissionAuthority?:(tool:AgentTool)=>McpAdmissionAuthority|undefined;progress?:(request:ModelProgress)=>Promise<unknown>;externalProposal?:ToolProposal;codexInvocation?:CodexInvocationIdentity;beforeAdmission?:()=>Promise<void>;recordToolResult?:AgentJournal["finish"];authorize:(tool:AgentTool,call:ToolProposal)=>Promise<ApprovalPolicy[]>;security:(conversation:Conversation,call:ToolProposal,identity:string)=>Promise<unknown>;execute:(tool:AgentTool,call:ToolInvocation,admissionId:string)=>Promise<unknown>};
+export type AgentExecutionDependencies={journal:AgentJournal;id:string;runId:string;generation:number;nodeId:string;activationId:string;iteration:number;attempt:number;agent:AgentDefinitionV1;provider:ModelProgress["provider"]|"codex-runner";model:string;input:string;initialSkills?:SkillUsage[];configuration?:Record<string,string>;timeoutMs:number;presentation?:boolean;restrictions?:unknown;tools:AgentTool[];initialize:boolean;internal?:(call:ToolInvocation)=>Promise<unknown>;admissionAuthority?:(tool:AgentTool)=>McpAdmissionAuthority|undefined;progress?:(request:ModelProgress)=>Promise<unknown>;recoverModel?:(turn:number)=>Promise<unknown>;externalProposal?:ToolProposal;codexInvocation?:CodexInvocationIdentity;beforeAdmission?:()=>Promise<void>;recordToolResult?:AgentJournal["finish"];authorize:(tool:AgentTool,call:ToolProposal)=>Promise<ApprovalPolicy[]>;security:(conversation:Conversation,call:ToolProposal,identity:string)=>Promise<unknown>;execute:(tool:AgentTool,call:ToolInvocation,admissionId:string)=>Promise<unknown>};
 export type AgentProgressOutcome={state:"pending";waiting?:boolean}|{state:"tool_result";text:string;success:boolean}|{state:"completed";outputText:string}|{state:"failed";failure:JournaledAgentFailure};
 const denial=(reason:ToolDiagnosticCode)=>({ok:false,denied:true,code:reason});
 export function initializeAgentJournal(input:Pick<AgentExecutionDependencies,
@@ -61,9 +61,14 @@ export async function progressDurableAgent(input:AgentExecutionDependencies):Pro
   if(!known&&c.state!=="ready"&&c.state!=="model_running")
    return fail("Codex advanced before its prior invocation was settled.","malformed_response",undefined,"provider_response_invalid");
  }
- if(c.state==="model_running"&&!input.externalProposal){if(journal.now()-(c.operation_started_at??0)>input.timeoutMs+30000)return fail("The model request outcome is uncertain; ADT did not repeat it.","provider_start_ambiguous",undefined,"model_outcome_unknown",undefined,"unknown");return pending()}
+ const recover = c.state === "model_running" && !input.externalProposal;
+ if (recover && !input.recoverModel) {
+  if (journal.now() - (c.operation_started_at ?? 0) > input.timeoutMs + 30_000)
+   return fail("The model request outcome is uncertain; ADT did not repeat it.","provider_start_ambiguous",undefined,"model_outcome_unknown",undefined,"unknown");
+  return pending();
+ }
 
- if(c.state==="ready"||c.state==="model_running"&&input.externalProposal){
+ if(c.state==="ready"||c.state==="model_running"){
   if(c.state==="ready"){
   if(c.tokens_used>=limits.totalTokens)return fail("The Agent aggregate token budget was reached.");
   if(c.active_ms>=limits.activeMs)return fail("The Agent active execution budget was reached.");
@@ -72,13 +77,18 @@ export async function progressDurableAgent(input:AgentExecutionDependencies):Pro
   }
   let response: unknown;
   try{
-   response=input.externalProposal?{version:1,text:"",calls:[input.externalProposal]}:await input.progress!({version:1,provider:input.provider as ModelProgress["provider"],model:input.model,instructions:input.agent.masterPrompt,conversation:conversation(),turn:c.model_turns,tools:tools.map(tool=>({name:tool.alias,description:tool.description,schema:tool.schema})),options:{...providerOptions(input.agent.adapterOptions),maxOutputTokens:Math.min(providerOptions(input.agent.adapterOptions).maxOutputTokens??4096,limits.totalTokens-c.tokens_used)},timeoutMs:Math.max(1000,Math.min(input.timeoutMs,limits.activeMs-c.active_ms)),configuration:input.configuration,...(input.presentation?{presentation:{continuationId:c.id,revision:c.revision}}:{})});
+   response=recover?await input.recoverModel!(c.model_turns):input.externalProposal?{version:1,text:"",calls:[input.externalProposal]}:await input.progress!({version:1,provider:input.provider as ModelProgress["provider"],model:input.model,instructions:input.agent.masterPrompt,conversation:conversation(),turn:c.model_turns,tools:tools.map(tool=>({name:tool.alias,description:tool.description,schema:tool.schema})),options:{...providerOptions(input.agent.adapterOptions),maxOutputTokens:Math.min(providerOptions(input.agent.adapterOptions).maxOutputTokens??4096,limits.totalTokens-c.tokens_used)},timeoutMs:Math.max(1000,Math.min(input.timeoutMs,limits.activeMs-c.active_ms)),configuration:input.configuration,...(input.presentation?{presentation:{continuationId:c.id,revision:c.revision}}:{})});
   }catch(error){
    if(error instanceof AgentOperationFailure)return fail(error.safeMessage,error.category,error.diagnostics,undefined,error.executionEvidence,
     error.ambiguous?"unknown":error.diagnostics.stage==="readiness"||error.diagnostics.providerExecutionEntered===false||error.diagnostics.outcome==="not_dispatched"?"not_started":"failed");
    if(error instanceof RemoteRuntimeFailure)return fail(error.safeMessage,error.category,undefined,undefined,error.executionEvidence);
    const ambiguous=!!error&&typeof error==="object"&&(("ambiguous" in error&&error.ambiguous===true)||("category" in error&&error.category==="provider_start_ambiguous"));
    return fail("ADT could not establish the model request result. The request was not repeated.",ambiguous?"provider_start_ambiguous":"internal_error",undefined,"model_failure_unknown");
+  }
+  if (recover && response === undefined) {
+   if (journal.now() - (c.operation_started_at ?? 0) > input.timeoutMs + 30_000)
+    return fail("The model request outcome is uncertain; ADT did not repeat it.","provider_start_ambiguous",undefined,"model_outcome_unknown",undefined,"unknown");
+   return pending();
   }
   const parsed=modelProgressResultSchema.safeParse(response);
   if(!parsed.success)return fail("The model returned a response in an unexpected format.","malformed_response",undefined,"provider_response_invalid");

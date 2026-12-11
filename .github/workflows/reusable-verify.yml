@@ -201,6 +201,10 @@ jobs:
         if: inputs.verify_integration && inputs.verify_app
         run: node test/integration/workflow-condition-browser.mjs "${{ runner.temp }}/adt-files-worker/cloudflare-worker.js"
 
+      - name: Test Ollama localhost access in Chromium
+        if: inputs.verify_integration && inputs.verify_app
+        run: node --test test/integration/ollama-browser-chromium.test.mjs
+
       - name: Test Runtime PostgreSQL initialization, recovery, Files and restore
         if: inputs.verify_integration
         env:

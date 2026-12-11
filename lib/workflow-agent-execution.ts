@@ -1,3 +1,4 @@
+import { progressBrowserOllama, recoverBrowserOllama } from "./ollama-browser-runtime.ts";
 import { runFileInputs } from "./file-execution.ts";
 import { orchestrationTools, progressTeamTool, teamBudget, type DelegatedExecution } from "./agent-team-execution.ts";
 import { DELEGATION_TOOL, PLAN_TOOL, teamTool } from "../adt-runtime/src/agent-team-contract.ts";
@@ -201,14 +202,30 @@ export async function workflowAgentToolContext(input:WorkflowAgentContext, journ
     provider:codex?"codex-runner" as const:connection.adapter as ModelProgress["provider"],
     model:codex?String((agent.adapterOptions as {model?:string}).model??"codex-default"):connection.defaultModel!,
     input:withSkills,restrictions:journalRestrictions,initialize};
+  const browserRelay = connection.adapter === "ollama-browser" ? (() => {
+    const binding = detail.run.browserOllama;
+    if (!binding || binding.repositoryId !== repository?.repositoryId || input.fileInputAuthority)
+      throw new Error("ollama_browser_required");
+    return { binding, runId: scope.runId, continuationId: id, stillActive: async () => {
+      const current = await storage.getRun(scope.runId);
+      return Boolean(current && current.run.workflowGeneration === scope.workflowGeneration &&
+        !current.run.cancelRequestedAt && !current.run.failureCode &&
+        (current.run.status === "running" || current.run.status === "waiting_approval"));
+    } };
+  })() : undefined;
   return {tools,restrictions,limits,initializeJournal:()=>initializeAgentJournal(continuation),execute:()=>progressDurableAgent({
     ...continuation,externalProposal:codex?.proposal,codexInvocation:codex?.identity,beforeAdmission:codex?.verify,recordToolResult:journalContext.recordToolResult,
-    initialSkills,configuration:connection.providerConfiguration,presentation:database.dialect==="postgres"&&!input.delegation,
+    initialSkills,configuration:connection.providerConfiguration,presentation:connection.adapter!=="ollama-browser"&&database.dialect==="postgres"&&!input.delegation,
     timeoutMs:providerExecutionTimeoutMs(connection.adapter,agent.adapterOptions)??30000,tools,
    internal:database.dialect==="postgres"?call=>progressTeamTool({db:database as PostgresWorkflowDatabase,journal,call,
      detail,parentAttempt:attempt,agent,budget,verifyAuthority:()=>access().installationCredentialProvider("read"),advance:input.advanceDelegation??(async()=>{throw Error("delegation_runtime_unavailable")})}):undefined,
    admissionAuthority:tool=>{if(teamTool(tool.key)||tool.key===SKILL_TOOL||tool.key==="artifact_search"||isAdtDataTool(tool.key))return undefined;const proof=admissionAuthorities.get(tool.alias);if(!proof)throw Error("mcp_policy_unverified");return proof},
-   progress:request=>remote.agentOperation("/v1/agents/progress",{request:outputContract?.mode==="json"&&!request.tools.length?{...request,outputSchema:outputContract.schema}:request,...(input.fileInputAuthority?{fileInputAuthority:input.fileInputAuthority}:{})},connection.credential),
+   progress:request=>{
+    const model = outputContract?.mode==="json"&&!request.tools.length?{...request,outputSchema:outputContract.schema}:request;
+    if (browserRelay) return progressBrowserOllama(env, browserRelay, model);
+    return remote.agentOperation("/v1/agents/progress",{request:model,...(input.fileInputAuthority?{fileInputAuthority:input.fileInputAuthority}:{})},connection.credential);
+   },
+   ...(browserRelay?{recoverModel:(turn:number)=>recoverBrowserOllama(env,browserRelay,turn)}:{}),
    authorize:async(tool,proposal)=>{
     await codex?.verify();
     const current=await storage.getRun(scope.runId);if(!current||current.run.workflowGeneration!==scope.workflowGeneration||current.run.cancelRequestedAt||current.run.failureCode||["succeeded","failed","cancelled","cancelling"].includes(current.run.status))throw Error("run_not_active");

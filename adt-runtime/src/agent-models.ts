@@ -1,22 +1,25 @@
 import { anthropicOutputFormat, openAIOutputFormat } from "./workflow-structured-data.ts";
 import { IMAGE_REFERENCE_INSTRUCTION, imageModelSupported, type ProviderImage } from "./file-contract.ts";
-import { anthropicTextStream, ollamaTextStream } from "./provider-stream-frames.js";
+import { anthropicTextStream, ollamaTextStream } from "./provider-stream-frames.ts";
 import {OpenAIProvider,withTrace,NoopTrace,UserError,type ModelResponse,type ModelRequest,type AgentInputItem} from "@openai/agents";
 import OpenAI from "openai";
-import {compileToolSchema,modelProgressSchema,modelProgressResultSchema,type ModelProgress,type ModelProgressResult,type Conversation} from "./agent-contract.js";
-import {providerPost,providerHttpFailure,record,type ProviderHttpDependencies} from "./provider-http.js";
-import {approvedOllamaConfiguration,ollamaChatRejection,ollamaToolCapability,ollamaModelCapability} from "./ollama.js";
-import {anthropicMessagesRejection} from "./anthropic-messages.js";
-import {parseOllamaConfiguration} from "./ollama-configuration.js";
-import {RuntimeFailure} from "./provider-execution.js";
-import {classifyTransportException} from "./transport-diagnostics.js";
-import {openAIModelCompatibilityIssue,openAIRequestRejection,openAIReasoningEfforts,openAIVerbosities} from "./openai-model-policy.js";
+import {compileToolSchema,modelProgressSchema,modelProgressResultSchema,type ModelProgress,type ModelProgressResult,type Conversation} from "./agent-contract.ts";
+import {providerPost,providerHttpFailure,record,type ProviderHttpDependencies} from "./provider-http.ts";
+import {ollamaChatRejection,ollamaToolCapability,ollamaModelCapability} from "./ollama.ts";
+import {anthropicMessagesRejection} from "./anthropic-messages.ts";
+import { withDirectOllama } from "./ollama-direct.ts";
+import { OLLAMA_BROWSER } from "./ollama-browser-contract.ts";
+import {RuntimeFailure} from "./provider-execution.ts";
+import {classifyTransportException} from "./transport-diagnostics.ts";
+import {openAIModelCompatibilityIssue,openAIRequestRejection,openAIReasoningEfforts,openAIVerbosities} from "./openai-model-policy.ts";
 import {z} from "zod";
 const invalid=()=>new RuntimeFailure("malformed_response","The provider returned an unsupported or uncorrelatable response.",{cause:"response_schema_invalid"});
 export function validateConversation(conversation:Conversation){const pending=new Map<string,string>();for(const turn of conversation){if(turn.role==="tool"){if(pending.get(turn.callId)!==turn.name)throw invalid();pending.delete(turn.callId)}else{if(pending.size)throw invalid();if(turn.role==="assistant")for(const call of turn.calls){if(pending.has(call.id))throw invalid();pending.set(call.id,call.name)}}}if(pending.size)throw invalid()}
-export async function progressAgentModel(input:ModelProgress,credential:string,allowed:ReadonlySet<string>,dependencies:ProviderHttpDependencies & {images?:ProviderImage[]}={}):Promise<ModelProgressResult>{
+export async function progressAgentModel(input:ModelProgress,credential:string,dependencies:ProviderHttpDependencies & {images?:ProviderImage[]; browserOllamaFetch?: typeof fetch}={}):Promise<ModelProgressResult>{
  const request=modelProgressSchema.parse(input);validateConversation(request.conversation);for(const tool of request.tools){if(tool.schema.type!=="object")throw new RuntimeFailure("configuration_invalid","Tools require object argument schemas.");compileToolSchema(tool.schema)}
  const images=dependencies.images??[];
+ if(request.provider===OLLAMA_BROWSER&&(images.length||credential||request.configuration||!dependencies.browserOllamaFetch))
+  throw new RuntimeFailure("configuration_invalid","Browser Ollama requires an authorised local bridge and supports text and tools only.");
  if(images.length&&request.provider!=="ollama-chat"&&!imageModelSupported(request.provider,request.model))
   throw new RuntimeFailure("provider_api_unsupported","The selected model cannot receive native image inputs.");
  const instructions=images.length?`${request.instructions}\n\n${IMAGE_REFERENCE_INSTRUCTION}`:request.instructions;
@@ -107,17 +110,48 @@ export async function progressAgentModel(input:ModelProgress,credential:string,a
   const response=await providerPost("https://api.anthropic.com/v1/messages",{authorization:`Bearer ${credential}`,"anthropic-version":"2023-06-01","content-type":"application/json",...(request.configuration?.workspaceId?{"anthropic-workspace-id":request.configuration.workspaceId}:{})},{model:request.model,system:instructions,messages,...(format?{output_config:{format}}:{}),max_tokens:request.options.maxOutputTokens??4096,...(dependencies.responseSink?{stream:true}:{}),...(request.tools.length?{tools:request.tools.map(t=>({name:t.name,description:t.description,input_schema:t.schema}))}:{})},request.timeoutMs,200,{...dependencies,uncertainBodyFailure:true,classifyRejection:anthropicMessagesRejection},dependencies.responseSink ? anthropicTextStream(dependencies.responseSink) : undefined);
   if(!record(response)||response.type!=="message"||!Array.isArray(response.content)||!["end_turn","tool_use"].includes(String(response.stop_reason)))throw invalid();let text="";const calls=[];for(const block of response.content){if(!record(block))throw invalid();if(block.type==="text"&&typeof block.text==="string")text+=block.text;else if(block.type==="tool_use")calls.push({id:block.id,name:block.name,arguments:block.input});else throw invalid()}if((response.stop_reason==="tool_use")!==Boolean(calls.length))throw invalid();result={version:1,text,calls,...(record(response.usage)?{usage:{inputTokens:response.usage.input_tokens,outputTokens:response.usage.output_tokens}}:{})};
  }else{
-  const config=approvedOllamaConfiguration(parseOllamaConfiguration(request.configuration),allowed),headers={"content-type":"application/json",...(config.authMode==="bearer"?{authorization:`Bearer ${credential}`}:{})};
+  const browser = request.provider === OLLAMA_BROWSER;
+  const ollama = async (baseUrl: string, headers: Record<string, string>, dependencies: ProviderHttpDependencies) => {
   const deadline=performance.now()+request.timeoutMs;
-  if(hasTools&&await ollamaToolCapability(config.baseUrl,headers,request.model,Math.min(request.timeoutMs,15_000),dependencies)==="unsupported")
+  if(browser&&await ollamaModelCapability(baseUrl,headers,request.model,Math.min(request.timeoutMs,15_000),dependencies,"local")!=="supported")
+   throw new RuntimeFailure("provider_api_unsupported","Browser Ollama requires an installed local model. Select a model without a remote Ollama host.");
+  if(!browser&&hasTools&&await ollamaToolCapability(baseUrl,headers,request.model,Math.min(request.timeoutMs,15_000),dependencies)==="unsupported")
    throw new RuntimeFailure("tool_proposals_unsupported","Ollama reports that this model does not support tools. Select a tool-capable model or remove tool grants for this block.");
-  if(images.length&&await ollamaModelCapability(config.baseUrl,headers,request.model,Math.min(request.timeoutMs,5000),dependencies,"vision")!=="supported")
+  if(images.length&&await ollamaModelCapability(baseUrl,headers,request.model,Math.min(request.timeoutMs,5000),dependencies,"vision")!=="supported")
    throw new RuntimeFailure("provider_api_unsupported","Ollama did not confirm image support for this model.");
   const remainingMs=Math.floor(deadline-performance.now());
   if(remainingMs<=0)throw new RuntimeFailure("provider_timeout","The model deadline expired during Ollama capability discovery. Increase the Agent’s execution timeout.");
   const messages=request.conversation.map((turn,index)=>turn.role==="tool"?{role:"tool",tool_name:turn.name,content:turn.text}:turn.role==="user"?{role:"user",content:turn.text,...(index===0&&images.length?{images:images.map(image=>image.base64)}:{})}:{role:"assistant",content:turn.text,...(turn.calls.length?{tool_calls:turn.calls.map((call,index)=>({type:"function",function:{index,name:call.name,arguments:call.arguments}}))}:{})});
-  const response=await providerPost(config.baseUrl+"/api/chat",headers,{model:request.model,messages:[{role:"system",content:instructions},...messages],stream:Boolean(dependencies.responseSink),...(!hasTools&&request.outputSchema?{format:request.outputSchema}:{}),options:{num_predict:request.options.maxOutputTokens??4096},...(request.tools.length?{tools:request.tools.map(t=>({type:"function",function:{name:t.name,description:t.description,parameters:t.schema}}))}:{})},remainingMs,200,{...dependencies,uncertainBodyFailure:true,classifyRejection:ollamaChatRejection},dependencies.responseSink ? ollamaTextStream(dependencies.responseSink) : undefined);
-  if(!record(response)||!record(response.message)||typeof response.message.content!=="string"||response.done!==true)throw invalid();const proposed=response.message.tool_calls??[];if(!Array.isArray(proposed)||proposed.length>16)throw invalid();const calls=proposed.map((call,index)=>{if(!record(call)||!record(call.function))throw invalid();return{id:`ollama-${request.turn}-${index}`,name:call.function.name,arguments:call.function.arguments}});result={version:1,text:response.message.content,calls,...(typeof response.prompt_eval_count==="number"&&typeof response.eval_count==="number"?{usage:{inputTokens:response.prompt_eval_count,outputTokens:response.eval_count}}:{})};
+  const response=await providerPost(baseUrl+"/api/chat",headers,{model:request.model,messages:[{role:"system",content:instructions},...messages],stream:Boolean(dependencies.responseSink),...(!hasTools&&request.outputSchema?{format:request.outputSchema}:{}),options:{num_predict:request.options.maxOutputTokens??4096},...(request.tools.length?{tools:request.tools.map(t=>({type:"function",function:{name:t.name,description:t.description,parameters:t.schema}}))}:{})},remainingMs,200,{...dependencies,uncertainBodyFailure:true,classifyRejection:ollamaChatRejection},dependencies.responseSink ? ollamaTextStream(dependencies.responseSink) : undefined);
+  result = parseOllamaProgress(response, request.turn);
+  };
+  if (browser) {
+   await ollama("http://ollama-browser.invalid", { "content-type": "application/json" },
+    { fetcher: dependencies.browserOllamaFetch, timeoutMs: request.timeoutMs });
+  } else {
+   await withDirectOllama(request.configuration, request.timeoutMs, dependencies, async (config, direct) => {
+    if ((config.authMode === "bearer") !== Boolean(credential))
+     throw new RuntimeFailure("configuration_invalid", "Ollama authentication does not match the connection.");
+    await ollama(config.baseUrl, { "content-type": "application/json",
+     ...(config.authMode === "bearer" ? { authorization: `Bearer ${credential}` } : {}) }, direct);
+   });
+  }
  }
  const checked=modelProgressResultSchema.safeParse(result);if(!checked.success)throw invalid();const parsed=checked.data;if(parsed.calls.some(call=>!request.tools.some(tool=>tool.name===call.name)))throw new RuntimeFailure("permission_denied","The model proposed an ungranted tool.");return parsed;
+}
+
+export function parseOllamaProgress(response: unknown, turn: number): ModelProgressResult {
+ if (!record(response) || !record(response.message) || typeof response.message.content !== "string" || response.done !== true)
+  throw invalid();
+ const proposed = response.message.tool_calls ?? [];
+ if (!Array.isArray(proposed) || proposed.length > 16) throw invalid();
+ const calls = proposed.map((call, index) => {
+  if (!record(call) || !record(call.function)) throw invalid();
+  return { id: `ollama-${turn}-${index}`, name: call.function.name, arguments: call.function.arguments };
+ });
+ const result = modelProgressResultSchema.safeParse({ version: 1, text: response.message.content, calls,
+  ...(typeof response.prompt_eval_count === "number" && typeof response.eval_count === "number"
+   ? { usage: { inputTokens: response.prompt_eval_count, outputTokens: response.eval_count } } : {}) });
+ if (!result.success) throw invalid();
+ return result.data;
 }

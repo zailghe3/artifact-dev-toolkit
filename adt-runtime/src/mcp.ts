@@ -1,7 +1,8 @@
+import { createPinnedLookup } from "./pinned-lookup.js";
 import {classifyTransportException} from "./transport-diagnostics.js";
 import type {ExecutionFailureEvidence} from "./provider-execution.js";
 import {AGENT_TOOL_EXECUTION_MS} from "./agent-contract.js";
-import {lookup as dnsLookup,type LookupAddress,type LookupAllOptions,type LookupOneOptions} from "node:dns";
+import {lookup as dnsLookup,type LookupAddress} from "node:dns";
 import {promisify} from "node:util";
 import {BlockList,isIP} from "node:net";
 import {Agent,fetch as undiciFetch,type Dispatcher} from "undici";
@@ -40,15 +41,7 @@ async function destination(value:string|URL,allowLocalhost:boolean,resolver:Reso
 }
 export async function validateMcpUrl(value:string,allowLocalhost=false,resolver:Resolver=resolveAll){return (await destination(value,allowLocalhost,resolver)).url}
 
-export function createPinnedLookup(hostname:string,addresses:LookupAddress[]){
- return (requested:string,options:LookupOneOptions|LookupAllOptions,callback:(error:NodeJS.ErrnoException|null,address:string|LookupAddress[],family?:number)=>void)=>{
-  if(requested!==hostname)return callback(Object.assign(new Error("destination_changed"),{code:"EPERM"}),"",0);
-  const family=typeof options==="object"&&typeof options.family==="number"?options.family:0,eligible=family?addresses.filter(item=>item.family===family):addresses;
-  if(!eligible.length)return callback(Object.assign(new Error("address_family_unavailable"),{code:"ENOTFOUND"}),"",0);
-  if(typeof options==="object"&&options.all)return callback(null,eligible);
-  callback(null,eligible[0].address,eligible[0].family);
- };
-}
+export { createPinnedLookup } from "./pinned-lookup.js";
 function pinnedDispatcher(hostname:string,addresses:LookupAddress[]){
  return new Agent({connect:{lookup:createPinnedLookup(hostname,addresses)}});
 }

@@ -7,7 +7,7 @@ Keep service identities and URLs, roles, transports, networking, database and st
 | Service | Deployment settings |
 | --- | --- |
 | Runtime | Set `TZ`, `ADT_RUNTIME_DB_HOST`, `ADT_RUNTIME_DB_NAME`, `ADT_RUNTIME_DB_USER`, and `ADT_RUNTIME_WORKER_URL`. For Runner, set `CODEX_RUNNER_TRANSPORT` and `CODEX_RUNNER_BASE_URL`. For Files, set `ADT_RUNTIME_S3_ENDPOINT`, `ADT_RUNTIME_S3_REGION`, and `ADT_RUNTIME_S3_BUCKET`. |
-| Runtime security | Where applicable, set `ADT_RUNTIME_OLLAMA_ALLOWED_BASE_URLS` to the exact permitted provider origins and configure `ADT_PERMISSION_RECOVERY_ADMINISTRATORS` as described below. Private endpoint policy stays under infrastructure control. |
+| Runtime security | Configure `ADT_PERMISSION_RECOVERY_ADMINISTRATORS` as described below. See [Ollama operations](../adt-runtime/README.md#ollama) for provider endpoint setup. |
 | Runner Controller | Set `TZ`, `CODEX_RUNNER_ROLE=controller`, `CODEX_RUNNER_EXECUTOR_URL`, and `CODEX_RUNNER_REPOSITORY_MANAGER_URL`. |
 | Runner Executor and Repository Manager | Set `TZ`, the respective `CODEX_RUNNER_ROLE`, and `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` as shown in the split stack. |
 | Integrated Runner | The image defaults to the integrated role. Mount the shared secret, configuration, and state shown in the Compose example. |

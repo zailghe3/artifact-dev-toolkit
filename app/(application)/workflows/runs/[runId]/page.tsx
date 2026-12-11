@@ -1,3 +1,4 @@
+import { LocalOllamaRunStatus } from "@/components/LocalOllamaBridge";
 import { CodexDeliverableRecovery } from "@/components/CodexDeliverableRecovery";
 import { GeneratedFiles } from "@/components/GeneratedFiles";
 import { fileHref, formatFileSize } from "@/lib/file-client";
@@ -28,7 +29,7 @@ return <><WorkflowRunPoller terminal={presentation.terminal}/>{!legacy&&<Workflo
       ) : null}
     </AsyncContent>
   </Suspense>
-)}{legacy?<p className="mt-4 rounded border p-3 font-semibold">{LEGACY_RUN_READ_ONLY_MESSAGE}</p>:<WorkflowRunActions runId={runId} status={run.status} retryEligible={retry.eligible&&detail.conversation?.isLatest!==false}/>}<p className="mt-2 text-slate-600 dark:text-slate-300">{detail.conversation?.isLatest===false?"Only the latest conversation turn can be retried.":retry.reason}</p>{run.failureCode&&<p role="alert" className="mt-3 rounded border border-red-600 bg-red-50 p-3 font-semibold text-red-800 dark:bg-red-950 dark:text-red-200">{run.failureCode}: {run.failureMessage}</p>}{run.orchestrationDiagnostics&&<WorkflowOrchestrationDiagnostics diagnostic={run.orchestrationDiagnostics} status={run.status}/>}{!legacy&&isGraph?<div className="mt-4"><WorkflowRunActivity runId={runId} status={run.status}/></div>:null}
+)}{legacy?<p className="mt-4 rounded border p-3 font-semibold">{LEGACY_RUN_READ_ONLY_MESSAGE}</p>:<WorkflowRunActions runId={runId} status={run.status} retryEligible={retry.eligible&&detail.conversation?.isLatest!==false}/>}<p className="mt-2 text-slate-600 dark:text-slate-300">{detail.conversation?.isLatest===false?"Only the latest conversation turn can be retried.":retry.reason}</p>{run.browserOllama&&<LocalOllamaRunStatus runId={runId} active={!presentation.terminal}/>}{run.failureCode&&<p role="alert" className="mt-3 rounded border border-red-600 bg-red-50 p-3 font-semibold text-red-800 dark:bg-red-950 dark:text-red-200">{run.failureCode}: {run.failureMessage}</p>}{run.orchestrationDiagnostics&&<WorkflowOrchestrationDiagnostics diagnostic={run.orchestrationDiagnostics} status={run.status}/>}{!legacy&&isGraph?<div className="mt-4"><WorkflowRunActivity runId={runId} status={run.status}/></div>:null}
 {run.status==="rejected"&&<p className="mt-3 text-sm text-muted-foreground">The result was rejected and the Run ended.</p>}
 {(detail.content?.items.length || run.finalOutput!==undefined) ? <section className="mt-6 space-y-3">
   <h2 className="text-xl font-bold">{detail.content?.items.length ? "Workflow responses" : "Final output"}</h2>

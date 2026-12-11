@@ -6,7 +6,7 @@ import {workflowError} from "./workflow-http.ts";
 import {openAIModelDiagnostic} from "./provider-model-diagnostic-contract.ts";
 
 export function providerModelSource(connectionType:string) {
-  return connectionType.startsWith("openai-")?"openai":connectionType.startsWith("anthropic-")?"anthropic":connectionType==="ollama-chat"?"ollama":"provider";
+  return connectionType.startsWith("openai-")?"openai":connectionType.startsWith("anthropic-")?"anthropic":(connectionType==="ollama-chat"||connectionType==="ollama-browser")?"ollama":"provider";
 }
 
 export function providerModelDiscoveryFailure(error:unknown,started:number) {

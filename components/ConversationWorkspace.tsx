@@ -1,4 +1,5 @@
 "use client";
+import { LocalOllamaBridge, LocalOllamaRunStatus } from "@/components/LocalOllamaBridge";
 
 import { attachmentSelection, MAX_TURN_FILES, type FileDetail, type AttachmentSelection, type FileExcerpt, type FileSelection } from "../adt-runtime/src/file-contract.ts";
 import { fileRequest, selectVersion, type SelectedFile } from "@/lib/file-client";
@@ -336,6 +337,7 @@ function Turn({ turn, selected, onSelect, showSelection, onChanged, onEvidenceAd
         {turn.status === "queued" ? "Waiting for Runtime…" : turn.status === "cancelling" ? "Cancelling the Run…" : "Workflow execution is in progress…"}
       </p> : null}
       {turn.status === "rejected" && <p className="text-sm text-muted-foreground">The result was rejected and the Run ended.</p>}
+      <LocalOllamaRunStatus runId={turn.runId} active={["queued","running","waiting_approval","cancelling"].includes(turn.status)} />
       <WorkflowRunActivity runId={turn.runId} status={turn.status} showRunLink />
       {turn.agentOrchestration&&<AgentToolInspector runId={turn.runId} view="orchestration"
         live={["queued","running","waiting_approval","cancelling"].includes(turn.status)}/> }
@@ -906,6 +908,7 @@ function ConversationThread({ view, id, preselected, draftScope, focus, seedFile
           </select>
         </label>}
         <div className="adt-composer-feedback grid gap-2 empty:hidden">
+          <LocalOllamaBridge compact />
           {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
           {!sending && (pending || submissionError) && <div className="flex flex-wrap items-baseline gap-x-2 rounded-md border border-destructive/30 px-2 py-1 text-xs">
             <p role="alert" className="text-destructive">{pending

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { KNOWLEDGE_CHUNK_VERSION, type EmbeddingConfiguration } from "../adt-runtime/src/knowledge-search-contract.ts";
-import { parseOllamaAllowedBaseUrls, parseOllamaConfiguration, assertOllamaEndpoint } from "../adt-runtime/src/ollama-configuration.ts";
+import { validateDirectOllamaConfiguration, withDirectOllama } from "../adt-runtime/src/ollama-direct.ts";
 import { providerPost } from "../adt-runtime/src/provider-http.ts";
 import { agentDigest } from "./agent-journal.ts";
 import type { ResolvedConnection } from "./workflow-connections.ts";
@@ -42,8 +42,7 @@ export function knowledgeEmbedder(
   }
   const provider = ollama ? "ollama" : "openai";
   const target = ollama
-    ? assertOllamaEndpoint(parseOllamaConfiguration(connection.providerConfiguration),
-      parseOllamaAllowedBaseUrls(env.ADT_RUNTIME_OLLAMA_ALLOWED_BASE_URLS))
+    ? validateDirectOllamaConfiguration(connection.providerConfiguration)
     : { baseUrl: "https://api.openai.com", authMode: "bearer" as const };
   if (!connection.enabled || (target.authMode === "bearer") !== Boolean(connection.credential))
     throw new Error("embedding_connection_unavailable");
@@ -59,7 +58,10 @@ export function knowledgeEmbedder(
     const url = target.baseUrl + (nativeOllama ? "/api/embed" : "/v1/embeddings");
     const options = nativeOllama ? { truncate: false }
       : { encoding_format: "float", ...(model.startsWith("text-embedding-3-") ? { dimensions } : {}) };
-    const result = await providerPost(url, headers, { model, input: text, ...options }, timeoutMs, 200, { fetcher });
+    const post = (dependencies: Parameters<typeof providerPost>[5]) =>
+      providerPost(url, headers, { model, input: text, ...options }, timeoutMs, 200, dependencies);
+    const result = ollama ? await withDirectOllama(target, timeoutMs, { fetcher }, (_, deps) => post(deps))
+      : await post({ fetcher });
     const vectors = nativeOllama
       ? z.object({ embeddings: z.array(z.unknown()).max(batchSize) }).parse(result).embeddings
       : z.object({ data: z.array(z.object({ index: z.number().int().nonnegative(), embedding: z.unknown() })).max(batchSize) })

@@ -1,6 +1,6 @@
-import { RuntimeFailure, executionFailureEvidenceSchema, type ExecutionFailureCause } from "./provider-execution.js";
-import { record, type ProviderBody } from "./provider-http.js";
-import type { ResponseSink } from "./response-stream-contract.js";
+import { RuntimeFailure, executionFailureEvidenceSchema, type ExecutionFailureCause } from "./provider-execution.ts";
+import { record, type ProviderBody } from "./provider-http.ts";
+import type { ResponseSink } from "./response-stream-contract.ts";
 
 const invalid = (cause:ExecutionFailureCause="response_schema_invalid") =>
   new RuntimeFailure("malformed_response","The provider did not complete a valid text stream.",{cause});

@@ -40,6 +40,7 @@ start_database() {
 start_database "$container" "$image"
 start_database "$vector_container" "$vector_image"
 
+docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_ollama_browser
 docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_files
 docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_restore
 docker exec "$container" createdb -U adt_bootstrap -O adt_runtime adt_coordinator
@@ -74,7 +75,7 @@ ADT_TEST_POSTGRES_CONTAINER="$container" \
 ADT_TEST_POSTGRES_URL="postgresql://adt_runtime:disposable-app-test-password@$endpoint/adt" \
 ADT_TEST_POSTGRES_RESTORE_URL="postgresql://adt_runtime:disposable-app-test-password@$endpoint/adt_restore" \
   node --test test/integration/postgres-runtime-integration.test.mjs test/integration/conversation-postgres.test.mjs \
-    test/integration/workflow-interactions-postgres.test.mjs test/integration/workflow-conditions-postgres.test.mjs \
+    test/integration/workflow-interactions-postgres.test.mjs test/integration/workflow-conditions-postgres.test.mjs test/integration/ollama-browser-postgres.test.mjs \
     test/integration/agent-teams-postgres.test.mjs \
     test/integration/advisor-improvement-postgres.test.mjs \
     test/integration/advisor-lifecycle-postgres.test.mjs test/integration/application-configuration-postgres.test.mjs

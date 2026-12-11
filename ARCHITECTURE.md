@@ -107,6 +107,8 @@ Current Workflow behaviour: [Agent Workflows specification](specs/agent-workflow
 - Runtime resolves provider credentials from the encrypted repository-scoped vault for the exact operation.
 - Provider discovery, diagnostics, and execution expose only bounded safe results to the Worker.
 - Provider-specific capabilities may differ; the provider registry and tests are authoritative for the exact current matrix.
+- Ollama Direct reaches the configured private or remote provider endpoint from Runtime. Endpoint identity and credential binding freeze with each Run.
+- Ollama Browser uses an authenticated Worker relay and an outbound browser WebSocket. Its SQLite-backed Durable Object coordinates presence and correlated operations with bounded, temporary result handoff. PostgreSQL remains authoritative for the Run and its frozen tab binding.
 
 ### Tools and Security Profiles
 
@@ -196,6 +198,7 @@ Operator/security contract: [Codex Runner](codex-runner/README.md).
 - **Worker -> Runtime:** requests are authenticated, bounded, compatibility-checked, and scoped to the current user/repository operation.
 - **Runtime -> PostgreSQL:** durable transitions are fenced so stale workers cannot commit after losing authority.
 - **Runtime -> providers/tools/private services:** destinations and credentials are resolved through explicit configuration and policy; raw external failures do not become trusted application data.
+- **Runtime -> Worker Ollama relay:** signed model operations are scoped to an admitted Run and exact browser bridge. The browser can reach only loopback Ollama and receives no Runtime, tool, or repository credentials.
 - **Runtime -> Worker GitHub broker:** Runtime requests only the repository capability required for an admitted operation; broad GitHub App signing authority stays in the Worker.
 - **Runtime -> Codex Runner:** Runtime owns the authenticated Controller connection over HTTPS or HTTP on a trusted shared Swarm overlay. Browser and Workflow inputs cannot select the destination. The Executor retains Codex identity.
 - **Runner Controller -> Executor/Repository Manager:** Controller signs internal authority; execution and Git roles receive verification authority only.

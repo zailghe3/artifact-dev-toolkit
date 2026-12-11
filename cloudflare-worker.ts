@@ -3,10 +3,15 @@
 import nextWorker from "./.open-next/worker.js";
 import { noStoreHeaders } from "./lib/auth-core.ts";
 
-export default {
+import { handleOllamaRelay, isOllamaRelayRequest } from "./lib/ollama-browser-gateway.ts";
+export { OllamaBrowserRelay } from "./lib/ollama-browser-relay.ts";
+
+const worker = {
   ...nextWorker,
   async fetch(request: Request, env: CloudflareEnv, context: ExecutionContext) {
-    const response: Response = await nextWorker.fetch(request, env, context);
+    const response: Response = isOllamaRelayRequest(request) ? await handleOllamaRelay(request, env)
+      : await nextWorker.fetch(request, env, context);
+    if (response.status === 101) return response;
     const result = new Response(response.body, response);
     const pathname = new URL(request.url).pathname;
     const type = result.headers.get("content-type") ?? "";
@@ -20,3 +25,5 @@ export default {
     return result;
   },
 };
+
+export default worker;

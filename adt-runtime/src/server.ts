@@ -1,3 +1,4 @@
+import { OLLAMA_BROWSER } from "./ollama-browser-contract.js";
 import { FileService } from "./file-service.js";
 import { handleFileRequest, isFileRoute } from "./file-http.js";
 import { configureObjectStorage } from "./object-storage.js";
@@ -21,8 +22,7 @@ import { RuntimeKeyError, loadRuntimeWrappingPrivateKey } from "./runtime-key.js
 import {progressAgentModel} from "./agent-models.js";
 import {AGENT_PROGRESS_CAPABILITY,AGENT_PROGRESS_PATH,AGENT_TOOL_PATH,AGENT_SECURITY_PATH,validateToolArguments,sanitizeToolResult} from "./agent-contract.js";
 import {progressWireSchema,exactToolWireSchema,securityWireSchema} from "./agent-http.js";
-import {parseOllamaAllowedBaseUrls} from "./ollama-configuration.js";
-import {approvedOllamaConfiguration,discoverOllamaModels} from "./ollama.js";
+import {discoverOllamaModels} from "./ollama.js";
 import {PROVIDER_MODELS_PATH,PROVIDER_MODELS_CAPABILITY,providerModelsSchema} from "./protocol.js";
 import {createServer,type IncomingMessage,type ServerResponse} from "node:http";
 import {readFileSync} from "node:fs";
@@ -48,7 +48,7 @@ type Logger=(event:Record<string,unknown>)=>void;
 export type AdrianRuntimeLifecycle=Pick<typeof adrian,"init"|"shutdown"|"getHandler"|"getWebSocketClient">;
 type RuntimeApplication={hasPermission(repositoryId:number,actorId:number,role:"operator"):Promise<boolean>;store(command:RuntimeControlCommand,requestId?:string):Promise<unknown>;start():void;stop():Promise<void>};
 type ApplicationFactory=(options:{pool:Pool;files:FileService;rootKey:RuntimeRootKey;activeKeyVersion:number;env:Record<string,string|undefined>;onError(stage:string,evidence?:{runId?:string;cause?:string}):void})=>RuntimeApplication;
-type Options={files?:FileService;canOperateFiles?:(repositoryId:number,actorId:number)=>Promise<boolean>;responseStreams?:ResponseStreams;control?:RuntimeApplication["store"];recordManagementNonce?:(nonce:string,timestamp:number)=>Promise<boolean>;operateSettings?:(command:OperationalSettingsCommand)=>Promise<unknown>;operationalDatabaseReady?:()=>Promise<boolean>;ollamaAllowedBaseUrls?:string;host:string;port:number;authSecret:string;privateKeyPem:string;revision:string;factories?:Partial<Factories>;providerHttp?:ProviderHttpDependencies;mcpFetcher?:NetworkFetch;mcpResolver?:McpNetworkDependencies["resolve"];redeployFetcher?:typeof fetch;redeploy?:RedeployConfiguration;now?:()=>number;logger?:Logger;adrianRuntime?:AdrianRuntimeLifecycle;adrianProbe?:typeof probeAdrianControlChannel};
+type Options={files?:FileService;canOperateFiles?:(repositoryId:number,actorId:number)=>Promise<boolean>;responseStreams?:ResponseStreams;control?:RuntimeApplication["store"];recordManagementNonce?:(nonce:string,timestamp:number)=>Promise<boolean>;operateSettings?:(command:OperationalSettingsCommand)=>Promise<unknown>;operationalDatabaseReady?:()=>Promise<boolean>;host:string;port:number;authSecret:string;privateKeyPem:string;revision:string;factories?:Partial<Factories>;providerHttp?:ProviderHttpDependencies;mcpFetcher?:NetworkFetch;mcpResolver?:McpNetworkDependencies["resolve"];redeployFetcher?:typeof fetch;redeploy?:RedeployConfiguration;now?:()=>number;logger?:Logger;adrianRuntime?:AdrianRuntimeLifecycle;adrianProbe?:typeof probeAdrianControlChannel};
 type ErrorCode="runtime_authentication_failed"|"invalid_request"|"credential_invalid"|"unsupported_operation"|"protocol_incompatible"|"capability_unavailable"|"runtime_unavailable"|"execution_failed"|"adrian_initialization_failed"|"adrian_policy_unavailable";
 const safe=(res:ServerResponse,status:number,value:unknown)=>{const body=JSON.stringify(value);res.writeHead(status,{"content-type":"application/json","content-length":Buffer.byteLength(body),"cache-control":"no-store"});res.end(body)};
 const error=(res:ServerResponse,status:number,code:ErrorCode,category:string,message:string,providerExecutionEntered=false,orchestration?:unknown,evidence?:ExecutionFailureEvidence)=>safe(res,status,{protocolVersion:PROTOCOL_VERSION,ok:false,error:{code,category,safeMessage:message,retryable:false,providerExecutionEntered,...(orchestration?{orchestration}:{}),...(evidence?{evidence}:{})}});
@@ -58,7 +58,6 @@ const managementRequestId=(nonce:unknown)=>typeof nonce==="string"&&/^[A-Za-z0-9
 const boundedId=(value:unknown)=>typeof value==="string"&&/^[A-Za-z0-9:_-]{1,256}$/.test(value)?value:undefined;
 export function runtimeBuildRevision(environment:NodeJS.ProcessEnv=process.env,readRevision:()=>string=()=>readFileSync("/runtime/REVISION","utf8")){try{const revision=readRevision().trim();if(revision)return revision.slice(0,128)}catch{/* Local source execution has no image-owned revision file. */}return (environment.ADT_RUNTIME_REVISION??"development").slice(0,128)}
 export async function createRuntimeServer(options:Options){
- const ollamaAllowedBaseUrls=parseOllamaAllowedBaseUrls(options.ollamaAllowedBaseUrls);
  const {privateKey,keyId}=await loadWrappingKey(options.privateKeyPem);
  const wrappingPublicKey=createPublicKey(options.privateKeyPem).export({type:"spki",format:"pem"}).toString();
  const replays=new ReplayCache(),securityRuntime=options.adrianRuntime??adrian,log=options.logger??(event=>process.stdout.write(`${JSON.stringify(event)}\n`));let shuttingDown=false;
@@ -198,7 +197,7 @@ export async function createRuntimeServer(options:Options){
      return error(res,503,"runtime_unavailable","connection_unavailable","Runtime PostgreSQL is unavailable.",false,undefined,evidence);
     }
    }
-   const redeployTargets=(['runtime','runner'] as const).filter(target=>redeployAvailable(target,options.redeploy??{}));emit("runtime_readiness_succeeded",{operation,requestId:managementRequestId(req.headers["x-adt-nonce"]),httpStatus:200,elapsedMs:Date.now()-started,providerExecutionEntered:false});return safe(res,200,{protocolVersion:PROTOCOL_VERSION,runtimeRevision:options.revision,runtimeReleaseRevision:RUNTIME_RELEASE.releaseRevision,capabilities:[AGENT_PROGRESS_CAPABILITY,PROVIDER_MODELS_CAPABILITY,PROVIDER_EXECUTION_CAPABILITY,...PROVIDER_CAPABILITIES,"tool:artifact-search",MCP_DISCOVERY_CAPABILITY,MCP_CALL_CAPABILITY,LANGGRAPH_GRAPH_CAPABILITY,LANGGRAPH_APPROVAL_CAPABILITY,LANGGRAPH_CONTEXT_SELECTION_CAPABILITY,...(options.control?[WORKFLOW_INTERACTION_CAPABILITY,ADVISOR_EVIDENCE_CAPABILITY]:[]),...(options.responseStreams?[RESPONSE_STREAM_CAPABILITY]:[]),EXECUTION_PATH_DIAGNOSTIC_CAPABILITY,EXECUTION_PATH_EVIDENCE_CAPABILITY,"execution-timeout",ADRIAN_SECURITY_CAPABILITY,ADRIAN_SECURITY_TEST_CAPABILITY,REDEPLOY_CAPABILITY],redeployTargets,credentialWrappingKeyId:keyId,credentialWrappingPublicKey:wrappingPublicKey})}
+   const redeployTargets=(['runtime','runner'] as const).filter(target=>redeployAvailable(target,options.redeploy??{}));emit("runtime_readiness_succeeded",{operation,requestId:managementRequestId(req.headers["x-adt-nonce"]),httpStatus:200,elapsedMs:Date.now()-started,providerExecutionEntered:false});return safe(res,200,{protocolVersion:PROTOCOL_VERSION,runtimeRevision:options.revision,runtimeReleaseRevision:RUNTIME_RELEASE.releaseRevision,capabilities:[AGENT_PROGRESS_CAPABILITY,PROVIDER_MODELS_CAPABILITY,PROVIDER_EXECUTION_CAPABILITY,...PROVIDER_CAPABILITIES,...(options.control?[OLLAMA_BROWSER]:[]),"tool:artifact-search",MCP_DISCOVERY_CAPABILITY,MCP_CALL_CAPABILITY,LANGGRAPH_GRAPH_CAPABILITY,LANGGRAPH_APPROVAL_CAPABILITY,LANGGRAPH_CONTEXT_SELECTION_CAPABILITY,...(options.control?[WORKFLOW_INTERACTION_CAPABILITY,ADVISOR_EVIDENCE_CAPABILITY]:[]),...(options.responseStreams?[RESPONSE_STREAM_CAPABILITY]:[]),EXECUTION_PATH_DIAGNOSTIC_CAPABILITY,EXECUTION_PATH_EVIDENCE_CAPABILITY,"execution-timeout",ADRIAN_SECURITY_CAPABILITY,ADRIAN_SECURITY_TEST_CAPABILITY,REDEPLOY_CAPABILITY],redeployTargets,credentialWrappingKeyId:keyId,credentialWrappingPublicKey:wrappingPublicKey})}
   if(req.method==="POST"&&agentOperation){
    let request;try{const value=JSON.parse(raw.toString("utf8"));request=(path===AGENT_PROGRESS_PATH?progressWireSchema:path===AGENT_TOOL_PATH?exactToolWireSchema:securityWireSchema).parse(value)}catch{
     emit("runtime_request_rejected",{operation,requestId:managementRequestId(req.headers["x-adt-nonce"]),result:"invalid_request",httpStatus:400,elapsedMs:Date.now()-started,providerExecutionEntered:false});
@@ -226,7 +225,7 @@ export async function createRuntimeServer(options:Options){
        try{images=await options.files.imagesForRun(request.fileInputAuthority)}
        catch{throw new RuntimeFailure("connection_unavailable","An admitted image could not be read from object storage.");}
       }
-      result=await progressAgentModel(input,credential,ollamaAllowedBaseUrls,{...options.providerHttp,images,responseSink:writer?.emit,onProviderEntry:()=>{
+      result=await progressAgentModel(input,credential,{...options.providerHttp,images,responseSink:writer?.emit,onProviderEntry:()=>{
        if(!entered)emit("runtime_provider_execution_started",{operation,requestId,elapsedMs:Date.now()-started,providerExecutionEntered:true});entered=true}});
       await writer?.settle();
      } catch(error) { await writer?.interrupt().catch(()=>undefined); throw error; }
@@ -256,9 +255,8 @@ export async function createRuntimeServer(options:Options){
    let request;try{request=providerModelsSchema.parse(JSON.parse(raw.toString("utf8")))}catch{return error(res,400,"invalid_request","configuration_invalid","Provider model request is invalid.")}
    let credential="";
    try{
-    approvedOllamaConfiguration(request.configuration,ollamaAllowedBaseUrls);
     if(request.credential)try{credential=await decryptCredential(request.credential,privateKey,keyId,`${PROTOCOL_VERSION}:${request.capability}:${request.provider}:${request.requestId}`)}catch{return error(res,400,"credential_invalid","configuration_invalid","Credential envelope is invalid.")}
-    const models=await discoverOllamaModels(request.configuration,credential,ollamaAllowedBaseUrls,options.providerHttp);
+    const models=await discoverOllamaModels(request.configuration,credential,options.providerHttp);
     return safe(res,200,{protocolVersion:PROTOCOL_VERSION,ok:true,result:{models}});
    }catch(value){const failure=value instanceof RuntimeFailure?value:new RuntimeFailure("internal_error","ADT Runtime encountered an unexpected model discovery error.",{cause:"unexpected_model_failure"});return error(res,422,"execution_failed",failure.category,failure.safeMessage,false,undefined,failure.evidence)}finally{credential=""}
   }
@@ -289,7 +287,7 @@ export async function createRuntimeServer(options:Options){
   if(req.method!=="POST"||(path!==EXECUTE_PATH&&path!==PROVIDER_EXECUTE_PATH)){emit("runtime_request_rejected",{operation,result:"unsupported_operation",httpStatus:404,elapsedMs:Date.now()-started,providerExecutionEntered:false});return error(res,404,"unsupported_operation","configuration_invalid","Runtime operation is unsupported.")}
   let request;try{request=(path===EXECUTE_PATH?executionSchema:providerExecutionSchema).parse(JSON.parse(raw.toString("utf8")))}catch{emit("runtime_request_rejected",{operation,result:"schema_invalid",httpStatus:400,elapsedMs:Date.now()-started,providerExecutionEntered:false});return error(res,400,"invalid_request","configuration_invalid","Runtime request is invalid.")}
   if(request.capability==="openai-agents"&&((request.tools?.length??0)>0||(request.mcpTools?.length??0)>0||request.runtimeSecurity))return error(res,409,"unsupported_operation","configuration_invalid","Tool-enabled Agents require the durable Agent progression contract.");
-  const requestId=boundedId(request.requestId),aad=`${PROTOCOL_VERSION}:${request.capability}:${request.idempotencyKey}`;let credential="";try{if(request.capability==="ollama-chat")try{approvedOllamaConfiguration(request.configuration,ollamaAllowedBaseUrls)}catch{return error(res,422,"execution_failed","configuration_invalid","Ollama endpoint is not approved.",false)}if(request.credential)credential=await decryptCredential(request.credential,privateKey,keyId,aad)}catch{emit("runtime_request_rejected",{operation,requestId,result:"credential_invalid",httpStatus:400,elapsedMs:Date.now()-started,providerExecutionEntered:false});return error(res,400,"credential_invalid","configuration_invalid","Credential envelope is invalid.")}
+  const requestId=boundedId(request.requestId),aad=`${PROTOCOL_VERSION}:${request.capability}:${request.idempotencyKey}`;let credential="";try{if(request.credential)credential=await decryptCredential(request.credential,privateKey,keyId,aad)}catch{emit("runtime_request_rejected",{operation,requestId,result:"credential_invalid",httpStatus:400,elapsedMs:Date.now()-started,providerExecutionEntered:false});return error(res,400,"credential_invalid","configuration_invalid","Credential envelope is invalid.")}
   // Keep inbound parsing/header limits narrow; allow only this validated provider's bounded execution.
   if(request.capability!=="openai-agents")res.setTimeout(providerExecutionTimeoutMs(request)+PROVIDER_RESPONSE_ALLOWANCE_MS);
   const openai=request.capability==="openai-agents"?request:undefined;
@@ -304,7 +302,7 @@ export async function createRuntimeServer(options:Options){
     const writer=request.capability!=="work-iq-rest"
       ?await streamWriter(operation,requestId,request.idempotencyKey,1,credential,request.instructions):undefined;
     try {
-     const outputText=await executeProvider(request,credential,{onProviderEntry,ollamaAllowedBaseUrls,http:{...options.providerHttp,responseSink:writer?.emit},
+     const outputText=await executeProvider(request,credential,{onProviderEntry,http:{...options.providerHttp,responseSink:writer?.emit},
       openai:{...options.factories,mcpCredentials,...(security?{securityGate:security,modelInstrumentation:security}:{})}});
      await writer?.settle();
      emit("runtime_provider_execution_completed",{operation,requestId,result:"completed",httpStatus:200,elapsedMs:Date.now()-started,providerExecutionEntered:true});
@@ -408,7 +406,6 @@ async function main() {
  try {
   runtime = await createRuntimeServer({
    host, port, authSecret, privateKeyPem, revision, redeploy,
-   ollamaAllowedBaseUrls: process.env.ADT_RUNTIME_OLLAMA_ALLOWED_BASE_URLS,
    control:application.store,
    files,
    canOperateFiles: (repositoryId, actorId) => application.hasPermission(repositoryId, actorId, "operator"),
@@ -418,7 +415,7 @@ async function main() {
    operationalDatabaseReady: async () => (await operationalDb.prepare("SELECT 1 FROM installation WHERE singleton").all()).results.length === 1,
   });
  } catch (value) {
-  const knownStages = ["ollama_allowlist_invalid", "private_key_invalid", "wrapping_key_derivation_failed", "wrapping_key_import_failed"];
+  const knownStages = ["private_key_invalid", "wrapping_key_derivation_failed", "wrapping_key_import_failed"];
   startup("runtime_startup_failed", value instanceof RuntimeKeyError ? value.code :
    value instanceof Error && knownStages.includes(value.message) ? value.message : "runtime_configuration_invalid");
   await pool.end();

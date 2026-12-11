@@ -1,8 +1,8 @@
-import {RuntimeFailure,type ExecutionFailureCause} from "./provider-execution.js";
+import {RuntimeFailure,type ExecutionFailureCause} from "./provider-execution.ts";
 import {Agent,fetch as nodeFetch} from "undici";
-import {classifyTransportException} from "./transport-diagnostics.js";
+import {classifyTransportException} from "./transport-diagnostics.ts";
 
-import type { ResponseSink } from "./response-stream-contract.js";
+import type { ResponseSink } from "./response-stream-contract.ts";
 
 export type ProviderBody = Response | Awaited<ReturnType<typeof nodeFetch>>;
 export type ProviderHttpDependencies={fetcher?:typeof fetch;timeoutMs?:number;onProviderEntry?:()=>void;responseSink?:ResponseSink;uncertainBodyFailure?:boolean;classifyRejection?:(status:number,body:unknown)=>RuntimeFailure|undefined};
@@ -44,7 +44,7 @@ export async function providerPost(url:string,headers:Record<string,string>,body
    let response:Response|Awaited<ReturnType<typeof nodeFetch>>;
    const init={method:"POST",headers,body:JSON.stringify(body),signal:controller.signal,redirect:"manual" as const};
    try{response=dependencies.fetcher?await dependencies.fetcher(url,init):await nodeFetch(url,{...init,dispatcher})}
-   catch(error){throw providerTransportFailure(error,controller.signal)}
+   catch(error){if(error instanceof RuntimeFailure)throw error;throw providerTransportFailure(error,controller.signal)}
    if(!response.ok){
     if(response.status>=300&&response.status<400){
      void response.body?.cancel().catch(()=>undefined);

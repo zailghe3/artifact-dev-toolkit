@@ -21,7 +21,7 @@ export async function getWorkflowAgentEditorSupport(access: RepositoryAccessCont
       const connection = connections.find(item => item.key === definition.connectionKey);
       return {id:definition.id,name:definition.name,description:definition.description,
         execution:connection?.name ?? definition.connectionKey,
-        available:Boolean(connection?.enabled && ["openai-agents","anthropic-messages","ollama-chat","codex-runner"].includes(connection.adapter))};
+        available:Boolean(connection?.enabled && ["openai-agents","anthropic-messages","ollama-chat","ollama-browser","codex-runner"].includes(connection.adapter))};
     }),
     mcpServers: tools.map(({ definition }) => ({
       ...definition,
