@@ -19,32 +19,36 @@
 - Repository authority is revalidated rather than trusted indefinitely from login.
 - Privileged GitHub operations use server-side short-lived, repository-scoped authority limited to the admitted operation.
 - Operational roles such as tool approval/reconciliation, policy administration, knowledge maintenance, and permission administration are independently assignable and do not imply one another.
+- Infrastructure-controlled recovery administrators can delegate permission administration and manage their own operational grants. Delegated administrators cannot change their own grants, manage other permission administrators, or alter recovery authority. See [permission recovery](../docs/adt-configuration.md#repository-permissions-and-recovery).
 - User identity, GitHub authority, Runtime authority, provider/tool credentials, Codex identity, and private infrastructure authority remain separate trust domains.
+- Browser mutations require same-origin requests and current authorisation where applicable. Authentication redirects remain within ADT; protected responses use private, no-store caching.
 - Protected responses, errors, diagnostics, and reports do not expose credentials, unsafe upstream payloads, private content beyond the authorised view, or internal exception text.
 
 ## 3. Artifact Library and Agent Skills
 
 - The library presents validated reusable prompts, snippets, templates, app ideas, and Agent Skills from the configured Git repository.
-- Users can search and inspect authorised content and can create, edit, vary, import/export, or delete supported content.
+- Users can search and inspect authorised content and create, edit, vary, or delete artifacts and import/export complete Skill packages. Artifact copying returns reusable Markdown without repository metadata.
+- Artifact Markdown has no lifecycle metadata; content on the canonical branch is active. Variations are ordinary same-type artifacts linked to their source.
 - A Skill is a versioned package of reusable instructions and supporting resources. Managing a Skill does not itself grant an Agent permission to use it.
 - Skill package mutations are atomic at the package revision boundary.
 - Artifact and Skill mutations use the exact observed repository state and fail safely on stale, conflicting, or ambiguous writes.
-- Successful writes invalidate stale catalogue state; Git history remains the recovery source.
+- Successful writes invalidate stale catalogue state; Git history remains the recovery source. Uncertain writes require repository reconciliation before resubmission.
+- A failed catalogue refresh retains safe last-known-good content where available; users can request refresh or full rebuild.
 - Repository content is validated before becoming active application content.
 - The exact Git layout and metadata contract is [DATA-001](../docs/external-artifact-repository-contract.md).
 
 ## 4. Conversations
 
 - Authorised users can start, rename, reopen, organise, and continue Conversations targeting an Agent or Workflow.
-- Each submitted turn creates or reuses one durable Run identity and receives fresh admission against current authorised definitions.
-- Earlier Runs retain their frozen definitions, resources, references, settings, and authority.
+- Each new turn receives fresh admission and a durable Run identity; replay reuses that identity and eligible retries retain its frozen snapshot. Earlier Runs retain their definitions, resources, references, settings and maximum authority, subject to live mandatory checks.
 - A Conversation allows one active turn at a time and preserves failed, cancelled, rejected, waiting, and successful history.
-- Users can branch, edit, or regenerate eligible historical exchanges without rewriting the source history.
+- Users can branch, edit, or regenerate eligible historical exchanges without rewriting the source history. New Runs require fresh human responses and approvals; historical references remain pinned unless explicitly changed and current access is rechecked.
+- Conversation organisation preferences are personal. Only the creator can delete a Conversation after active execution ends; retained Runs and branches remain available. Legacy Conversations without a creator can be archived.
 - References, exact exchanges, attachments, and execution overrides are explicit inputs. They provide context but cannot expand execution authority.
 - Context assembled from earlier exchanges is bounded and identifies when material was summarised, shortened, omitted, or unavailable.
 - Human Workflow interactions can be answered from the Conversation or Run view and resume the same suspended Run.
 - Provisional response content may be shown before durable completion, but committed Run evidence remains authoritative.
-- Eligible outputs can be copied, quoted, reviewed, or persisted as editable writing blocks without mutating the originating Run output.
+- Eligible outputs can be copied, quoted or reviewed. Explicitly configured writing blocks preserve editable revisions separately from immutable Run output; AI edits require human acceptance against the current draft revision.
 - Notifications and activity link users back to the durable Run or review request.
 - User guidance is in [Using Conversations](../docs/conversations.md).
 
@@ -56,7 +60,7 @@
 - An Agent may delegate bounded work only to explicitly authorised specialist Agents.
 - A structured Workflow can organise Agents with deterministic routing, parallel joins, human interactions, reusable composition, bounded cycles, output selection/display, proposal blocks, and explicit managed publication.
 - Workflow semantics remain independent from visual layout.
-- A Run freezes its executable definitions, authorised resources, and maximum authority at admission. Nested execution may narrow but not expand that authority.
+- A Run freezes its executable definitions, authorised resources and maximum authority at admission. Current authorisation and mandatory policy may restrict execution further; nested execution cannot expand the admitted authority.
 - Current Agent/Workflow behaviour is defined in [Agent Workflows](agent-workflows.md).
 
 ## 6. Files and attachments
@@ -73,7 +77,7 @@
 
 ## 7. Advisor and reviewed knowledge
 
-- Advisor uses the shared Conversation/Workflow execution model with a repository-selected Workflow.
+- Advisor uses the shared Conversation/Workflow execution model with a repository-selected Workflow. Selection changes affect new Conversations, not existing targets or Runs. Read-only protection follows the configured execution policy, not the entry point.
 - Advisor has no privileged model identity or bypass around ordinary Agent, tool, Security Profile, repository, or Run controls.
 - Read-only investigation and verification can use explicitly granted native evidence capabilities.
 - Workflows can produce reviewable knowledge, Artifact, or improvement proposals without publishing them automatically.
@@ -90,8 +94,8 @@
 - Automatic observation never silently starts model work or changes canonical repository data.
 - Independent component health remains distinguishable rather than collapsing into one opaque status.
 - A failed refresh preserves clearly labelled historical evidence rather than presenting it as current.
-- Degraded optional capabilities do not invalidate unrelated healthy functionality.
-- State-changing actions require current evidence/authority and uncertain outcomes are reconciled rather than automatically retried.
+- Degraded optional capabilities do not invalidate unrelated healthy functionality; lexical knowledge retrieval remains available when semantic retrieval degrades.
+- State-changing actions require current evidence/authority; completion of component maintenance requires fresh confirmation. Uncertain outcomes are reconciled rather than automatically retried.
 - Technical reports are bounded, timestamped, safe to copy, and exclude secrets, prompts, unsafe upstream payloads, and internal exception text.
 
 ## 9. Application interface
