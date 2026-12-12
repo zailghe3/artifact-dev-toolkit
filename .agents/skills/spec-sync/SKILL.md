@@ -1,19 +1,17 @@
 ---
 name: spec-sync
-description: Keep ADT repository documentation aligned, owned, concise, and durable. Use whenever repository documentation is added, modified, or removed, or implementation may change a durable documented contract.
+description: Keep ADT documentation and repository instructions accurate, concise and durable. Use for every documentation/instruction change or implementation that may affect a durable documented contract.
 ---
 
 # Documentation synchronization
 
-Use for every documentation change and before final verification when implementation may affect documented behaviour or boundaries.
+Apply before final verification. Documentation includes maintained examples/templates and contributor guidance, not Artifact/prompt data, fixtures or vendored content merely because it uses Markdown.
 
-## Procedure
+1. Review the diff, applicable instructions, changed documents and affected contracts. Keep the review proportionate; trivial edits need only local checks.
+2. Match detail to document type: architecture owns boundaries/invariants; specs own stable product behaviour; contracts/references own exact externally meaningful formats/values; user/operator guides own actionable guidance; instructions/Skills own concise procedures; examples/templates demonstrate contracts; historical/design records preserve worthwhile rationale.
+3. Use the appropriate authoritative owner and link rather than duplicate. Check affected architectural invariants; flag conflicts and ask for direction unless the task explicitly authorises the architecture change.
+4. Check code alignment both ways: missing durable implemented contracts and inaccurate documented ones. Translate acceptance criteria into durable behaviour; leave internal algorithms, test evidence, volatile limits, versions and transient rollout steps to source/tests/configuration unless externally contractual or operationally necessary.
+5. Replace, delete or consolidate rather than append, without losing durable behaviour, safety guarantees, authority boundaries or meaningful limitations. Move worthwhile historical material out of current-state docs. Keep deterministic procedure mechanics in scripts/CI.
+6. Review the final diff for semantic coverage, correctness, ownership, duplication and link/anchor integrity (including inbound references to renamed/removed sections or files). Consolidate materially growing mature sections before completion.
 
-1. Read the final diff, every changed documentation file, applicable documentation instructions, and the highest-level document that owns each affected domain.
-2. Classify each changed document before editing: architecture, product specification, external contract/reference, user/operator guide, or historical/design record. Match its detail to that role.
-3. Reconcile ownership. Keep each durable fact in its highest-level owner and link from lower-level documents instead of restating it. Check `ARCHITECTURE.md` invariants. If implementation conflicts with an invariant and the task does not explicitly authorise that architecture change, flag the conflict and ask before changing the invariant.
-4. Keep only appropriate detail. Architecture contains boundaries and invariants; specs contain stable observable behaviour; contracts/references may contain exact externally meaningful values; user/operator guides contain information needed to perform supported actions. Leave internal algorithms, acceptance-test cases, PR/release history, transient rollout steps, and source-owned mechanics out of current-state docs.
-5. Prefer replacement, deletion, and consolidation over appending. Translate implementation acceptance criteria into the smallest durable contract they establish. Move worthwhile incident, migration, rollout, or design history to a clearly marked historical/design record.
-6. Review the final documentation diff for code alignment, ownership, duplication, stability, and unnecessary growth. If a mature current-state document grows materially, reread the whole affected section and consolidate before completion.
-
-Link to authoritative source, configuration, contracts, or operational documentation instead of duplicating their mechanics.
+Link to authoritative source, configuration, contracts or operational documentation instead of duplicating mechanics.
