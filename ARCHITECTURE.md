@@ -46,10 +46,10 @@ These are deliberate top-level decisions. A task may intentionally change them, 
 
 - **ADT owns its domain semantics.** Agents, Runs, Workflows, authority, approvals, durable outcomes, and reviewed knowledge are ADT contracts; UI frameworks, orchestration libraries, provider SDKs, security SDKs, transports, and deployment platforms are replaceable mechanisms.
 - **One Agent concept, multiple orchestration modes.** An Agent can execute directly, organise an explicitly authorised team, or participate in a structured Workflow. These modes are optional, composable, and do not create separate Agent product types.
-- **Admission freezes execution context and maximum authority.** Definitions, resources, references, and authority required by a Run are resolved at admission. Later changes affect later executions; nested execution may narrow but never silently expand the admitted authority.
+- **Admission freezes execution context and maximum authority.** Definitions, resources, references, and authority required by a Run are resolved at admission. Later definition edits affect later executions; nested execution cannot expand admitted authority, and live authorisation, revocation, mandatory policy and security checks may still restrict it.
 - **Keep the public Worker thin.** Cloudflare owns browser authentication, repository admission, GitHub App authority, and browser-facing coordination. Durable execution, long-running work, provider/tool SDKs, and private-network capabilities stay outside it.
 - **Runtime is the durable execution and private-service plane.** Runtime owns durable application/execution operational state, recovery, the encrypted provider/tool vault, and integrations that need private or homelab reachability.
-- **Private infrastructure authority stays private.** Infrastructure credentials, local-network authority, and service-control capabilities terminate in Runtime or another narrowly scoped trusted private service, never the browser or public Worker.
+- **Private infrastructure authority stays private.** Broad infrastructure credentials and service-control authority stay in Runtime or another narrowly scoped trusted private service, never the browser or public Worker. Explicit browser-local provider access is a bounded transport capability, not infrastructure authority.
 - **Identities and privileges remain compartmentalised.** User identity, GitHub App authority, Runtime authority, provider/tool credentials, Codex identity, managed Git authority, and infrastructure authority remain distinct and are delegated only for the operation that needs them.
 - **Git stores reviewed non-secret state; durable stores hold operational state.** Git remains reviewable/recoverable configuration and knowledge; Runtime PostgreSQL holds operational state and encrypted credentials; D1 holds browser sessions; object storage holds file bytes; KV is disposable acceleration.
 - **External side effects are admitted and recorded before later work depends on them.** Durable identities/results are reused; ambiguous outcomes are reconciled rather than blindly repeated.
@@ -88,7 +88,7 @@ Current behaviour: [Agent and Workflow specification](specs/agent-workflows.md).
 ### Conversations, Runs, and Files
 
 - Conversations bind an Agent or Workflow target to ordered user turns and their durable Runs.
-- Each new execution receives fresh admission against current authorised configuration; existing Runs retain their frozen context and authority.
+- Each new execution receives fresh admission against current authorised configuration; existing Runs retain their frozen context and authority ceiling.
 - Branching, editing, regeneration, references, attachments, and execution overrides create or narrow execution context without rewriting historical Runs.
 - Runtime PostgreSQL owns Conversation/Run operational state, interactions, writing revisions, notifications, and execution evidence.
 - File metadata, lifecycle, extraction/provenance, and execution references live in Runtime operational state; private object storage owns original bytes.
