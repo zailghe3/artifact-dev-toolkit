@@ -85,7 +85,7 @@ Do not provision Cloudflare credentials, GitHub App private keys, browser-sessio
 ## Tools and security
 
 - Runtime owns bounded MCP discovery and invocation.
-- New Workflow runs freeze the selected non-secret tool contract; normal Agent execution does not rediscover or broaden tool authority.
+- New Runs freeze the selected non-secret tool contract; normal Agent execution does not rediscover or broaden tool authority.
 - Model-facing tool schemas never contain tool credentials.
 - Each admitted invocation resolves only the credential and authority required for that exact call.
 - ADT policy, optional human approval, and Security Profiles are evaluated before external execution.
@@ -101,7 +101,7 @@ Commission the Runtime and each external capability separately.
 2. Open **Diagnostics & maintenance** and review ADT Runtime infrastructure readiness for reachability, authentication, compatibility, and required capabilities.
 3. Review the automatic execution-path results for management, storage, and scoped GitHub broker evidence. Use **Refresh observation** to repeat the Runtime checks after correcting a prerequisite.
 4. Test the relevant provider/tool/Security Profile connection separately.
-5. Run a real Workflow only after the required boundaries are ready.
+5. Run a representative Agent or Workflow only after the required boundaries are ready.
 
 Runtime readiness observations use authorised, bounded reads. Run provider and tool checks explicitly during commissioning.
 
@@ -121,11 +121,11 @@ ADT supports two Ollama connection modes with the same Runtime-owned Agent/Run a
 **Browser (local computer)**
 
 - Keep Ollama on the local computer's loopback listener and configure `OLLAMA_ORIGINS` for the exact ADT HTTPS origin.
-- Open ADT in a supported browser, explicitly connect the local Ollama tab, and select an installed compatible model.
+- Open ADT in a supported browser, explicitly connect the local Ollama tab, grant Local Network Access if prompted, and select an installed compatible model. Keep the connected tab and computer available while executing.
 - The connected browser provides the local network path only. Runtime remains authoritative for admission, Agent journal, tools/approvals, durable outcomes, and recovery.
 - The bridge is bound to the explicit connected browser context and does not silently expose the local provider to other tabs/users.
 - Loss of contact after an accepted provider request can leave an uncertain outcome; ADT reconciles the same operation identity rather than repeating inference blindly.
-- Browser mode has no automatic fallback to Direct or another provider route.
+- Browser mode has no automatic fallback to Direct or another provider route. It requires interactive launch; native images, background embeddings and unattended execution are unsupported. Use `OLLAMA_NO_CLOUD=1` in the Ollama installation when local-only inference is required.
 
 Commission with a representative text Agent and, where required, a tool-enabled Agent. Verify disconnect/cancellation behaviour and that another browser context cannot use the existing bridge.
 
