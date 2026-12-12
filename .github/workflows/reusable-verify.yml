@@ -201,6 +201,12 @@ jobs:
         if: inputs.verify_integration && inputs.verify_app
         run: node test/integration/workflow-condition-browser.mjs "${{ runner.temp }}/adt-files-worker/cloudflare-worker.js"
 
+      - name: Test Diagnostics and Conversation controls in Chromium
+        if: inputs.verify_integration && inputs.verify_app
+        run: |
+          node test/integration/diagnostics-browser.mjs "${{ runner.temp }}/adt-files-worker/cloudflare-worker.js"
+          node test/integration/conversation-space-browser.mjs "${{ runner.temp }}/adt-files-worker/cloudflare-worker.js"
+
       - name: Test Ollama localhost access in Chromium
         if: inputs.verify_integration && inputs.verify_app
         run: node --test test/integration/ollama-browser-chromium.test.mjs

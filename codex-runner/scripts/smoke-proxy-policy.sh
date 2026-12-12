@@ -67,7 +67,7 @@ docker run -d --name "$manager" --network "$manager_network" "${proxy_capabiliti
 docker network connect --gw-priority 1 "$uplink_network" "$manager" || proxy_failure "$manager" manager-uplink-connect
 # The client joins only its role's internal network. http_connect records the
 # proxy CONNECT response without printing upstream response data.
-connect_status(){ docker run --rm --network "$1" curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93 -s -o /dev/null -w '%{http_connect}' --connect-timeout 5 --max-time 15 --proxy "http://$2:3128" "$3" || true; }
+connect_status(){ docker run --rm --network "$1" curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c -s -o /dev/null -w '%{http_connect}' --connect-timeout 5 --max-time 15 --proxy "http://$2:3128" "$3" || true; }
 # Exercise the same role-network -> Docker DNS -> proxy path as production.
 # Port 1 is rejected by both loaded policies before DNS or upstream I/O.
 wait_proxy_ready(){

@@ -108,7 +108,6 @@ try {
     const bounds=await from.boundingBox();
     assert.ok(bounds);
     const x=bounds.x+bounds.width/2, y=bounds.y+bounds.height/2;
-    await page.mouse.move(x,y);
     await page.mouse.down();
     await page.mouse.move(x+dx,y+dy,{steps:8});
     await page.mouse.up();
@@ -148,10 +147,9 @@ try {
   await connections.getByRole("listitem").filter({hasText:/decision via true.*result/}).getByRole("button",{name:"Remove connection"}).click();
   const source=graphNode("decision").locator('.react-flow__handle.source[data-handleid="true"]');
   const target=graphNode("agent").locator('.react-flow__handle.target[data-handleid="in"]');
-  await graph.scrollIntoViewIfNeeded();
+  await source.hover();
   const start=await source.boundingBox(), end=await target.boundingBox();
   assert.ok(start&&end);
-  await page.mouse.move(start.x+start.width/2,start.y+start.height/2);
   await page.mouse.down();
   await page.mouse.move(end.x+end.width/2,end.y+end.height/2,{steps:12});
   await page.mouse.up();
@@ -161,7 +159,7 @@ try {
   await graph.locator('.react-flow__node[data-id^="condition-"]').waitFor();
   assert.equal(await layoutOnly.isEnabled(),false, "Adding a block is a Workflow change");
   assert.ok(!fixture.calls.some(call=>call.pathname.startsWith("/v1/agents/")||call.hostname==="api.openai.com"));
-  console.log("Workflow Condition and Agent team browser authoring passed.");
+  console.log("Workflow graph, layout, Condition and Agent team browser authoring passed.");
 } finally {
   await browser?.close();
   await fixture.worker.dispose();
