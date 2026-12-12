@@ -16,7 +16,7 @@ ADT owns tool authority. Models may propose calls, but only ADT can admit and ex
 - Agent grants define maximum authority.
 - A Workflow Agent block may inherit or narrow those grants, require approval, or lower execution budgets; it cannot expand authority.
 - Tool discovery never changes an existing Agent's grants automatically.
-- Runtime freezes the selected non-secret tool contract for a run. Normal Agent execution does not rediscover a broader catalogue.
+- Runtime freezes the selected non-secret tool contract for each Run. Normal Agent execution cannot discover a broader catalogue.
 - Exact grant identifiers, authoring schema, and numeric limits remain authoritative in source and the editor.
 
 ## Trusted policy and delegated roles
@@ -80,7 +80,7 @@ If the originating turn is interrupted, inspect the journal for any admitted cal
 
 ## Operator reconciliation
 
-Use the run inspector's **Agent tool activity** panel for an invocation whose external outcome is unknown. Only a delegated tool operator may reconcile it.
+Use the Run inspector's **Agent tool activity** panel for an invocation whose external outcome is unknown. Only a delegated tool operator may reconcile it.
 
 For a Skill invocation, the panel shows the action, frozen Skill and revision, and exact resource path where applicable, with the activation and invocation identities. The same scope is available when deciding a pending Skill approval. The panel keeps Skill instructions, resource contents, and model reasoning private.
 
@@ -118,4 +118,9 @@ Before enabling a tool/provider combination in production:
 
 Fixture/unit coverage does not certify a live provider, model, MCP server, or Security Profile deployment. A commissioning result applies only to the configuration that was actually tested.
 
-Agent-team authority and durable delegation semantics are defined in the [Agent and Workflow specification](../specs/agent-workflows.md#5-agent-teams-and-planning). Conversation/Run activity exposes the resulting plan and delegation evidence without changing the tool approval/reconciliation contract above.
+## Review Agent teams
+
+- Configure specialists and limits in the Agent editor. A Workflow block or Conversation setting can narrow the [authorised team](../specs/agent-workflows.md#5-agent-teams-and-planning).
+- Expand **Agent plans and delegation** in Run or Conversation activity. Compare reported plans with recorded objectives, results and deliverables.
+- In **Agent tool activity**, check the parent, specialist, objective and file scope before approving delegation. Review the specialist's subsequent tool calls separately.
+- If a Codex ancestor occupies the Runner, a nested Codex request is denied. Use an authorised native specialist or run the Codex task separately.

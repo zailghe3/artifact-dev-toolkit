@@ -46,10 +46,10 @@ These are deliberate top-level decisions. A task may intentionally change them, 
 
 - **ADT owns its domain semantics.** Agents, Runs, Workflows, authority, approvals, durable outcomes, and reviewed knowledge are ADT contracts; UI frameworks, orchestration libraries, provider SDKs, security SDKs, transports, and deployment platforms are replaceable mechanisms.
 - **One Agent concept, multiple orchestration modes.** An Agent can execute directly, organise an explicitly authorised team, or participate in a structured Workflow. These modes are optional, composable, and do not create separate Agent product types.
-- **Admission freezes execution context and maximum authority.** Definitions, resources, references, and authority required by a Run are resolved at admission. Later definition edits affect later executions; nested execution cannot expand admitted authority, and live authorisation, revocation, mandatory policy and security checks may still restrict it.
+- **Admission freezes execution context and maximum authority.** Each Run pins its definitions, settings, resources and references. Later edits cannot expand that authority, even through delegation or reuse. Current authorisation, revocations, mandatory policy and security checks can narrow or block subsequent work in the same Run.
 - **Keep the public Worker thin.** Cloudflare owns browser authentication, repository admission, GitHub App authority, and browser-facing coordination. Durable execution, long-running work, provider/tool SDKs, and private-network capabilities stay outside it.
 - **Runtime is the durable execution and private-service plane.** Runtime owns durable application/execution operational state, recovery, the encrypted provider/tool vault, and integrations that need private or homelab reachability.
-- **Private infrastructure authority stays private.** Broad infrastructure credentials and service-control authority stay in Runtime or another narrowly scoped trusted private service, never the browser or public Worker. Explicit browser-local provider access is a bounded transport capability, not infrastructure authority.
+- **Private infrastructure authority stays private.** Runtime or another trusted private service retains infrastructure credentials and service control. The public Worker and browser gain no general infrastructure access. An authorised browser may relay only the admitted operations to its local provider.
 - **Identities and privileges remain compartmentalised.** User identity, GitHub App authority, Runtime authority, provider/tool credentials, Codex identity, managed Git authority, and infrastructure authority remain distinct and are delegated only for the operation that needs them.
 - **Git stores reviewed non-secret state; durable stores hold operational state.** Git remains reviewable/recoverable configuration and knowledge; Runtime PostgreSQL holds operational state and encrypted credentials; D1 holds browser sessions; object storage holds file bytes; KV is disposable acceleration.
 - **External side effects are admitted and recorded before later work depends on them.** Durable identities/results are reused; ambiguous outcomes are reconciled rather than blindly repeated.
@@ -88,7 +88,7 @@ Current behaviour: [Agent and Workflow specification](specs/agent-workflows.md).
 ### Conversations, Runs, and Files
 
 - Conversations bind an Agent or Workflow target to ordered user turns and their durable Runs.
-- Each new execution receives fresh admission against current authorised configuration; existing Runs retain their frozen context and authority ceiling.
+- Runtime admits a new turn and its Run together, including the assembled context. Replaying the submission cannot create a second Run.
 - Branching, editing, regeneration, references, attachments, and execution overrides create or narrow execution context without rewriting historical Runs.
 - Runtime PostgreSQL owns Conversation/Run operational state, interactions, writing revisions, notifications, and execution evidence.
 - File metadata, lifecycle, extraction/provenance, and execution references live in Runtime operational state; private object storage owns original bytes.
@@ -175,11 +175,11 @@ Operator/security contract: [Codex Runner](codex-runner/README.md).
 - **Browser -> Worker:** browser input is untrusted; authentication and authorisation remain server-side.
 - **Worker -> GitHub:** repository target, revision, capability, and mutation intent are validated before authority is used or brokered.
 - **Worker -> Runtime:** requests are authenticated, scoped, bounded, and compatibility-checked.
-- **Browser-local provider relay:** a connected browser may transport an explicitly admitted local provider operation; the relay does not become the authority for Agent/Run state or tool execution.
+- **Browser-local provider relay:** Browser Ollama binds inference to the authorised tab and Run. The tab contacts loopback Ollama and receives no Runtime, tool or repository credentials.
 - **Runtime -> PostgreSQL/object storage:** durable transitions are fenced; stale owners cannot commit over newer authority.
 - **Runtime -> providers/tools/private services:** destinations and credentials come from admitted configuration/policy; raw external responses do not become trusted application authority.
 - **Runtime -> Worker GitHub broker:** Runtime requests only repository capability required for the admitted operation.
-- **Runtime -> Codex Runner:** Runtime requests bounded Runner operations but never receives Codex identity.
+- **Runtime -> Codex Runner:** Runtime requests bounded operations at an operator-configured destination. Browser and Workflow inputs cannot redirect them. Codex identity stays with the Runner.
 - **Runner roles:** model-directed execution cannot manufacture Controller or managed-Git authority.
 
 ## Delivery and publication

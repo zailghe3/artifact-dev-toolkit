@@ -61,6 +61,8 @@ Set Runtime's `ADT_PERMISSION_RECOVERY_ADMINISTRATORS` to a comma-separated list
 
 Users need current repository access even when they have a stored assignment. Grants follow verified GitHub numeric identities after a username change. The administration page shows the recorded username and numeric identity and the recent grant and revoke audit. GitHub identity resolution runs on Runtime against the GitHub Users API. Settings distinguishes invalid legacy usernames, unknown accounts, temporary GitHub failures, missing repository scope and invalid recovery configuration. Correct the affected Runtime configuration or retry loading permissions after GitHub recovers. ADT imports legacy roles only into a repository named in the recovery configuration and commits the import after every identity resolves. Existing per-tool reviewer restrictions continue to narrow approval eligibility.
 
+If you lose administrative access, correct the infrastructure recovery pairs, reload Runtime and sign in with a configured recovery identity. Confirm access under **Settings → Repository permissions**.
+
 ## Historical configuration migrations
 
-One-time migration/cutover instructions are kept out of this current configuration reference. See [December 2026 configuration migration](adt-configuration-migration-2026-12.md) for the completed environment-to-application configuration transition and cleanup guidance.
+See the [December 2026 configuration migration](adt-configuration-migration-2026-12.md) for the original import, cleanup and rollback procedure.

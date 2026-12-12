@@ -6,50 +6,38 @@ Conversations are the primary interactive surface for running an Agent or Workfl
 
 - Open **Conversations**, choose an Agent or Workflow, and send a message.
 - Reopen a Conversation from History. Search and organisation controls help find earlier messages, outputs, interactions, drafts, and waiting work.
-- Each new message starts a fresh Run against the current authorised definition of the same target. Earlier Runs keep their frozen definitions/settings/resources.
-- Only one turn is active at a time. Cancel or retry through the Run controls when the recorded state permits it; an eligible retry retains the existing Run snapshot.
-- If a submission outcome is uncertain, use the provided retry/reconciliation action so ADT reuses the same submission identity instead of creating duplicate work.
-- Conversation alternatives can branch from history, edit a prior user message, or regenerate eligible output without rewriting the source exchange.
+- Send a new message for a fresh Run using the current authorised definition of the same target. Only one turn can be active. Use the Run controls to cancel it.
+- If sending was interrupted, choose **Retry submission**. ADT checks the original message identity and recovers an accepted Run or submits the pending message once.
+- If the latest turn failed and retry is available, retry from the Run controls to keep the same Run, input and snapshots.
+- Open **Conversation alternatives** to branch through a completed exchange, edit a message or regenerate a successful response. Editing and regeneration start new Runs from the preceding history. ADT rechecks access to retained references and attachments. Remove or replace selections while editing to change them.
 - Only the creator can delete a Conversation once active execution ends. Retained Runs and branches remain available; archive Conversations without a recorded creator instead.
-- Standalone Runs remain available through Workflow history and their Run links.
+- Open **Workflows → Runs** for technical history, including standalone Runs.
 
 ## Compose, reference, and attach
 
-- Compose in Markdown using the formatting controls or raw Markdown view.
-- Add authorised references to Agents, Workflows, Artifacts, knowledge, earlier Conversation content, or writing blocks when relevant. A reference supplies context only; it does not change the execution target or authority.
-- Attach existing Files or upload/paste/drop new content when object storage is available.
-- ADT shows the current attachment limits, supported media/provider compatibility, extraction coverage, and any required user acknowledgement in the composer.
-- Documents may contribute bounded extracted text; supported images may be sent natively; eligible Codex execution can receive explicitly authorised originals.
-- If automatic document coverage is incomplete, approve the shortened context or choose an explicit passage. The original file remains available separately.
-- Workflow authors decide which Agent nodes can receive attachments. A direct Agent Conversation supplies admitted attachments to that Agent.
-- Run details retain the admitted file versions/context provenance so retries, branches, and historical inspection do not silently switch to newer content.
+- Use the formatting controls or edit Markdown directly. Choose **Add reference** to include authorised Agents, Workflows, Artifacts, knowledge, earlier exchanges or writing blocks as context. The target and permissions stay unchanged.
+- Select from Files or upload, paste or drop content. Uploads become repository Files. Review the composer's limits, model compatibility and extraction coverage before sending.
+- For incomplete coverage, select **Send with shortened document content** or **Choose a passage**, highlight text and select **Use selected passage**. Only that passage is authorised when selected. The original remains downloadable.
+- Compatible models can receive native images. Grant original-file access explicitly for eligible Codex work. Run details show the admitted versions and passages.
+- Direct execution targets the selected Agent. In a Workflow, enable **Additional context → Attached file context** for each intended Agent block.
 
 For storage provisioning/recovery, see [Object storage operations](object-storage.md).
 
 ## Manage earlier context
 
-- Follow-ups can include eligible committed outputs, displayed results, accepted human responses, explicit references, and bounded earlier history.
-- Older material may be summarised or omitted when context is constrained; the Conversation indicates when that happened.
-- **Include exact exchange** requests the supported content of a selected exchange rather than relying on its summary. ADT rejects the selection if it cannot safely fit the current execution contract.
-- Failed/cancelled outputs are not silently treated as successful context.
-- Quote controls let you select an exact passage from authorised response/interaction content for the next message.
-- Execution settings can narrow or override supported per-Run options exposed by the target. They cannot add capabilities that the Agent/Workflow did not authorise.
-- Historical Runs retain the settings/resources that were admitted for them.
+- Follow-ups can include displayed results and accepted human responses from successful or rejected Runs. Failed and cancelled outputs stay out of automatic context. The timeline identifies summarised, shortened or omitted material.
+- Use **Include exact exchange in next message** to retain a supported exchange in full. ADT rejects a selection that cannot fit. To ask about a single passage, quote it from the response, interaction or draft.
+- Use **Execution settings** to adjust permitted options for the next Run. For a Workflow, the author chooses which settings each Agent block exposes. Use **Reset settings** to restore definition defaults.
 
 ## Review and interact with a Run
 
-- Expand **Workflow/Agent activity** to inspect execution progress, routes, waits, delegated work, plan updates, retries, tool activity, and bounded failure evidence relevant to the Run.
-- When a Workflow asks for a Decision, Input, Edit, or Approval, respond to that exact request. ADT records the response and resumes the same suspended Run.
-- Human interactions do not grant tool, repository, or publication authority beyond the admitted execution.
-- Displayed outputs can be copied or quoted independently from the final Run result where the Workflow authored them.
-- Knowledge/Artifact/improvement proposal actions open separate review flows; generating a proposal is not publication.
-- Generated deliverable files appear through the Files lifecycle with their execution provenance.
+- Open **Workflow activity** to inspect routes, waits, retries and failures. See [Agent team review](agent-tools-and-recovery.md#review-agent-teams) for plans, delegation and tool approvals.
+- Answer a Workflow request in the turn or Run details. For a decision, inspect **Option content** before confirming. Your recorded response resumes the same Run. Tool approvals have separate controls.
+- Copy or quote an individual displayed section, or use **Copy all Workflow outputs** for the sections committed so far. Look in Files for registered deliverables.
+- After a successful Run, **Review & save to knowledge** opens a [knowledge draft](advisor-setup.md#review-and-publish-knowledge) for that output. [Artifact and improvement proposals](advisor-improvements.md#review-and-implement) also require separate review and authorisation.
 
 ## Review work in progress and editable output
 
-- Eligible response text may appear while execution is still progressing. Interrupted/reconnecting views reconcile against the same durable Run and committed output remains authoritative.
-- Writing blocks are persistent editable deliverables associated with an originating output. Saving/restoring changes the writing draft, not the immutable source Run.
-- AI writing revisions are proposals against a specific saved draft revision and require human acceptance while that base remains current.
+- Text shown during execution is provisional. After an interruption, reopen the Run to check its committed result.
+- Edit, save or restore a writing block without changing the original Run output. Request an AI revision for the saved draft or a selected passage. Compare the proposal and accept it while the base revision is still current.
 - Notifications link back to durable Runs and review requests and preserve their resolved/read status.
-
-Exact current message/file limits, model/media compatibility, extraction budgets, and UI layout details are intentionally owned by the application, validation code, and relevant operator references rather than this guide.

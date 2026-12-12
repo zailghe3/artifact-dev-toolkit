@@ -11,9 +11,11 @@ Use the Advisor shortcut or a Conversation configured with the authorised read t
 
 ## Author proposal blocks
 
-Proposal blocks preserve their upstream content while producing reviewable proposal data under their current authored contract. Enable only the proposal types the Workflow should expose. A completed Run keeps the generated output and later saved proposal revisions available for review.
+Give each proposal block a single upstream output. Ask the Agent for one JSON object with `"version": 1` and the arrays for the blocks you enable. Empty arrays are valid. Each block passes the text through unchanged.
 
-Use the editor/current validation contract for exact proposal structure. Artifact proposals still follow the [Artifact repository contract](external-artifact-repository-contract.md), and presentation options are documented in the [Workflow authoring guide](workflow-interactions.md).
+- **Improvement Proposal** reads `improvementProposals`. **Artifact Proposal** reads `artifactProposals`. Set each Artifact's `expectedRevision` to the observed file revision for an update or `null` for a new Artifact.
+- For **Display Output**, choose structured `recommendations` and include `"kind": "recommendations"`, `answer` and `recommendations` in the same object. It can carry both proposal arrays.
+- See the [proposal schemas](../adt-runtime/src/advisor-proposal-contract.ts), [Artifact repository contract](external-artifact-repository-contract.md) and [example Workflows](#example-workflows).
 
 ## Review and implement
 

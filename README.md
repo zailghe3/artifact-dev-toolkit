@@ -7,14 +7,14 @@ Artifact Dev Toolkit is a governed Agent orchestration platform for reusable AI 
 ### Artifact Library and Skills
 
 - Manage reusable prompts, snippets, templates, app ideas, and packaged Agent Skills in GitHub.
-- Search, inspect, create, edit, vary, import/export, and safely mutate reviewed repository content.
+- Copy reusable Markdown, create variations and edit artifacts. Import or export complete Skill packages.
 - Keep reusable expertise versioned and recoverable without granting execution authority by itself.
 
 ### Conversations and Files
 
 - Start or continue a Conversation with an Agent or Workflow and reopen its durable history later.
 - Attach persistent Files and authorised references, review execution activity, and respond to human interaction requests.
-- Keep each turn tied to a durable Run with frozen execution context and authority.
+- Each turn has a durable Run with frozen context and maximum authority. Live checks can still block further work.
 
 ### Agents and orchestration
 
@@ -31,7 +31,7 @@ Artifact Dev Toolkit is a governed Agent orchestration platform for reusable AI 
 
 ## Architecture direction
 
-ADT uses one Agent concept across direct execution, authorised teams, and structured Workflows. The public Worker remains thin while Runtime owns durable execution/private-service responsibilities. The authoritative top-level decisions—including admission-time freezing, privilege separation, persistence ownership, and side-effect safety—are tracked in [Key architectural invariants](ARCHITECTURE.md#key-architectural-invariants).
+See [Key architectural invariants](ARCHITECTURE.md#key-architectural-invariants) for the Agent model, admission, privilege separation, persistence and safe handling of external effects.
 
 ## Documentation
 
@@ -44,6 +44,7 @@ ADT uses one Agent concept across direct execution, authorised teams, and struct
 | [Using Conversations](docs/conversations.md) | User guidance for interactive work |
 | [Development workflow](docs/development-workflow.md) | Maintainer workflow and repository delivery conventions |
 | [External artifact repository contract](docs/external-artifact-repository-contract.md) | Exact Git-backed artifact, Skill, and definition contract |
+| [GitHub artifact deployment](docs/github-artifact-deployment.md) | Repository setup and recovery |
 | [ADT configuration](docs/adt-configuration.md) | Current operator configuration reference |
 | [ADT Runtime](adt-runtime/README.md) | Runtime operator contract |
 | [Codex Runner](codex-runner/README.md) | Runner security and operations |
