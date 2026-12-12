@@ -29,17 +29,9 @@ Artifact Dev Toolkit is a governed Agent orchestration platform for reusable AI 
 - Grant only explicit read/execution capabilities.
 - Keep model-generated proposals separate from human-reviewed Git publication.
 
-## Product principles
+## Architecture direction
 
-- **One Agent concept, multiple orchestration modes.** Direct Agent execution, authorised Agent teams, and structured Workflows are optional and composable.
-- **Admission freezes execution context and maximum authority.** Definitions, resources, references, and authority needed by a Run are resolved at admission; nested execution may narrow but never silently expand them.
-- GitHub is authoritative for reusable artifacts, Skills, reviewed knowledge, and Git-backed non-secret executable configuration.
-- The Cloudflare Worker stays a thin public control plane for browser authentication, repository admission, GitHub authority, and browser-facing coordination.
-- ADT Runtime is the durable execution and private-service plane for operational state, credentials, provider/tool execution, and integrations that need private or homelab access.
-- Private infrastructure authority belongs in Runtime or another narrowly scoped trusted private service rather than in the browser or public Worker.
-- Codex Runner remains a separate trust boundary for model-directed command execution and managed Git operations.
-- ADT owns its domain semantics independently from visual, orchestration, provider, security, and transport frameworks.
-- Stale, ambiguous, or potentially duplicate external work fails safely and is reconciled rather than blindly repeated.
+ADT uses one Agent concept across direct execution, authorised teams, and structured Workflows. The public Worker remains thin while Runtime owns durable execution/private-service responsibilities. The authoritative top-level decisions—including admission-time freezing, privilege separation, persistence ownership, and side-effect safety—are tracked in [Key architectural invariants](ARCHITECTURE.md#key-architectural-invariants).
 
 ## Documentation
 
