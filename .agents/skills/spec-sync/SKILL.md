@@ -1,19 +1,15 @@
 ---
 name: spec-sync
-description: Synchronize ADT current-state specifications and affected durable documentation after implementation changes product behaviour, stable invariants, architecture or trust boundaries, component/operator contracts, or delivery responsibilities. Do not use for internal changes whose documented contracts remain unchanged.
+description: Use whenever repository documentation or instructions are added, changed or removed, or implementation may affect a durable documented contract.
 ---
 
-# Specification synchronization
+# Documentation synchronization
 
-Use after implementation when a durable documented contract may have changed.
+Apply before final verification. Classify files by purpose. Exclude Artifact content, prompts, fixtures, vendored Markdown and other repository data unless they serve as documentation or instructions.
 
-## Procedure
-
-1. Read the final implementation diff and applicable documentation instructions.
-2. Decide whether the change affects a durable contract: observable behaviour, stable product invariant, important limitation, source-of-truth/state/trust boundary, component/operator responsibility, or delivery boundary. If not, make no documentation change.
-3. Update only the owning documentation: product behaviour in `specs/`, major system boundaries in `ARCHITECTURE.md`, and operational/component contracts in their owning README or `docs/` guide.
-4. Describe what must remain true if the implementation is replaced. Keep exact algorithms, storage mechanics, protocol fields, retries/timeouts, versions, path matrices, build mechanics, and other source-owned detail out unless externally contractual.
-5. Reconcile affected documents into one current state. Prefer deleting or replacing stale/duplicated detail over appending explanation; remove obsolete implementation or incident history.
-6. Inspect the final documentation diff for correctness, concision, ownership, and contradictions with the implemented behaviour.
-
-Link to authoritative source, configuration, contracts, or operational documentation instead of duplicating their mechanics.
+1. Review the diff and applicable instructions. Scale checks to the affected contracts. Local checks suffice for trivial wording or formatting.
+2. Choose each fact's authoritative owner. `ARCHITECTURE.md` owns system boundaries and invariants. Specs describe stable behaviour. Contracts and references give exact formats and values. User and operator guides explain actions. Repository instructions and Skills define procedures. Examples and templates demonstrate use. Historical and design records preserve rationale and past transitions.
+3. Check affected architectural decisions. Flag contradictions and ask for direction unless the task explicitly authorises revising the decision. Update the invariant with any authorised change.
+4. Compare documentation with implementation both ways. Restore missing durable behaviour and correct inaccurate claims. Distil acceptance criteria and test evidence into the smallest durable contract. Keep exact details where externally required or needed to operate the system.
+5. Prefer replacement, deletion, consolidation and links to the owner over duplication. Preserve observable behaviour, security guarantees, authority boundaries and supported limitations. Leave internal mechanics to source, tests, configuration and CI.
+6. Review the final diff for coverage, correctness and duplication. Consolidate substantial growth in mature sections. Verify links and anchors, including inbound references when files or headings change.

@@ -4,8 +4,8 @@ ADT Runtime is Artifact Dev Toolkit's durable execution and private-service plan
 
 ## Design boundary
 
-- Runtime schedules, resumes, cancels, and recovers complete Workflows.
-- PostgreSQL persists Conversations and their Run links, Workflow runs, checkpoints, attempts, approvals, tool journals, response actions, operational settings, and the encrypted repository-scoped credential vault.
+- Runtime schedules, resumes, cancels, and recovers durable Agent and Workflow Runs.
+- PostgreSQL persists Runtime-owned application/execution operational state and the encrypted repository-scoped credential vault.
 - Runtime resolves provider/tool credentials for the exact admitted operation; credential values do not enter Git-authored definitions or browser state.
 - Runtime hosts execution-heavy provider, tool, and security integrations and is the preferred boundary for capabilities that need private/homelab network access.
 - The Worker retains broad GitHub App signing authority and brokers only short-lived repository credentials required by an admitted Runtime operation.
@@ -65,17 +65,17 @@ Do not provision Cloudflare credentials, GitHub App private keys, browser-sessio
 
 ### Conversation context settings
 
-- `ADT_CONVERSATION_HISTORY_BYTES` sets the history budget in UTF-8 bytes. The default is 24,000 and the supported range is 1,024–60,000. Current input and history together must fit the Workflow input limit.
-- `ADT_CONVERSATION_RECENT_TURNS` sets how many recent successful exchanges get first claim on the history budget. The default is three and the supported range is one to eight.
-- A rolling summary carries older successful exchange content forward. Compatible entry Agents can merge new older material with their prior summary using a bounded, tool-free request. Local excerpts cover unavailable, unsupported, or uncertain summarisation.
+- `ADT_CONVERSATION_HISTORY_BYTES` sets the history budget in UTF-8 bytes. The default is 24,000 and the supported range is 1,024–60,000. Current input and history together must fit the Run input limit.
+- `ADT_CONVERSATION_RECENT_TURNS` sets how many recent eligible exchanges get first claim on the history budget. The default is three and the supported range is one to eight.
+- A rolling summary carries older eligible exchanges forward. Compatible entry Agents can merge new older material with their prior summary using a bounded, tool-free request. Local excerpts cover unavailable, unsupported, or uncertain summarisation.
 - The exact input admitted to a Run and its context provenance are persisted for recovery and retry.
 
 ## Execution and recovery semantics
 
 - Readiness advertises service compatibility, supported capabilities, image identity, and key identity without exposing secrets.
 - Authenticated service requests are replay-protected and fail closed when malformed, stale, incompatible, or unsupported.
-- Runtime advances the frozen ADT Workflow plan from durable PostgreSQL state.
-- Workflow leases/fencing prevent a stale Runtime owner from committing after authority moves to another instance.
+- Runtime resumes Agent and Workflow Runs from their frozen plans in PostgreSQL. Current authorisation, revocations, mandatory policy and security checks can still block further work.
+- A stale Runtime instance cannot commit after another instance takes ownership of a Run.
 - Workflow interactions, existing approvals, and sensitive tool waits survive Runtime replacement. See [Deploy interactive Workflows](../docs/runtime-postgresql.md#deploy-interactive-workflows).
 - Provider/tool work is durably journaled before later execution depends on it.
 - Durable external task identities are polled/reconciled when available.
@@ -85,7 +85,7 @@ Do not provision Cloudflare credentials, GitHub App private keys, browser-sessio
 ## Tools and security
 
 - Runtime owns bounded MCP discovery and invocation.
-- New Workflow runs freeze the selected non-secret tool contract; normal Agent execution does not rediscover or broaden tool authority.
+- Each Agent or Workflow Run freezes its selected non-secret tool contracts and credential identities. Discovery cannot broaden them during execution.
 - Model-facing tool schemas never contain tool credentials.
 - Each admitted invocation resolves only the credential and authority required for that exact call.
 - ADT policy, optional human approval, and Security Profiles are evaluated before external execution.
@@ -101,7 +101,7 @@ Commission the Runtime and each external capability separately.
 2. Open **Diagnostics & maintenance** and review ADT Runtime infrastructure readiness for reachability, authentication, compatibility, and required capabilities.
 3. Review the automatic execution-path results for management, storage, and scoped GitHub broker evidence. Use **Refresh observation** to repeat the Runtime checks after correcting a prerequisite.
 4. Test the relevant provider/tool/Security Profile connection separately.
-5. Run a real Workflow only after the required boundaries are ready.
+5. Run a representative Agent or Workflow only after the required boundaries are ready.
 
 Runtime readiness observations use authorised, bounded reads. Run provider and tool checks explicitly during commissioning.
 
@@ -109,17 +109,22 @@ Runtime logs use bounded structured stage/result/correlation evidence. They must
 
 ## Ollama
 
-**Direct.** In ADT Connections, choose **Ollama — Direct** and enter the HTTP or HTTPS origin as reached from Runtime, for example `http://192.168.1.100:11434`. Load models, select the model, and save. Runtime allows RFC1918 LAN destinations and rejects loopback, link-local, metadata, special-purpose and unsafe DNS results. It pins validated DNS answers and rejects redirects. A bearer-authenticated endpoint change requires a key entered for that destination. Earlier Runs retain their frozen URL and credential reference.
+Deploy Worker and Runtime versions with compatible capabilities. Both modes use Runtime's Agent journal, tool approvals and recovery controls.
 
-**Browser.** Start Ollama on the computer that opens ADT and load an installed model. Set `OLLAMA_ORIGINS` to the actual ADT HTTPS origin and restart Ollama. Keep Ollama on its default loopback listener and leave port 11434 closed to the LAN. If your loopback listener uses another port, configure that port in the tab. Set `OLLAMA_NO_CLOUD=1` if the Ollama installation exposes cloud features and must perform all inference locally. Use an installed local model for commissioning.
+**Direct**
 
-1. Open ADT over HTTPS in a current Chromium tab. Choose **Connect local Ollama** and grant Local Network Access when prompted. In managed browsers, policy can disable this access. Browser support varies. A failed fetch may hide whether the browser blocked the request or Ollama was unreachable.
-2. Create an **Ollama — Browser (local computer)** Connection. Pick a model from the local catalogue and select **Test local model**. Keep the tab open and the computer awake while running an Agent or Workflow through Conversations.
-3. For commissioning, run a text Agent and a tool-enabled Agent with a tool-capable local model. Confirm the result and the tool proposal in Run activity. Open a second tab and verify it cannot launch using the first tab's bridge. Reload the original tab and confirm it reattaches. Disconnect it before another model turn and observe **Waiting for local model** and timeout. Close the original tab after dispatch and confirm the Run records the uncertain outcome without repeating inference. Exercise cancellation during a model request and check that the Run cannot advance from a late response.
+- In Connections choose **Ollama — Direct**. Enter the HTTP(S) origin as reached from Runtime, for example `http://192.168.1.100:11434`. Runtime accepts private IPv4 LAN addresses but rejects loopback, link-local and unsafe destinations or redirects.
+- For bearer authentication, enter a key for that destination when changing endpoints. Load the models, select one and save, then use **Test connection**. Existing Runs retain their endpoint and credential identity.
 
-Browser inference passes through ADT Runtime and the Cloudflare relay. The relay holds no conversation history. If the bridge disconnects before dispatch, Runtime waits up to 60 seconds within the Agent deadline. Once the browser accepts dispatch, loss of contact can leave the result uncertain. A completed model response can be retrieved again for the same Run and model turn for up to five minutes. Runtime acknowledges the response after committing it and any tool proposals to the Agent journal. The relay discards the response on acknowledgement or expiry. After a Runtime restart, the journal lets it retry acknowledgement and resume the committed turn. Cancellation requests an abort from the originating browser. Ollama may still complete an accepted request.
+**Browser (local computer)**
 
-**Deployment.** Deploy compatible Worker and Runtime versions. The Worker declares the SQLite-backed `OllamaBrowserRelay` export and `OLLAMA_BROWSER_RELAY` binding in Wrangler. Its first compatible deployment provisions the namespace. Runtime installs its browser binding schema alongside its regular PostgreSQL migrations. The relay reuses `ADT_RUNTIME_WORKER_URL` and the existing Runtime authentication secret. Rollout failures surface as unavailable or incompatible services. Browser mode has no alternate provider route.
+1. Install the model on the computer running the browser. Keep Ollama on loopback, with port `11434` closed to the LAN. Set `OLLAMA_ORIGINS` to the exact ADT HTTPS origin and `OLLAMA_NO_CLOUD=1` if inference must stay local. Restart Ollama.
+2. Open ADT over HTTPS in a supported browser. Set **Local Ollama port** if different, choose **Connect local Ollama** and grant Local Network Access when prompted.
+3. Choose **Ollama — Browser (local computer)**, select an available model, use **Test local model** and save. Launch interactively from the authorised connected tab. Keep it open and the computer awake. ADT still relays requests and results through Cloudflare.
+
+Commission a text Agent and, if needed, a tool-enabled Agent. Confirm another tab cannot use the connection. Browser mode does not support unattended execution, native images or background embeddings.
+
+Before dispatch, Runtime waits briefly for the same tab to reconnect. Keep that tab open or reload it to reattach. After acceptance, Runtime can recover a completed response for the same turn during a limited handoff. Check Run activity for uncertain outcomes. ADT never automatically repeats uncertain inference or switches providers. Cancellation may arrive after Ollama accepts the request.
 
 [Ollama environment setup](https://ollama.com/faq#how-do-i-configure-ollama-server) · [Chromium Local Network Access](https://developer.chrome.com/blog/local-network-access)
 

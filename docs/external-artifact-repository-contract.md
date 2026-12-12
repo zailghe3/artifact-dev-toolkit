@@ -24,7 +24,7 @@ advisor/knowledge/<id>.md
 - `agents/` is reserved for executable Agent v2 JSON. Markdown Agent artifacts are unsupported.
 - `workflows/` contains semantic Workflow v2 graphs only. Executable definitions under `_adt/` are unsupported.
 - Layout JSON is optional presentation state and never changes execution semantics.
-- Connection JSON requires an explicit `credential.source: "adt-vault"` and stable `sec_...` reference. Credential material is never stored in Git.
+- Authenticated Connections require `credential.source: "adt-vault"` and a stable `credential.secretRef` (`sec_...`). Omit `credential` for [Ollama Browser and unauthenticated Direct](../adt-runtime/README.md#ollama). Never store credential material in Git.
 - MCP tool integration JSON contains the remote HTTPS configuration, vault reference, and last explicitly discovered frozen catalogue. Endpoint URLs cannot contain user information, query parameters, or fragments. Store bearer credentials in the vault.
 - Security Profile JSON contains only validated non-secret trust configuration. Security Profile credentials remain in the encrypted ADT vault and are never stored in Git.
 - A Microsoft Work IQ connection uses schema v1, runtime `work-iq-rest`, provider `microsoft-work-iq`, no model, and a strict safe `configuration` containing only `tenantId` and `clientId` UUIDs. Its logical vault reference is safe to store; client secrets, delegated tokens, OAuth state, and authorization codes are not.
