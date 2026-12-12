@@ -266,7 +266,8 @@ export async function checkConversationSpace(page, origin, captureDirectory) {
   const edit = secondTurn.getByRole("region", { name: "Edit message" });
   await assertFocus(edit);
   const revised = edit.getByRole("textbox", { name: "Revised message" });
-  await revised.fill("An edited historical message");
+  await revised.press("ControlOrMeta+a");
+  await page.keyboard.insertText("An edited historical message");
   await firstSection.getByRole("button", { name: "Show raw Markdown" }).click();
   assert.equal(await revised.textContent(), "An edited historical message");
   await firstSection.getByRole("button", { name: "Show rendered" }).click();

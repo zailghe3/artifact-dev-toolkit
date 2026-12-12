@@ -29,7 +29,7 @@ try {
   });
   await page.route("**/api/files?action=readiness", route => {
     storageQueries++;
-    return route.fulfill({ json: { state: storageQueries === 1 ? "storage_not_configured" : "bucket_accessible",
+    return route.fulfill({ json: { state: storageQueries <= 2 ? "storage_not_configured" : "bucket_accessible",
       settings: { bucket: "private-storage-fingerprint-".repeat(12), region: "eu-west-2", pathStyle: false, maxFileBytes: 5000 },
       metrics: { files: 2, bytes: "40", pending: 0, unconfirmed: 0, failed: 0, extractionFailures: 0, integrityFailures: 0 } } });
   });
@@ -50,6 +50,8 @@ try {
   const core = overview.getByRole("link", { name: "Core operational health, Healthy", exact: true });
   await core.waitFor();
   await overview.getByRole("link", { name: "Knowledge retrieval, Degraded", exact: true }).waitFor();
+  const storageNotConfigured = overview.getByRole("link", { name: "Object storage, Not configured", exact: true });
+  await storageNotConfigured.waitFor();
   const copyAll = page.getByRole("button", { name: "Copy all technical details", exact: true });
   assert.equal(await copyAll.count(), 1);
   await copyAll.focus();
@@ -58,9 +60,9 @@ try {
   const readClipboard = async () => JSON.parse(await page.evaluate(() => navigator.clipboard.readText()));
   const initial = await readClipboard();
   assert.equal(initial.sections.length, 9);
-  assert.equal(storageQueries, 0);
+  assert.equal(storageQueries, 1);
   assert.equal(knowledgeQueries, 1);
-  assert.equal(initial.sections.find(item => item.domain === "object-storage").evidence[0].state, "not_queried");
+  assert.equal(initial.sections.find(item => item.domain === "object-storage").evidence[0].details.state, "storage_not_configured");
   await page.keyboard.press("Tab");
   assert.equal(await core.evaluate(node => node === document.activeElement && getComputedStyle(node).outlineStyle !== "none"), true);
   await page.keyboard.press("Enter");
@@ -68,12 +70,16 @@ try {
   assert.equal(await page.evaluate(() => document.activeElement.id), "overall");
 
   const storage = page.getByRole("region", { name: "Object storage", exact: true });
-  assert.equal(await storage.getByRole("button", { name: "Reconcile file operations" }).count(), 0);
-  await overview.getByRole("link", { name: "Object storage, Not verified", exact: true }).press("Enter");
+  assert.equal(await storage.getByRole("button", { name: "Reconcile file operations" }).count(), 1);
+  await storageNotConfigured.press("Enter");
   await page.waitForURL("**/diagnostics#object-storage");
   assert.equal(await page.evaluate(() => document.activeElement.id), "object-storage");
-  await storage.getByRole("button", { name: "Check readiness", exact: true }).press("Enter");
-  await overview.getByRole("link", { name: "Object storage, Not configured", exact: true }).waitFor();
+  const [storageRefresh] = await Promise.all([
+    page.waitForResponse(response => response.url().endsWith("/api/files?action=readiness")),
+    storage.getByRole("button", { name: "Check readiness", exact: true }).press("Enter"),
+  ]);
+  assert.equal(storageRefresh.status(), 200);
+  await storageNotConfigured.waitFor();
   await core.waitFor();
   assert.equal(await overview.getByRole("link").filter({ hasText: "Object storage is not configured" }).count(), 0);
 
@@ -94,6 +100,18 @@ try {
     node.getBoundingClientRect().top >= document.querySelector(".adt-topbar").getBoundingClientRect().bottom), true);
   assert.equal(validations, 1);
 
+  const runtime = page.getByRole("region", { name: "ADT Runtime", exact: true });
+  const runtimeProbes = () => fixture.calls.filter(call => call.pathname === "/v1/readiness").length;
+  const previousRuntimeProbes = runtimeProbes();
+  const [serverAction] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === "POST" &&
+      response.request().headers()["next-action"] && new URL(response.url()).pathname === "/diagnostics"),
+    runtime.getByRole("button", { name: "Check Runtime readiness", exact: true }).press("Enter"),
+  ]);
+  assert.equal(serverAction.status(), 200);
+  await serverAction.finished();
+  assert.equal(runtimeProbes(), previousRuntimeProbes + 1);
+
   await storage.getByRole("button", { name: "Check readiness", exact: true }).press("Enter");
   await storage.getByText("Bucket access verified", { exact: true }).waitFor();
   const details = storage.getByText("Storage configuration and metrics", { exact: true });
@@ -105,7 +123,7 @@ try {
   assert.deepEqual(copied.sections.map(item => item.domain), ["object-storage"]);
   assert.equal(copied.sections[0].evidence[0].details.metrics.files, 2);
   assert.doesNotMatch(JSON.stringify(copied), /private-storage-fingerprint/);
-  assert.equal(storageQueries, 2);
+  assert.equal(storageQueries, 3);
   assert.equal(knowledgeQueries, 1);
   for (const width of [360, 390, 1280]) {
     await page.setViewportSize({ width, height: 760 });

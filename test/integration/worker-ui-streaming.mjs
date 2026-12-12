@@ -10,7 +10,8 @@ const advisorSettings = Promise.withResolvers();
 const incrementalTree = Promise.withResolvers();
 const failingTree = Promise.withResolvers();
 const scriptPath = process.argv[2];
-const fixture = await createFixture(scriptPath, { runtimeGate: runtime.promise, managementGate: management.promise, revisionGate: revision.promise, runnerFails: true });
+const oauth = { code: 'fixture-oauth-code' };
+const fixture = await createFixture(scriptPath, { runtimeGate: runtime.promise, managementGate: management.promise, revisionGate: revision.promise, runnerFails: true, oauth });
 const request = (path, session, extraHeaders = {}) => fetch(fixture.origin + path, {
   headers: { ...(session ? { cookie: `__Host-adt_session=${session}` } : {}), 'accept-encoding': 'gzip, br', ...extraHeaders },
   redirect: 'manual',
@@ -379,6 +380,46 @@ try {
   const revokedBody = await revoked.text();
   assert.ok(revoked.headers.get('location')?.startsWith('/sign-in') || revokedBody.includes('/sign-in'));
   assert.doesNotMatch(revokedBody, /Runner operational readiness|fixture-user/);
+
+  // Run configured OAuth through the packaged Worker, including Next.js cookie writes and D1 session creation.
+  const signIn = await request('/sign-in');
+  assert.equal(signIn.status, 200);
+  assert.match(await signIn.text(), /Sign in required/);
+  const login = await request('/auth/github/start?returnTo=%2Fapi%2Fconversations%2Ftargets');
+  assert.equal(login.status, 307);
+  const authorization = new URL(login.headers.get('location'));
+  assert.equal(authorization.origin + authorization.pathname, 'https://github.com/login/oauth/authorize');
+  assert.equal(authorization.searchParams.get('client_id'), 'mock-client');
+  assert.equal(authorization.searchParams.get('code_challenge_method'), 'S256');
+  const state = authorization.searchParams.get('state');
+  assert.match(state, /^[0-9a-f]{64}$/);
+  oauth.challenge = authorization.searchParams.get('code_challenge');
+  assert.match(oauth.challenge, /^[A-Za-z0-9_-]{43}$/);
+  const oauthCookies = login.headers.getSetCookie();
+  assert.equal(oauthCookies.length, 3);
+  for (const cookie of oauthCookies) {
+    assert.match(cookie, /^__Host-adt_/);
+    for (const attribute of [/;\s*Secure/i, /;\s*HttpOnly/i, /;\s*SameSite=Lax/i, /;\s*Path=\//i]) assert.match(cookie, attribute);
+  }
+  const callback = (callbackState, cookies) => request(
+    '/auth/github/callback?' + new URLSearchParams({ state: callbackState, code: oauth.code }),
+    undefined, { cookie: cookies.map(value => value.split(';')[0]).join('; ') },
+  );
+  const exchanges = () => fixture.calls.filter(call => call.pathname === '/login/oauth/access_token').length;
+  const rejected = await callback(state.replace(/^./, char => char === '0' ? '1' : '0'), oauthCookies);
+  assert.equal(new URL(rejected.headers.get('location')).searchParams.get('error'), 'invalid_state');
+  assert.equal(exchanges(), 0);
+  const authorised = await callback(state, oauthCookies);
+  assert.equal(authorised.status, 307);
+  assert.equal(new URL(authorised.headers.get('location')).pathname, '/api/conversations/targets');
+  assert.equal(exchanges(), 1);
+  const callbackCookies = authorised.headers.getSetCookie();
+  assert.equal(callbackCookies.filter(cookie => /Max-Age=0(?:;|$)/i.test(cookie)).length, 3);
+  const newSession = callbackCookies.join(';').match(/__Host-adt_session=([0-9a-f]{96})(?:;|$)/)?.[1];
+  assert.ok(newSession, 'OAuth callback must create a session cookie');
+  const admitted = await request(advisorTargetsPath, newSession);
+  assert.equal(admitted.status, 200);
+  await admitted.body?.cancel();
   console.log(`Worker UI stream passed. Shell ${shellMs} ms, Runner ${runnerMs} ms, authorization ${authMs} ms, catalogue ${catalogueMs} ms, Runtime ${runtimeMs} ms.`);
   console.log(`Diagnostics made ${fresh.calls.length} outbound calls with a fresh catalogue and ${budgeted.calls.length} at the automatic changed-blob limit.`);
 } finally {

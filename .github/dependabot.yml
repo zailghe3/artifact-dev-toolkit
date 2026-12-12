@@ -68,6 +68,12 @@ updates:
         update-types:
           - minor
           - patch
+      tiptap-minor-patch:
+        patterns:
+          - "@tiptap/*"
+        update-types:
+          - minor
+          - patch
       runtime-support-minor-patch:
         patterns:
           - zod
