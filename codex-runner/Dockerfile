@@ -1,17 +1,17 @@
 # syntax=docker/dockerfile:1
-FROM node:26.15.0-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS build
+FROM node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 AS build
 WORKDIR /build
 COPY package.json package-lock.json tsconfig.json release.json ./
 RUN npm install -g "$(node -p 'require("./package.json").packageManager')" && npm ci
 COPY src ./src
 RUN npm run build && npm prune --omit=dev
 
-# rust-v0.177.3 dereferences to this commit. The release used Rust 1.99.1;
+# rust-v0.172.0 dereferences to this commit. The release used Rust 1.99.1;
 # compilation uses OpenAI's unchanged package builder and supported GNU target.
 FROM rust:1.99.1-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS codex-gnu-build
 COPY release.json /tmp/release.json
 ARG TARGETARCH
-ARG CODEX_SOURCE_COMMIT=58a34cdec07973026e933ce8ee6d436df11d22b9
+ARG CODEX_SOURCE_COMMIT=3d86e43b075adeba2193ec5c22ac92f55afd82e6
 ENV CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2
 RUN test "$TARGETARCH" = amd64 || { echo 'Codex GNU build supports linux/amd64 only' >&2; exit 1; }
 RUN apt-get update && apt-get install -y --no-install-recommends binutils git python3 pkg-config libssl-dev libcap-dev clang && rm -rf /var/lib/apt/lists/*
@@ -29,7 +29,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     readelf -l /out/codex-package/bin/codex | grep -Eq 'Requesting program interpreter: .*/ld-linux-x86-64\.so\.2' && \
     readelf -d /out/codex-package/bin/codex | grep -Eq 'Shared library: \[libc\.so\.6\]'
 
-FROM node:26.15.0-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f
+FROM node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
 ARG CODEX_RUNNER_VERSION=development
 LABEL org.opencontainers.image.source="https://github.com/zailghe3/artifact-dev-toolkit" \
       org.opencontainers.image.revision="$CODEX_RUNNER_VERSION"
@@ -48,7 +48,7 @@ RUN test "$(grep -Ec '^precedence[[:space:]]+' /tmp/gai.conf)" = 5 && \
     grep -Eq '^precedence[[:space:]]+::ffff:0:0/96[[:space:]]+100$' /tmp/gai.conf && \
     ! grep -Eiq 'openai|cloudflare|([0-9]{1,3}\.){3}[0-9]{1,3}' /tmp/gai.conf && \
     install -m 0644 /tmp/gai.conf /etc/gai.conf && rm /tmp/gai.conf
-# Satisfy Codex 0.177.3's configured-home contract before executing the CLI.
+# Satisfy Codex 0.172.0's configured-home contract before executing the CLI.
 RUN mkdir -p /data/codex /data/codex-sqlite /data/runner /data/repositories /workspaces && \
     chown node:node /data/codex /data/codex-sqlite /data/runner /data/repositories /workspaces && \
     chmod 0700 /data/codex /data/codex-sqlite /data/runner /data/repositories /workspaces
@@ -75,7 +75,7 @@ RUN apt-get update && \
 # Bookworm packages the supporting libraries. Install the two additional
 # universal wheels at image build time with immutable content checks.
 ADD --checksum=sha256:160838e0b8565a8b1f67947675886e9fea18aa5e795db7ae531606d68e785cba https://files.pythonhosted.org/packages/d9/4f/00be2196329ebbff56ce564aa94efb0fbc828d00de250b1980de1a34ab49/python_pptx-1.0.2-py3-none-any.whl /tmp/python_pptx.whl
-ADD --checksum=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8 https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl /tmp/typing_extensions.whl
+ADD --checksum=sha256:f0fa19c6845758ab08074a0cfa8b7aecb71c999ca73d62883bc25cc018c4e548 https://files.pythonhosted.org/packages/18/67/36e9267722cc04a6b9f15c7f3441c2363321a3ea07da7ae0c0707beb2a9c/typing_extensions-4.15.0-py3-none-any.whl /tmp/typing_extensions.whl
 RUN document_site="$(python3 -c 'import site; print(site.getsitepackages()[0])')" && \
     python3 -m zipfile -e /tmp/typing_extensions.whl "$document_site" && \
     python3 -m zipfile -e /tmp/python_pptx.whl "$document_site" && \

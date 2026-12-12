@@ -12,7 +12,6 @@ import { codexDeliveryDigest, parseCodexResources, resourceBytes, skillTreeId } 
 import { collectCodexDeliverables, prepareCodexResources } from "../dist/agent-resources.js";
 import { createExecutorServer } from "../dist/executor.js";
 import { createRunnerServer } from "../dist/server.js";
-import { validateCodexResourceSchemas } from "../dist/validate-device-auth-schema.js";
 import { until } from "./async-test-helpers.mjs";
 
 const uuid = "b05617aa-64a3-4272-a698-d2967f74bcc4";
@@ -33,47 +32,6 @@ const resources = { ...emptyResources, skills:[skill], inputs:[{id:uuid,versionI
 
 const listen = server => new Promise(resolve => server.listen(0,"127.0.0.1",()=>resolve(`http://127.0.0.1:${server.address().port}`)));
 const close = server => new Promise(resolve => server.close(resolve));
-
-test("Codex resource schema validation accepts the legacy reply and the typed content-items result", () => {
-  const fields = names => Object.fromEntries(names.map(name => [name, true]));
-  const variant = (type, names) => ({
-    properties: { type: { enum: [type] }, ...fields(names) },
-  });
-  const route = (method, params) => ({ properties: { method: { enum: [method] }, params } });
-  const client = { filename: "ClientRequest.json", schema: { title: "ClientRequest", oneOf: [
-    route("thread/start", { properties: { dynamicTools: {
-      type: "array", items: variant("function", ["name", "description", "inputSchema"]),
-    } } }),
-    route("skills/extraRoots/set", { properties: { extraRoots: true } }),
-    route("turn/start", { properties: { input: { items: variant("skill", ["name", "path"]) } } }),
-  ] } };
-  const server = { filename: "ServerRequest.json", schema: { title: "ServerRequest", oneOf: [
-    route("item/tool/call", { properties: fields(["threadId", "turnId", "callId", "namespace", "tool", "arguments"]) }),
-  ] } };
-  const content = {
-    required: ["contentItems", "success"],
-    properties: {
-      success: { type: "boolean" },
-      contentItems: { type: "array", items: {
-        required: ["type", "text"], properties: { type: { enum: ["inputText"] }, text: { type: "string" } },
-      } },
-    },
-  };
-  const filename = "DynamicToolCallResponse.json";
-  assert.equal(validateCodexResourceSchemas([client, server, {
-    filename, schema: { title: "DynamicToolCallResponse", ...content },
-  }]), true);
-
-  const result = { filename, schema: {
-    title: "DynamicToolCallResult",
-    anyOf: [{ $ref: "#/definitions/ContentItems" }, { required: ["structuredContent"] }],
-    oneOf: [{ required: ["contentItems"] }, { required: ["structuredContent"] }],
-    definitions: { ContentItems: structuredClone(content) },
-  } };
-  assert.equal(validateCodexResourceSchemas([client, server, result]), true);
-  result.schema.definitions.ContentItems.properties.contentItems.items.properties.text.type = "number";
-  assert.throws(() => validateCodexResourceSchemas([client, server, result]), /missing_call_contract/);
-});
 
 test("resource package verification checks the Git tree, modes, paths, and exact source bytes", () => {
   assert.equal(parseCodexResources(resources),resources);

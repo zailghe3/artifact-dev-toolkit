@@ -145,10 +145,8 @@ export function validateCodexTestSchemas(input:unknown[]){
 }
 
 export function validateCodexResourceSchemas(documents:SchemaDocument[]){
- const client=documentWithTitle(documents,"ClientRequest"),server=documentWithTitle(documents,"ServerRequest");
- const legacyReply=documentWithTitle(documents,"DynamicToolCallResponse");
- const reply=legacyReply??documents.find(document=>document.filename==="DynamicToolCallResponse.json"&&
-  object(document.schema)&&document.schema.title==="DynamicToolCallResult");
+ const client=documentWithTitle(documents,"ClientRequest"),server=documentWithTitle(documents,"ServerRequest"),
+   reply=documentWithTitle(documents,"DynamicToolCallResponse");
  if(!client||!server||!reply)throw new Error("codex_resource_schema_missing_protocol");
  const route=(document:SchemaDocument,method:string)=>{
   const branch=requestBranch(document,method);
@@ -165,15 +163,10 @@ export function validateCodexResourceSchemas(documents:SchemaDocument[]){
   inputs=turnProps&&resolveSchema(client,turnProps.input),skill=inputs&&discriminatorVariant(client,inputs.items,"type","skill");
  if(!roots||!supportsProperties(roots,["extraRoots"])||!skill||!supportsProperties(skill,["name","path"]))
   throw new Error("codex_resource_schema_missing_skill_contract");
- // The exported result union keeps the content-items reply under its typed anyOf.
- const replySchema=legacyReply?reply.schema:object(reply.schema)&&Array.isArray(reply.schema.anyOf)
-  ?reply.schema.anyOf.map(variant=>resolveSchema(reply,variant)).find(variant=>required(variant,"contentItems"))
-  :undefined;
- const call=route(server,"item/tool/call"),response=properties(replySchema),
+ const call=route(server,"item/tool/call"),response=properties(reply.schema),
    content=response&&resolveSchema(reply,response.contentItems),text=content&&discriminatorVariant(reply,content.items,"type","inputText");
  if(!call||!supportsProperties(call,["threadId","turnId","callId","namespace","tool","arguments"])||
-    !response||!required(replySchema,"contentItems")||!required(replySchema,"success")||!hasType(response.success,"boolean")||
-    !content||!hasType(content,"array")||!text||!required(text,"text")||!hasType(properties(text)?.text,"string"))
+    !response||!hasType(response.success,"boolean")||!text||!supportsProperties(text,["text"]))
   throw new Error("codex_resource_schema_missing_call_contract");
  return true;
 }
