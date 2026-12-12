@@ -15,7 +15,7 @@ These instructions apply to Codex and other coding agents working in this reposi
 
 - Use `$implementation-strategy` before editing when implementation crosses authentication, authorisation, secrets, repository mutation, persistence, migrations, durable Workflow state, concurrency, idempotency, retry/cancellation, stale state, GitHub integration, Cloudflare runtime/deployment, provider APIs, Codex Runner, or multiple major components.
 - Use `$code-change-verification` after functional code, test, executable configuration, build, or workflow changes and before reporting an implementation or correction pull request complete.
-- Use `$spec-sync` when implemented product behaviour or a stable product invariant changes; apply it before final verification.
+- Use `$spec-sync` whenever repository documentation is added, modified, or removed, or implementation may change a durable documented contract; apply it before final verification.
 - Do not invoke a Skill merely because it exists. Follow its stated trigger and boundaries.
 
 ## Scope and sources of truth

@@ -1,72 +1,58 @@
 # Artifact Dev Toolkit
 
-Artifact Dev Toolkit helps authorised users manage reusable work assets in GitHub and run bounded Agent Workflows through supported execution providers and tools.
+Artifact Dev Toolkit is a governed Agent orchestration platform for reusable AI expertise, interactive work, and durable execution.
 
 ## Main capabilities
 
-### Artifact Library
+### Artifact Library and Skills
 
-- Search reusable prompts, snippets, templates, and app ideas.
-- Read rendered artifacts and copy their reusable Markdown body.
-- Create, preview, edit, vary, and delete artifacts without lifecycle metadata.
-- Protect repository mutations from stale or ambiguous writes.
-- Refresh the catalogue and inspect safe operational diagnostics.
+- Manage reusable prompts, snippets, templates, app ideas, and packaged Agent Skills in GitHub.
+- Search, inspect, create, edit, vary, import/export, and safely mutate reviewed repository content.
+- Keep reusable expertise versioned and recoverable without granting execution authority by itself.
 
-### Conversations
+### Conversations and Files
 
-- Start a chat with an Agent or Workflow and reopen it later with its messages, responses, and Run links.
-- Send follow-ups with bounded history context and track approvals, retries, and failures from the timeline.
-- Read and copy Markdown or open Workflow-authorised knowledge proposals.
+- Start or continue a Conversation with an Agent or Workflow and reopen its durable history later.
+- Attach persistent Files and authorised references, review execution activity, and respond to human interaction requests.
+- Keep each turn tied to a durable Run with frozen execution context and authority.
 
-### Agent Workflows
+### Agents and orchestration
 
-- Configure Git-backed provider connections, tools, Security Profiles, reusable Agents, and Workflow graphs.
-- Run Workflows durably with history, retry, cancellation, approvals, branching, bounded cycles, and managed external work.
-- Use supported provider execution through ADT Runtime and isolated Codex execution through Codex Runner.
-- Keep credentials outside Git-authored Agent and Workflow definitions.
+- Configure reusable Agents with provider Connections, Skills, tools, Security Profiles, execution settings, and optional authorised teams.
+- Run an Agent directly, let an Agent delegate bounded work to authorised specialist Agents, or organise Agents in a structured Workflow.
+- Use deterministic Workflow controls for routing, joins, human interaction, reusable composition, bounded cycles, and explicit publication.
+- Use supported native provider execution through ADT Runtime and isolated Codex execution through Codex Runner.
 
-### Advisor
+### Advisor and reviewed knowledge
 
-- Open Conversations scoped to the designated read-only `advisor` Workflow.
-- Grant only selected read capabilities and preserve reviewed knowledge in Git.
-- Keep model execution read-only; publication remains a separate authenticated human action.
+- Use an ordinary configured Workflow for evidence-backed analysis and proposals.
+- Grant only explicit read/execution capabilities.
+- Keep model-generated proposals separate from human-reviewed Git publication.
 
-## Product principles
+## Architecture direction
 
-- GitHub is authoritative for reusable artifacts, reviewed knowledge, and Git-backed non-secret configuration.
-- The Cloudflare Worker stays a thin public control plane for user authentication, repository admission, GitHub authority, and browser-facing coordination.
-- ADT Runtime is the durable execution and private-service plane. It owns Conversation and Workflow operational state, the encrypted provider/tool vault, provider and tool execution, and integrations that need homelab/private-network access.
-- Private infrastructure authority belongs in Runtime or another purpose-specific trusted service rather than in the browser or Cloudflare Worker.
-- Codex Runner remains a separate trust boundary for model-directed command execution and managed Git operations.
-- ADT's semantic Workflow model remains independent from visual, orchestration, provider, and security frameworks.
-- Stale, ambiguous, or potentially duplicate external work fails safely and is reconciled rather than blindly repeated.
-- Specifications describe stable behaviour; implementation mechanics belong in code, tests, contracts, and operational documentation.
+ADT uses one Agent concept across direct execution, authorised teams, and structured Workflows. The public Worker remains thin while Runtime owns durable execution/private-service responsibilities. The authoritative top-level decisions—including admission-time freezing, privilege separation, persistence ownership, and side-effect safety—are tracked in [Key architectural invariants](ARCHITECTURE.md#key-architectural-invariants).
 
 ## Documentation
 
 | Document | Purpose |
 | --- | --- |
-| [Repository instructions](AGENTS.md) | Repository-wide Codex/contributor conventions and Skill routing |
-| [Architecture](ARCHITECTURE.md) | Major domains, sources of truth, persistence, trust boundaries, and system relationships |
-| [Current application specification](specs/000-current-application-spec.md) | High-level implemented Artifact Toolkit behaviour and product invariants |
-| [Using Conversations](docs/conversations.md) | Starting, continuing, and reviewing a conversation |
-| [Agent Workflows specification](specs/agent-workflows.md) | Current Agent, Workflow, Run, provider, tool, and Codex behaviour |
-| [Development workflow](docs/development-workflow.md) | Maintainer workflow, Codex hand-off, and repository scaffolding |
-| [ADT collaboration context](docs/templates/adt-collaboration-context.md) | Reusable ChatGPT collaboration/base-prompt template |
-| [External artifact repository contract](docs/external-artifact-repository-contract.md) | Artifact repository layout, metadata, and validation contract |
-| [GitHub artifact deployment](docs/github-artifact-deployment.md) | Production configuration and operator recovery |
-| [Dependency and toolchain maintenance](docs/dependency-toolchain-maintenance.md) | Dependency and toolchain maintenance policy |
-| [ADT Runtime](adt-runtime/README.md) | Durable execution/private-service boundary and operator contract |
-| [Codex Runner](codex-runner/README.md) | Runner security, workspace, jobs, compatibility, and operations |
-
-Repo-local Codex Skills are stored under `.agents/skills/`; root `AGENTS.md` defines when they are mandatory.
+| [Repository instructions](AGENTS.md) | Repository-wide contributor/Codex conventions and Skill routing |
+| [Architecture](ARCHITECTURE.md) | Top-level invariants, responsibilities, persistence, and trust boundaries |
+| [Current application specification](specs/000-current-application-spec.md) | Stable implemented product behaviour |
+| [Agent and Workflow specification](specs/agent-workflows.md) | Stable Agent, orchestration, provider, tool, and execution behaviour |
+| [Using Conversations](docs/conversations.md) | User guidance for interactive work |
+| [Development workflow](docs/development-workflow.md) | Maintainer workflow and repository delivery conventions |
+| [External artifact repository contract](docs/external-artifact-repository-contract.md) | Exact Git-backed artifact, Skill, and definition contract |
+| [ADT configuration](docs/adt-configuration.md) | Current operator configuration reference |
+| [ADT Runtime](adt-runtime/README.md) | Runtime operator contract |
+| [Codex Runner](codex-runner/README.md) | Runner security and operations |
 
 ## Documentation boundaries
 
-- `AGENTS.md` defines durable repository-wide agent/contributor conventions and routes repeatable work to Skills.
-- `ARCHITECTURE.md` is the concise map of major system relationships and durable boundaries.
-- `.agents/skills/` contains focused repeatable Codex procedures; deterministic mechanics remain in scripts and CI.
-- `specs/` describes current product behaviour and stable invariants.
-- `docs/` contains external contracts, maintainer processes, deployment guidance, templates, examples, design records, and historical records.
-- Component READMEs contain operational detail for independently deployed services.
-- Source, tests, schemas, migrations, configuration, and workflows remain authoritative for implementation mechanics.
+- `ARCHITECTURE.md` owns durable system boundaries and architectural invariants.
+- `specs/` owns stable observable product behaviour.
+- Contract/reference documents may contain exact externally meaningful formats, values, and configuration.
+- User/operator guides contain information needed to perform supported actions.
+- Historical incidents, migrations, rollout notes, and design explorations live in clearly marked records rather than current-state docs.
+- Source, tests, schemas, migrations, configuration, and workflows remain authoritative for replaceable implementation mechanics.

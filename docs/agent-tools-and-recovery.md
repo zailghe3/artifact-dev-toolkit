@@ -118,13 +118,4 @@ Before enabling a tool/provider combination in production:
 
 Fixture/unit coverage does not certify a live provider, model, MCP server, or Security Profile deployment. A commissioning result applies only to the configuration that was actually tested.
 
-
-## Review Agent teams
-
-- Configure specialists and limits in the Agent editor. A Workflow block or an eligible Conversation setting can restrict the team for that activation.
-- Expand **Agent plans and delegation** in the Run or Conversation activity. Each visit shows the reported plan revisions and the actual delegated executions, objectives and results.
-- A specialist receives its own execution and tool budgets within the enclosing allowance. Explicit file selection carries the admitted version and mode. A document excerpt stays an excerpt.
-- Review a delegated tool approval in the Agent tool inspector. It shows the specialist and parent activation alongside the exact tool call.
-- Codex delegation uses the split Runner. A Codex ancestor holds the sole Runner slot, so a descendant requesting it receives a capacity denial. Native specialists under a Codex turn use the same tool approval and reconciliation controls. Actual human approval waits pause the corresponding Runner allowance.
-- Runtime replacement resumes persisted child progression. Runner interruption can end the original Codex turn. Use the journal to reconcile external uncertainty and the Files controls to recover retained delivery receipts.
-- Deploy the matching Worker and Runtime release with the PostgreSQL migration. Update the split Controller and Executor before enabling Codex plan reporting.
+Agent-team authority and durable delegation semantics are defined in the [Agent and Workflow specification](../specs/agent-workflows.md#5-agent-teams-and-planning). Conversation/Run activity exposes the resulting plan and delegation evidence without changing the tool approval/reconciliation contract above.

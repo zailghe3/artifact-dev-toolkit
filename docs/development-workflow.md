@@ -9,7 +9,7 @@ Keep related capabilities and cross-component invariants together in a coherent 
 
 ## Implementation and review
 
-Use [repository instructions](../AGENTS.md), relevant specifications, and the [architecture map](../ARCHITECTURE.md). Apply `$implementation-strategy` before cross-boundary changes, `$spec-sync` when durable behavior changes, and `$code-change-verification` before delivery.
+Use [repository instructions](../AGENTS.md), relevant specifications, and the [architecture map](../ARCHITECTURE.md). Apply `$implementation-strategy` before cross-boundary changes, `$spec-sync` whenever documentation changes or implementation may affect a durable documented contract, and `$code-change-verification` before delivery.
 
 PRs describe the scope, user-facing behavior, material design decisions and validation for the final head. Include the exact closing reference and any Feature ID required by the supplied issue when implementing that issue.
 
