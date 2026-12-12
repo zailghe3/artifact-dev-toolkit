@@ -16,7 +16,7 @@ const runnerRelease = require(root + '/codex-runner/release.json');
 const runtimeRelease = require(root + '/adt-runtime/release.json');
 
 export async function createFixture(scriptPath, {
-  runtimeGate, managementGate, revisionGate, runtimeDelay = 0, runnerFails = false, advisorState = "available", fileRuntime, workflowEditor,
+  runtimeGate, managementGate, revisionGate, runtimeDelay = 0, runnerFails = false, advisorState = "available", fileRuntime, workflowEditor, oauth,
 } = {}) {
   const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const sessionSecret = randomBytes(32).toString('base64url');
@@ -161,6 +161,15 @@ export async function createFixture(scriptPath, {
         }
         return Response.json({ protocolVersion, ok: true, result: advisor.record, requestId });
       }
+      if (oauth && hostname === 'github.com' && pathname === '/login/oauth/access_token' && request.method === 'POST') {
+        const input = await request.json();
+        const challenge = createHash('sha256').update(input.code_verifier ?? '').digest('base64url');
+        if (input.code !== oauth.code || challenge !== oauth.challenge ||
+            input.client_id !== 'mock-client' || input.client_secret !== 'mock-client-credential') {
+          return Response.json({ error: 'invalid_grant' }, { status: 400 });
+        }
+        return Response.json({ access_token: userToken, expires_in: 3600 });
+      }
       if (hostname === 'runtime.example.test' && pathname === '/v1/management/control') {
         const command = await request.json();
         call.operation = command.operation;
@@ -205,6 +214,9 @@ export async function createFixture(scriptPath, {
         }
       }
       if (hostname === 'api.github.com') {
+        if (oauth && pathname === '/user' && request.headers.get('authorization') === `Bearer ${userToken}`) {
+          return Response.json({ id: 123, login: 'fixture-user' });
+        }
         if (pathname === "/repos/fixture-owner/fixture-repository") {
           const credential = request.headers.get('authorization');
           if (credential !== `Bearer ${userToken}` && !(fileRuntime && credential === `Bearer ${installationToken}`))
