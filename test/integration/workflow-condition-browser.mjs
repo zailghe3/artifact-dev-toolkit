@@ -100,6 +100,7 @@ try {
   assert.equal(await agent.getByRole("checkbox",{name:"Data Specialist",exact:true}).isChecked(),false);
 
   const graph=page.locator(".react-flow");
+  await graph.evaluate(element=>element.scrollIntoView({block:"center"}));
   const graphNode=id=>graph.locator(`.react-flow__node[data-id="${id}"]`);
   const layoutOnly=page.getByRole("button",{name:"Save layout only"});
   const drag=async (from, dx, dy) => {

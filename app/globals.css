@@ -226,6 +226,8 @@ select:focus-visible {
 .workflow-graph .react-flow__controls-button:focus-visible { background: #e2e8f0; outline: 2px solid #0369a1; }
 .workflow-graph .react-flow__attribution { background: rgba(255,255,255,.92); color: #334155; }
 .workflow-graph .react-flow__attribution a { color: inherit; }
+/* Keep waypoint buttons above React Flow's edge hit paths, including selected edges. */
+.workflow-graph .react-flow__edgelabel-renderer { z-index: 1001; }
 .dark .workflow-graph .react-flow__controls-button { background: #1e293b; border-color: #64748b; color: #f8fafc; }
 .dark .workflow-graph .react-flow__controls-button:hover,
 .dark .workflow-graph .react-flow__controls-button:focus-visible { background: #334155; outline-color: #fb923c; }
