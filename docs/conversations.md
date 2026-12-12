@@ -1,15 +1,16 @@
 # Using Conversations
 
-Conversations are the primary interactive surface for running an Agent or Workflow. Each submitted turn is backed by a durable Run with its own frozen execution context and authority.
+Conversations are the primary interactive surface for running an Agent or Workflow. Each submitted turn is backed by a durable Run with frozen execution context and maximum authority, subject to current mandatory checks.
 
 ## Start and continue
 
 - Open **Conversations**, choose an Agent or Workflow, and send a message.
 - Reopen a Conversation from History. Search and organisation controls help find earlier messages, outputs, interactions, drafts, and waiting work.
 - Each new message starts a fresh Run against the current authorised definition of the same target. Earlier Runs keep their frozen definitions/settings/resources.
-- Only one turn is active at a time. Cancel or retry through the Run controls when the recorded state permits it.
+- Only one turn is active at a time. Cancel or retry through the Run controls when the recorded state permits it; an eligible retry retains the existing Run snapshot.
 - If a submission outcome is uncertain, use the provided retry/reconciliation action so ADT reuses the same submission identity instead of creating duplicate work.
 - Conversation alternatives can branch from history, edit a prior user message, or regenerate eligible output without rewriting the source exchange.
+- Only the creator can delete a Conversation once active execution ends. Retained Runs and branches remain available; archive Conversations without a recorded creator instead.
 - Standalone Runs remain available through Workflow history and their Run links.
 
 ## Compose, reference, and attach
