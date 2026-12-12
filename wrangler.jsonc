@@ -36,6 +36,12 @@
       "migrations_dir": "migrations"
     }
   ],
+  "durable_objects": {
+    "bindings": [{ "name": "OLLAMA_BROWSER_RELAY", "class_name": "OllamaBrowserRelay" }]
+  },
+  "exports": {
+    "OllamaBrowserRelay": { "type": "durable-object", "storage": "sqlite" }
+  },
   "observability": {
     "enabled": true,
     "redact_query_string": true,

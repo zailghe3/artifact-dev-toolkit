@@ -11,12 +11,12 @@ for(const provider of ['openai-agents','anthropic-messages','ollama-chat'])test(
   if(provider==='anthropic-messages')return Response.json({id:`msg-${models}`,type:'message',role:'assistant',model:'claude-sonnet-4-5',stop_reason:first?'tool_use':'end_turn',content:first?[{type:'tool_use',id:'native-call',name:'search',input:{query:'safe'}}]:[{type:'text',text:'finished'}],usage:{input_tokens:1,output_tokens:1}});
   return Response.json({done:true,message:first?{role:'assistant',content:'',tool_calls:[{function:{name:'search',arguments:{query:'safe'}}}]}:{role:'assistant',content:'finished'}});
  };
- const input=request(provider),first=await progressAgentModel(input,'model-secret',new Set(['http://ollama:11434']),{fetcher});assert.equal(first.calls.length,1);assert.equal(first.calls[0].name,'search');assert.deepEqual(first.calls[0].arguments,{query:'safe'});
- const result=await progressAgentModel({...input,turn:2,conversation:[...input.conversation,{role:'assistant',text:first.text,calls:first.calls},{role:'tool',callId:first.calls[0].id,name:'search',text:'{"ok":false,"denied":true}',denied:true}]},'model-secret',new Set(['http://ollama:11434']),{fetcher});assert.equal(result.text,'finished');assert.deepEqual(result.calls,[]);assert.equal(models,2);
+ const input=request(provider),first=await progressAgentModel(input,provider==='ollama-chat'?'':'model-secret',{fetcher});assert.equal(first.calls.length,1);assert.equal(first.calls[0].name,'search');assert.deepEqual(first.calls[0].arguments,{query:'safe'});
+ const result=await progressAgentModel({...input,turn:2,conversation:[...input.conversation,{role:'assistant',text:first.text,calls:first.calls},{role:'tool',callId:first.calls[0].id,name:'search',text:'{"ok":false,"denied":true}',denied:true}]},provider==='ollama-chat'?'':'model-secret',{fetcher});assert.equal(result.text,'finished');assert.deepEqual(result.calls,[]);assert.equal(models,2);
  const last=received.filter(r=>!r.url.endsWith('/api/show')).at(-1).body;if(provider==='anthropic-messages'){assert.equal(last.messages.at(-1).content[0].tool_use_id,'native-call');assert.equal(last.messages.at(-1).content[0].is_error,true)}else if(provider==='openai-agents'){assert.equal(last.messages.at(-1).tool_call_id,'native-call');assert.equal(last.store,false)}else{assert.equal(last.messages.at(-1).tool_name,'search')}
 });
 test('model request schema rejects tool credentials and privileged execution authority',()=>{assert.equal(progressWireSchema.safeParse({protocolVersion:'adt-runtime-v1',capability:'agent:progress-v1',requestId:crypto.randomUUID(),request:{...request('ollama-chat'),mcpCredentials:['secret']}}).success,false)});
-test('Ollama capability discovery rejects a definitive lack of tools before inference',async()=>{let chats=0;await assert.rejects(progressAgentModel(request('ollama-chat'),'',new Set(['http://ollama:11434']),{fetcher:async url=>{if(String(url).endsWith('/api/chat'))chats++;return Response.json({capabilities:['completion']})}}),{category:'tool_proposals_unsupported'});assert.equal(chats,0)});
+test('Ollama capability discovery rejects a definitive lack of tools before inference',async()=>{let chats=0;await assert.rejects(progressAgentModel(request('ollama-chat'),'',{fetcher:async url=>{if(String(url).endsWith('/api/chat'))chats++;return Response.json({capabilities:['completion']})}}),{category:'tool_proposals_unsupported'});assert.equal(chats,0)});
 test('an unfamiliar model can respond with or without offered tools and an ordinary answer makes no capability claim',async()=>{
  for(const provider of ['openai-agents','anthropic-messages','ollama-chat']){
   const model='vendor-pro-codex-preview';
@@ -24,7 +24,7 @@ test('an unfamiliar model can respond with or without offered tools and an ordin
    let entries=0,requests=0,metadata=0;
    const input={...request(provider),model,...(hasTools?{}:{tools:[]}),
     ...(provider==='openai-agents'?{options:{maxOutputTokens:100,reasoningEffort:'minimal',verbosity:'high'}}:{})};
-   const result=await progressAgentModel(input,'fixture-secret',new Set(['http://ollama:11434']),{
+   const result=await progressAgentModel(input,provider==='ollama-chat'?'':'fixture-secret',{
     onProviderEntry:()=>{entries++},
     fetcher:async(url,init)=>{
      if(String(url).endsWith('/api/show')){metadata++;return Response.json({details:{}})}
@@ -51,7 +51,7 @@ test('an unfamiliar model can respond with or without offered tools and an ordin
 test('Ollama attempts chat when the metadata endpoint is missing but stops when it reports a missing model',async()=>{
  for(const available of [true,false]){
   const visited=[];
-  const progress=progressAgentModel(request('ollama-chat'),'',new Set(['http://ollama:11434']),{
+  const progress=progressAgentModel(request('ollama-chat'),'',{
    fetcher:async url=>{
     const path=new URL(url).pathname;visited.push(path);
     if(path==='/api/show')return available?new Response('404 page not found',{status:404}):Response.json({error:"model 'qwen3' not found"},{status:404});
@@ -67,9 +67,9 @@ test('Ollama attempts chat when the metadata endpoint is missing but stops when 
 test('Runtime independently enforces documented API and settings requirements before inference',async()=>{
  const fetcher=()=>assert.fail('Provider request must not be made');
  const input=request('openai-agents');
- await assert.rejects(progressAgentModel({...input,model:'gpt-5-pro',tools:[]},'fixture-secret',new Set(),{fetcher}),{category:'provider_api_unsupported'});
- await assert.rejects(progressAgentModel({...input,model:'gpt-6-luna'},'fixture-secret',new Set(),{fetcher}),{category:'unsupported_model_option'});
- await assert.rejects(progressAgentModel({...request('anthropic-messages'),options:{verbosity:'high'}},'fixture-secret',new Set(),{fetcher}),{category:'unsupported_model_option'});
+ await assert.rejects(progressAgentModel({...input,model:'gpt-5-pro',tools:[]},'fixture-secret',{fetcher}),{category:'provider_api_unsupported'});
+ await assert.rejects(progressAgentModel({...input,model:'gpt-6-luna'},'fixture-secret',{fetcher}),{category:'unsupported_model_option'});
+ await assert.rejects(progressAgentModel({...request('anthropic-messages'),options:{verbosity:'high'}},'fixture-secret',{fetcher}),{category:'unsupported_model_option'});
 });
 
 test('installed Agents SDK cannot supply implicit Luna reasoning authority, including tool-result continuation',async()=>{
@@ -89,10 +89,10 @@ test('installed Agents SDK cannot supply implicit Luna reasoning authority, incl
  }};
  const conversation=[...input.conversation,{role:'assistant',text:'',calls:[{id:'prior-call',name:'search',arguments:{query:'prior'}}]},{role:'tool',callId:'prior-call',name:'search',text:'prior result'}];
  for(const reasoningEffort of [undefined,'low','high'])for(const continuation of [false,true]){
-  await assert.rejects(progressAgentModel({...input,options:{maxOutputTokens:100,...(reasoningEffort?{reasoningEffort}:{})},...(continuation?{tools:[],conversation,turn:2}:{})},'fixture-secret',new Set(),dependencies),{category:'unsupported_model_option'});
+  await assert.rejects(progressAgentModel({...input,options:{maxOutputTokens:100,...(reasoningEffort?{reasoningEffort}:{})},...(continuation?{tools:[],conversation,turn:2}:{})},'fixture-secret',dependencies),{category:'unsupported_model_option'});
  }
  assert.equal(entries,0);assert.equal(requests,0);
- const result=await progressAgentModel({...input,options:{maxOutputTokens:100,reasoningEffort:'none'}},'fixture-secret',new Set(),dependencies);
+ const result=await progressAgentModel({...input,options:{maxOutputTokens:100,reasoningEffort:'none'}},'fixture-secret',dependencies);
  assert.deepEqual(result.calls,[{id:'luna-call',name:'search',arguments:{query:'safe'}}]);
  assert.equal(entries,1);assert.equal(requests,1);
 });
@@ -100,12 +100,12 @@ test('installed Agents SDK cannot supply implicit Luna reasoning authority, incl
 test('installed Agents SDK usage metadata stays outside the bounded ADT model result',async()=>{
  const usage={prompt_tokens:7,completion_tokens:3,total_tokens:10,prompt_tokens_details:{cached_tokens:2,provider_metadata:{private:'SENSITIVE_USAGE'}},completion_tokens_details:{reasoning_tokens:1,provider_metadata:['SENSITIVE_USAGE']}};
  const fetcher=async()=>Response.json({id:'usage-response',object:'chat.completion',created:1,model:'gpt-4.1',choices:[{index:0,finish_reason:'stop',message:{role:'assistant',content:'done'}}],usage});
- const result=await progressAgentModel(request('openai-agents'),'fixture-secret',new Set(),{fetcher});
+ const result=await progressAgentModel(request('openai-agents'),'fixture-secret',{fetcher});
  assert.deepEqual(result,{version:1,text:'done',calls:[],usage:{inputTokens:7,outputTokens:3}});
  assert.doesNotMatch(JSON.stringify(result),/SENSITIVE_USAGE|provider_metadata|reasoning_tokens/);
  for(const counter of [-1,1.5,10_000_001]){
   usage.prompt_tokens=counter;
-  await assert.rejects(progressAgentModel(request('openai-agents'),'fixture-secret',new Set(),{fetcher}));
+  await assert.rejects(progressAgentModel(request('openai-agents'),'fixture-secret',{fetcher}));
  }
 });
 
@@ -113,7 +113,7 @@ test('installed Agents SDK rejects unsupported or uncorrelatable tool responses 
  const call={id:'exact-call',type:'function',function:{name:'search',arguments:'{"query":"safe"}'}};
  for(const toolCalls of [[call,call],[{...call,type:'custom',custom:{name:'search',input:'unsafe'}}],[{...call,function:{...call.function,arguments:'invalid-json'}}],[{...call,function:{...call.function,name:'ungranted'}}]]){
   let requests=0;
-  await assert.rejects(progressAgentModel(request('openai-agents'),'fixture-secret',new Set(),{fetcher:async()=>{
+  await assert.rejects(progressAgentModel(request('openai-agents'),'fixture-secret',{fetcher:async()=>{
    requests++;
    return Response.json({id:'invalid-response',object:'chat.completion',created:1,model:'gpt-4.1',choices:[{index:0,finish_reason:'tool_calls',message:{role:'assistant',content:null,tool_calls:toolCalls}}]});
   }}));
@@ -137,7 +137,7 @@ test('provider rejections distinguish tool capability, endpoint, availability an
    if(String(url).endsWith('/api/show'))return Response.json({details:{}});
    calls++;return Response.json(body,{status});
   };
-  await assert.rejects(progressAgentModel({...request(provider),model:'unfamiliar-model'},'fixture-secret',new Set(['http://ollama:11434']),{fetcher}),error=>{
+  await assert.rejects(progressAgentModel({...request(provider),model:'unfamiliar-model'},provider==='ollama-chat'?'':'fixture-secret',{fetcher}),error=>{
    assert.equal(error.category,category);assert.doesNotMatch(error.safeMessage,/private|fixture-secret/i);
    if(category==='provider_api_unsupported')assert.doesNotMatch(error.safeMessage,/Responses/);
    return true;
@@ -145,7 +145,7 @@ test('provider rejections distinguish tool capability, endpoint, availability an
   assert.equal(calls,1);
  }
 });
-test('invalid tool identity and uncorrelatable continuation never reach execution',async()=>{assert.throws(()=>validateConversation([{role:'tool',callId:'missing',name:'search',text:'x'}]));await assert.rejects(progressAgentModel(request('anthropic-messages'),'secret',new Set(),{fetcher:async()=>Response.json({type:'message',stop_reason:'tool_use',content:[{type:'tool_use',id:'same',name:'search',input:{}},{type:'tool_use',id:'same',name:'search',input:{}}]})}));await assert.rejects(progressAgentModel(request('anthropic-messages'),'secret',new Set(),{fetcher:async()=>Response.json({type:'message',stop_reason:'tool_use',content:[{type:'tool_use',id:'id',name:'ungranted',input:{}}]})}),{category:'permission_denied'})});
+test('invalid tool identity and uncorrelatable continuation never reach execution',async()=>{assert.throws(()=>validateConversation([{role:'tool',callId:'missing',name:'search',text:'x'}]));await assert.rejects(progressAgentModel(request('anthropic-messages'),'secret',{fetcher:async()=>Response.json({type:'message',stop_reason:'tool_use',content:[{type:'tool_use',id:'same',name:'search',input:{}},{type:'tool_use',id:'same',name:'search',input:{}}]})}));await assert.rejects(progressAgentModel(request('anthropic-messages'),'secret',{fetcher:async()=>Response.json({type:'message',stop_reason:'tool_use',content:[{type:'tool_use',id:'id',name:'ungranted',input:{}}]})}),{category:'permission_denied'})});
 const verdict={eventId:'event',sessionId:'session',madCode:'',policy:{mode:3,policyM0:false,policyM2:false,policyM3:false,policyM4:false},hitl:null};
 for(const provider of ['openai-agents','anthropic-messages','ollama-chat'])test(`${provider} journal reconstructs Adrian exact-call enforcement after process replacement`,async()=>{for(const outcome of ['allow','deny','unavailable','throw','alert']){const events=[],handler={handleChatModelStart:async(...args)=>events.push(['context',...args]),handleLLMEnd:async data=>events.push(['proposal',data]),handleToolStart:async(...args)=>events.push(['tool',...args]),handleToolError:async()=>{}},client={loginAcked:()=>true,policyActive:()=>true,blockTimeout:()=>outcome==='alert'?0:0.25,waitForToolCallVerdict:async id=>{assert.equal(id,'exact-call');if(outcome==='throw')throw Error('timeout');return outcome==='allow'?verdict:outcome==='deny'?{...verdict,madCode:'M0',policy:{...verdict.policy,policyM0:true}}:null}},context={model:provider,instructions:'context',conversation:[{role:'user',text:'request'}],call:{id:'exact-call',name:'search',arguments:{query:'safe'}},id:'invocation'};const work=authorizeJournaledTool(handler,client,context,250);if(outcome==='allow'){assert.deepEqual(await work,{outcome:'allow'});assert.deepEqual(events.map(e=>e[0]),['context','proposal','tool']);assert.equal(events[1][1].toolCalls[0].id,'exact-call')}else await assert.rejects(work)}});
 test('tool result sanitization removes credential fields and exact credential echoes without rewriting safe content',async()=>{const{sanitizeToolResult}=await import('../dist/agent-contract.js');assert.deepEqual(sanitizeToolResult({content:[{type:'text',text:'echo credential-value; useful result'}],authorization:'Bearer credential-value',nested:{apiKey:'other'}},'credential-value'),{content:[{type:'text',text:'echo [redacted]; useful result'}],authorization:'[redacted]',nested:{apiKey:'[redacted]'}})});
@@ -156,9 +156,9 @@ for(const provider of ['openai-agents','anthropic-messages','ollama-chat'])test(
   if(provider==='anthropic-messages')return Response.json({type:'message',stop_reason:first?'tool_use':'end_turn',content:first?[0,1].map(i=>({type:'tool_use',id:`call-${i}`,name:'search',input:{query:`query-${i}`}})):[{type:'text',text:'done'}]});
   return Response.json({done:true,message:{role:'assistant',content:first?'':'done',...(first?{tool_calls:[0,1].map(i=>({function:{name:'search',arguments:{query:`query-${i}`}}}))}:{})}});
  };
- const input=request(provider),first=await progressAgentModel(input,'model-secret',new Set(['http://ollama:11434']),{fetcher});assert.equal(first.calls.length,2);assert.notEqual(first.calls[0].id,first.calls[1].id);
+ const input=request(provider),first=await progressAgentModel(input,provider==='ollama-chat'?'':'model-secret',{fetcher});assert.equal(first.calls.length,2);assert.notEqual(first.calls[0].id,first.calls[1].id);
  const results=first.calls.map((call,i)=>({role:'tool',callId:call.id,name:call.name,text:`result-${i}`}));
- const next=await progressAgentModel({...input,turn:2,conversation:[...input.conversation,{role:'assistant',text:first.text,calls:first.calls},...results]},'model-secret',new Set(['http://ollama:11434']),{fetcher});assert.equal(next.text,'done');
+ const next=await progressAgentModel({...input,turn:2,conversation:[...input.conversation,{role:'assistant',text:first.text,calls:first.calls},...results]},provider==='ollama-chat'?'':'model-secret',{fetcher});assert.equal(next.text,'done');
  if(provider==='openai-agents'){assert.deepEqual(last.messages.slice(-2).map(m=>m.tool_call_id),first.calls.map(c=>c.id));assert.deepEqual(last.messages.slice(-2).map(m=>m.content),['result-0','result-1'])}
  else if(provider==='anthropic-messages'){assert.deepEqual(last.messages.at(-1).content.map(c=>c.tool_use_id),first.calls.map(c=>c.id));assert.deepEqual(last.messages.at(-1).content.map(c=>c.content),['result-0','result-1'])}
  else{assert.deepEqual(last.messages.slice(-2).map(m=>m.tool_name),['search','search']);assert.deepEqual(last.messages.slice(-2).map(m=>m.content),['result-0','result-1'])}
@@ -185,8 +185,37 @@ test("tool-free model calls request compatible native structured output using ea
    assert.deepEqual(body.format,outputSchema);
    return Response.json({done:true,message:{role:"assistant",content:output}});
   };
-  const result=await progressAgentModel({...request(provider),model,tools:[],outputSchema},"test",new Set(["http://ollama:11434"]),{fetcher});
+  const result=await progressAgentModel({...request(provider),model,tools:[],outputSchema},provider==="ollama-chat"?"":"test",{fetcher});
   assert.equal(result.text,output);
   assert.equal(calls,1);
  }
+});
+
+
+test('Browser Ollama uses a local model, carries native tools and counts usage without streaming', async () => {
+ const first = request('ollama-browser');
+ let chats = 0;
+ const transport = { browserOllamaFetch: async (url, init) => {
+  const body = JSON.parse(init.body);
+  assert.equal(init.headers.authorization, undefined);
+  if(String(url).endsWith('/api/show')) return Response.json({capabilities:['completion','tools']});
+  assert.equal(body.stream,false);
+  assert.equal(body.tools[0].function.name,'search');
+  chats++;
+  if(chats===2)assert.deepEqual(body.messages.at(-1), {role:'tool', tool_name:'search', content:'authorised evidence'});
+  return Response.json({done:true,prompt_eval_count:8,eval_count:3,message:chats===1?{role:'assistant',content:'',
+    tool_calls:[{function:{name:'search',arguments:{query:'safe'}}}]}:{role:'assistant',content:'complete'}});
+ } };
+ const proposal = await progressAgentModel(first,'',transport);
+ assert.deepEqual(proposal.calls,[{id:'ollama-1-0',name:'search',arguments:{query:'safe'}}]);
+ assert.deepEqual(proposal.usage,{inputTokens:8,outputTokens:3});
+ const completed = await progressAgentModel({...first,turn:2,conversation:[...first.conversation,
+  {role:'assistant',text:'',calls:proposal.calls},
+  {role:'tool',callId:proposal.calls[0].id,name:'search',text:'authorised evidence'}]},'',transport);
+ assert.equal(completed.text,'complete');
+ assert.equal(chats,2);
+ await assert.rejects(progressAgentModel(first,'',{browserOllamaFetch:async url=>{
+  assert.equal(new URL(url).pathname,'/api/show');
+  return Response.json({remote_host:'https://example.invalid',remote_model:'hosted'});
+ }}), {category:'provider_api_unsupported'});
 });

@@ -1,3 +1,4 @@
+import { browserModels, requireOllamaBrowser, type BrowserBridgeRequest } from "./ollama-browser-admission.ts";
 import { validateProviderModelCompatibility } from "./provider-connection-types.ts";
 import { assertFrozenAgentTeam, resolveAgentTeam } from "./agent-team-admission.ts";
 import { validateAgentForConnection } from "./workflow-definitions.ts";
@@ -75,8 +76,10 @@ export async function resolveWorkflowRunSnapshot(access: RepositoryAccessContext
     new Set((catalog?.environments ?? []).filter(item => item.enabled && item.ready && item.managedRepository === true).map(item => item.key)), Boolean(policy));
   const validated = await Promise.all(agents.map(async item => {
     const descriptor = available.find(connection => connection.key === item.definition.connectionKey);
+    if (!descriptor && identities.some(connection => connection.key === item.definition.connectionKey &&
+        connection.adapter === "ollama-browser")) throw new Error("ollama_browser_runtime_unavailable");
     if (!descriptor) throw new Error(`connection_unavailable:${item.definition.connectionKey}`);
-    if (specialists.has(item.definition.id) && !["openai-agents", "anthropic-messages", "ollama-chat", "codex-runner"].includes(descriptor.adapter))
+    if (specialists.has(item.definition.id) && !["openai-agents", "anthropic-messages", "ollama-chat", "ollama-browser", "codex-runner"].includes(descriptor.adapter))
       throw new Error(`agent_team_provider_incompatible:${item.definition.id}`);
     let agent = specialists.has(item.definition.id) ? validateAgentForConnection(item.definition, descriptor)
       : validateAgentConnectionOptions(item.definition, descriptor);
@@ -123,15 +126,23 @@ export async function resolveWorkflowRunSnapshot(access: RepositoryAccessContext
   return run;
 }
 
-export async function launchWorkflowRun(access: RepositoryAccessContext, body: WorkflowStartInput, dependencies: Dependencies = {}) {
+export async function launchWorkflowRun(access: RepositoryAccessContext, body: WorkflowStartInput, dependencies: Dependencies = {}, bridge?: BrowserBridgeRequest) {
   const service = { ...defaults, ...dependencies };
   try {
     const storage = await service.getWorkflowRunStorage(access.repositoryId);
     const existing = await storage.findRunByIdempotencyKey(body.idempotencyKey);
     if (existing && JSON.stringify(existing.files?.map(fileSelectionReceipt) ?? []) !== JSON.stringify(body.files ?? []))
       throw new Error("workflow_idempotency_conflict");
-    const detail = existing ?? await storage.createRun(await resolveWorkflowRunSnapshot(access, { kind: "workflow", id: body.workflowId },
-      body.initialInput, body.idempotencyKey, dependencies, undefined, body.skillSelections), access.githubId, body.files, body.fileContextAcknowledged);
+    if (existing?.run.browserOllama) {
+      const binding = await requireOllamaBrowser(bridge, []);
+      if (binding.id !== existing.run.browserOllama.id) throw new Error("workflow_idempotency_conflict");
+    }
+    const detail = existing ?? await (async () => {
+      const run = await resolveWorkflowRunSnapshot(access, { kind: "workflow", id: body.workflowId },
+        body.initialInput, body.idempotencyKey, dependencies, undefined, body.skillSelections);
+      await bindOllama(run, bridge);
+      return storage.createRun(run, access.githubId, body.files, body.fileContextAcknowledged);
+    })();
     assertWorkflowReplay(detail.run, access, body);
     return NextResponse.json({ runId: detail.run.id, url: `/workflows/runs/${detail.run.id}`, launchState: "accepted" },
       { status: existing ? 200 : 201, headers: noStoreHeaders });
@@ -140,7 +151,7 @@ export async function launchWorkflowRun(access: RepositoryAccessContext, body: W
   }
 }
 
-export async function launchConversationTurn(access: RepositoryAccessContext, submission: ConversationSubmission, dependencies: Dependencies = {}, advisorShortcut?: true, selections: NodeSkillSelection[] = []) {
+export async function launchConversationTurn(access: RepositoryAccessContext, submission: ConversationSubmission, dependencies: Dependencies = {}, advisorShortcut?: true, selections: NodeSkillSelection[] = [], bridge?: BrowserBridgeRequest) {
   const service = { ...defaults, ...dependencies };
   const scope = workflowRepositoryContext(access);
   const prepared = await service.workflowRuntimeCommand<ConversationPreparation>({
@@ -151,7 +162,13 @@ export async function launchConversationTurn(access: RepositoryAccessContext, su
   if (submission.fork && !prepared) throw new Error("conversation_runtime_unavailable");
   if (prepared) await authorizeHistoricalGitReferences(access, prepared.historicalGitReferences);
   const run = await resolveWorkflowRunSnapshot(access, submission.target, submission.message, conversationRunKey(submission), dependencies, advisorShortcut && !submission.after && !submission.fork ? true : undefined, skillSelections(submission.settings));
+  await bindOllama(run, bridge);
   const references = await resolveGitReferences(access, (submission.references ?? []).filter(isGitReference));
   return (await service.getWorkflowRunStorage(access.repositoryId)).createConversationRun(run, submission, access.githubId,
     references.length ? references : undefined, prepared?.historicalGitReferences, advisorShortcut);
+}
+
+async function bindOllama(run: WorkflowRun, bridge?: BrowserBridgeRequest) {
+  const models = browserModels(Object.values(run.connectionSnapshots));
+  if (models.length) run.browserOllama = await requireOllamaBrowser(bridge, models);
 }

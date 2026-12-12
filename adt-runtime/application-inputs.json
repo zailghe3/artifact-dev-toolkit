@@ -70,6 +70,7 @@
   "lib/markdown-front-matter.ts",
   "lib/mcp-policy-authority.ts",
   "lib/mcp-tool-authority.ts",
+  "lib/ollama-browser-runtime.ts",
   "lib/openai-models.ts",
   "lib/openai-responses-adapter.ts",
   "lib/provider-authentication-lifecycle.ts",

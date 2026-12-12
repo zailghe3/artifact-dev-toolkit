@@ -153,11 +153,11 @@ test("Anthropic and Ollama receive typed images only with model support", async 
     payloads.push(JSON.parse(init.body));
     return Response.json({ type: "message", content: [{ type: "text", text: "An image." }], stop_reason: "end_turn" });
   }, images: [image] };
-  const result = await progressAgentModel({ ...base, provider: "anthropic-messages" }, "fixture", new Set(), anth);
+  const result = await progressAgentModel({ ...base, provider: "anthropic-messages" }, "fixture", anth);
   assert.equal(result.text, "An image.");
   assert.deepEqual(payloads[0].messages, [{ role: "user", content: [{ type: "text", text: "Describe it." },
     { type: "image", source: { type: "base64", media_type: "image/png", data: "AQID" } }] }]);
-  await assert.rejects(progressAgentModel({ ...base, model: "unverified", provider: "anthropic-messages" }, "fixture", new Set(), anth),
+  await assert.rejects(progressAgentModel({ ...base, model: "unverified", provider: "anthropic-messages" }, "fixture", anth),
     error => error.category === "provider_api_unsupported");
   assert.equal(payloads.length, 1);
 
@@ -169,10 +169,9 @@ test("Anthropic and Ollama receive typed images only with model support", async 
     return String(url).endsWith("/api/show") ? Response.json({ capabilities: available ? ["vision"] : ["completion"] }) :
       Response.json({ done: true, message: { content: "Found it." } });
   } };
-  const allowed = new Set(["http://ollama:11434"]);
-  assert.equal((await progressAgentModel(ollama, "", allowed, local)).text, "Found it.");
+  assert.equal((await progressAgentModel(ollama, "", local)).text, "Found it.");
   assert.deepEqual(calls[1][1].messages.at(-1), { role: "user", content: "Describe it.", images: ["AQID"] });
   available = false;
-  await assert.rejects(progressAgentModel(ollama, "", allowed, local), error => error.category === "provider_api_unsupported");
+  await assert.rejects(progressAgentModel(ollama, "", local), error => error.category === "provider_api_unsupported");
   assert.equal(calls.length, 3);
 });

@@ -1,6 +1,5 @@
 import { progressAgentModel } from "../adt-runtime/src/agent-models.ts";
 import type { ConversationSubmission } from "../adt-runtime/src/conversation-contract.ts";
-import { parseOllamaAllowedBaseUrls } from "../adt-runtime/src/ollama-configuration.ts";
 import type { PostgresWorkflowDatabase } from "../adt-runtime/src/workflow-database.ts";
 import { agentDigest } from "./agent-journal.ts";
 import type { D1ProviderCredentialVault } from "./provider-credential-vault.ts";
@@ -50,7 +49,7 @@ export async function summarizeConversation(
         conversation: [{ role: "user", text: input }], instructions, tools: [],
         options: { maxOutputTokens: Math.max(64, Math.min(750, Math.floor(limit / 3))) },
         configuration: resolved.providerConfiguration, timeoutMs,
-      }, resolved.credential ?? "", parseOllamaAllowedBaseUrls(env.ADT_RUNTIME_OLLAMA_ALLOWED_BASE_URLS), { fetcher, timeoutMs });
+      }, resolved.credential ?? "", { fetcher, timeoutMs });
       const text = result.text.trim();
       if (text && !text.includes("\0") && !result.calls.length && Buffer.byteLength(text) <= limit) summary = text;
     }

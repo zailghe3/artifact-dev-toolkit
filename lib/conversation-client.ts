@@ -1,3 +1,4 @@
+import { ollamaBridgeHeaders } from "./ollama-browser-client.ts";
 import { apiRequest } from "./api-request.ts";
 export { ApiRequestError as ConversationRequestError } from "./api-request.ts";
 import { conversationIdSchema, type ConversationTarget } from "../adt-runtime/src/conversation-contract.ts";
@@ -25,7 +26,7 @@ const launchSchema = z.object({ conversationId: conversationIdSchema, turnId: co
 
 export async function submitConversationTurn(submission: { conversationId: string; turnId: string }, fetcher?: typeof fetch, view: ConversationView = "/conversations") {
   const schema = launchSchema.refine(result => result.conversationId === submission.conversationId && result.turnId === submission.turnId);
-  return apiRequest(view === "/advisor" ? "/api/conversations?view=advisor" : "/api/conversations", jsonTurnRequest(submission), fetcher, { maxBytes: 4096, schema });
+  return apiRequest(view === "/advisor" ? "/api/conversations?view=advisor" : "/api/conversations", { ...jsonTurnRequest(submission), headers: { ...jsonTurnRequest(submission).headers, ...ollamaBridgeHeaders() } }, fetcher, { maxBytes: 4096, schema });
 }
 
 export const jsonTurnRequest = (body: unknown, method = "POST") =>

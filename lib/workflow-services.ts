@@ -67,6 +67,7 @@ export async function getWorkflowRunStorage(repositoryId:number){
     ...(requiresCodexIntegration(run,[...(files??[]),...(conversation?.files??[])])?{codexIntegrationVersion:CODEX_INTEGRATION_VERSION}:{}),
     ...(Object.values(run.agentSnapshots).some(agent=>agent.team||agent.planning)?{teamVersion:TEAM_EXECUTION_VERSION}:{}),
     ...(run.skillSnapshot ? { skillVersion: SKILL_EXECUTION_VERSION } : {}),
+    ...(run.browserOllama ? { browserOllamaVersion: 1 as const } : {}),
   snapshot:run as unknown as Record<string,unknown>,conversation,advisorShortcut,initiatorId,writing,implementation,verification,files,fileContextAcknowledged,gitReferences,historicalGitReferences,publicationAuthorities:await signManagedRepositoryAuthorities(run,env.SESSION_SECRET),
   ...(run.executionPlan && "planVersion" in run.executionPlan && (usesAdvisorBlocks(run.executionPlan) || run.semanticWorkflowSnapshot?.knowledgeQuery)
     ? { advisorVersion: ADVISOR_WORKFLOW_VERSION } : {}),

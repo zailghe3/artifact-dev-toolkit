@@ -1,3 +1,4 @@
+import { browserOllamaBinding } from "./ollama-browser-contract.ts";
 import { SKILL_EXECUTION_VERSION, skillInitialPolicyMessages } from "./skill-contract.ts";
 import { EVALUATOR_VERSION } from "./workflow-condition.ts";
 import { fileSelections } from "./file-contract.ts";
@@ -171,6 +172,10 @@ const runtimeControlOperationErrors = {
   vault_master_key_invalid: { status: 503, error: "The Runtime credential encryption key is invalid." },
   vault_secret_id_invalid: { status: 400, error: "The credential reference is invalid." },
   provider_configuration_invalid: { status: 422, error: "The provider configuration is invalid." },
+  ollama_browser_required: { status: 422, error: "Connect local Ollama in this tab before launching this Run." },
+  ollama_browser_model_unavailable: { status: 422, error: "The connected tab does not have the selected Ollama model. Load it in Ollama and reconnect." },
+  ollama_browser_relay_unavailable: { status: 503, error: "The local Ollama relay is unavailable or incompatible. Verify the Worker and Runtime versions." },
+  ollama_browser_runtime_unavailable: { status: 503, error: "Update ADT Runtime to use Browser Ollama." },
   ollama_configuration_invalid: { status: 422, error: "Ollama base URL or authentication mode is invalid." },
   definition_repository_unavailable: { status: 503, error: "The definition repository is temporarily unavailable." },
   invalid_managed_continuation: { status: 409, error: "The prior managed publication is unavailable for continuation." },
@@ -369,7 +374,7 @@ export const runtimeControlSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("runs.list"), repositoryId, limit: z.number().int().min(1).max(100), pendingCleanupActorId: githubUserIdSchema.optional() }).strict(),
   z.object({ operation: z.literal("runs.detail"), repositoryId, runId }).strict(),
   z.object({ operation: z.literal("runs.find"), repositoryId, key: z.string().min(1).max(128) }).strict(),
-  z.object({ operation: z.literal("runs.launch"), repositoryId, snapshot: z.record(z.string(), z.unknown()), implementation: implementationRequestSchema.optional(), advisorVersion: z.literal(1).optional(),
+  z.object({ operation: z.literal("runs.launch"), repositoryId, browserOllamaVersion: z.literal(1).optional(), snapshot: z.record(z.string(), z.unknown()), implementation: implementationRequestSchema.optional(), advisorVersion: z.literal(1).optional(),
     verification: verificationAdmissionSchema.optional(),
     conversation: conversationSubmissionSchema.optional(),
     advisorShortcut: z.literal(true).optional(),
@@ -414,7 +419,7 @@ export const runtimeControlSchema = z.discriminatedUnion("operation", [
     runId, actionId: workflowActionIdSchema,
     actor: z.object({ githubId: repositoryId, login: actor, sessionId: z.string().regex(/^[0-9a-f]{64}$/) }).strict() }).strict(),
   z.object({ operation: z.literal("runs.cancel"), repositoryId, runId }).strict(),
-  z.object({ operation: z.literal("runs.retry"), repositoryId, runId }).strict(),
+  z.object({ operation: z.literal("runs.retry"), repositoryId, runId, browserOllama: browserOllamaBinding.optional() }).strict(),
   z.object({ operation: z.literal("runs.approval"), repositoryId, runId, approvalRequestId: runId }).strict(),
   z.object({ operation: z.literal("runs.interaction"), repositoryId, scope: repositoryContextSchema, runId, requestId: interactionIdSchema,
     submission: z.object({ response: interactionResponseSchema, actor: z.object({ githubId: repositoryId, login: actor }).strict() }).strict().optional(),

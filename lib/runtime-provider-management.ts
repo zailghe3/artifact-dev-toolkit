@@ -52,7 +52,7 @@ export async function manageProviderConnection(
       const resolved = await resolveApiKeySnapshotCredential(connection.key, connection, vault);
       configured = true;
       // Ollama endpoints are commissioned explicitly. Listing only checks the optional credential.
-      if (type.authentication !== "optional-api-key") {
+      if (type.authentication !== "optional-api-key" && type.authentication !== "none") {
         await models.validateForPolicy(type, resolved.credential, resolved.defaultModel, resolved.providerConfiguration);
       }
       return { configured, enabled: true };

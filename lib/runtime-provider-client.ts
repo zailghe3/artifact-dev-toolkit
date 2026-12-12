@@ -84,9 +84,13 @@ export function runtimeProviderConnectionStore(
       if (key !== snapshot.key) throw new Error("connection_unavailable");
       return client.snapshot(snapshot);
     },
-    async testConnection(key: string): Promise<ConnectionTestResult> {
+    async testConnection(key: string, testBrowser?: (model: string) => Promise<void>): Promise<ConnectionTestResult> {
       const value = await git.getConnection(key);
       if (!value) return { ok: false, category: "connection_unavailable", safeMessage: "Connection is not configured." };
+      if (value.definition.runtime === "ollama-browser" && testBrowser && value.definition.model) {
+        await testBrowser(value.definition.model);
+        return { ok: true, outputText: "The selected model is available in this tab." };
+      }
       return client.test(providerConnectionDescriptor(value, false));
     },
   };

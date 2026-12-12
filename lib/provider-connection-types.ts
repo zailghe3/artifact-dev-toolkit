@@ -1,15 +1,15 @@
 import {parseOllamaConfiguration} from "../adt-runtime/src/ollama-configuration.ts";
 import {openAIModelCompatibilityIssue} from "../adt-runtime/src/openai-model-policy.ts";
-export const PROVIDER_CONNECTION_TYPE_IDS=["openai-responses","openai-agents","anthropic-messages","work-iq-rest","ollama-chat"] as const;
+export const PROVIDER_CONNECTION_TYPE_IDS=["openai-responses","openai-agents","anthropic-messages","work-iq-rest","ollama-chat","ollama-browser"] as const;
 export type ProviderConnectionTypeId=typeof PROVIDER_CONNECTION_TYPE_IDS[number];
-export type ProviderAuthenticationKind="api-key"|"delegated-oauth"|"optional-api-key";
+export type ProviderAuthenticationKind="api-key"|"delegated-oauth"|"optional-api-key"|"none";
 export type ProviderExecutionPath="direct"|"adt-runtime";
 export type ProviderAgentSettingsFamily="none"|"openai-model"|"anthropic-messages"|"work-iq-rest"|"ollama-chat";
 export type ProviderSafeConfiguration=Readonly<Record<string,string>>;
 export type ProviderSafeConfigurationPolicy={forExecution:boolean;parse(value:unknown):ProviderSafeConfiguration|undefined};
 export type ProviderConnectionTypePolicy={
  id:string;provider:string;label:string;catalogueLabel:string;endpoint?:string;
- authentication:ProviderAuthenticationKind;model:{required:boolean;discovery:boolean;location?:"control-plane"|"adt-runtime";discoveryGuidance?:string};
+ authentication:ProviderAuthenticationKind;model:{required:boolean;discovery:boolean;location?:"control-plane"|"adt-runtime"|"browser";discoveryGuidance?:string};
  capabilities:{asynchronous:boolean;cancellation:boolean;agentTools?:boolean;runtimeSecurity?:boolean;embeddings?:boolean};execution:ProviderExecutionPath;
  agentSettings:ProviderAgentSettingsFamily;safeConfiguration:ProviderSafeConfigurationPolicy;
 };
@@ -31,7 +31,8 @@ const types:Record<ProviderConnectionTypeId,ProviderConnectionType>={
  "openai-agents":{id:"openai-agents",provider:"openai",label:"OpenAI Agents (ADT Runtime)",catalogueLabel:"OpenAI Agents / ADT Runtime",endpoint:"https://api.openai.com/v1",authentication:"api-key",model:openAIModel,capabilities:{asynchronous:false,cancellation:false,agentTools:true,runtimeSecurity:true,embeddings:true},execution:"adt-runtime",agentSettings:"openai-model",safeConfiguration:noSafeConfiguration},
  "anthropic-messages":{id:"anthropic-messages",provider:"anthropic",label:"Anthropic",catalogueLabel:"Anthropic",endpoint:"https://api.anthropic.com",authentication:"api-key",model:anthropicModel,capabilities:{asynchronous:false,cancellation:false,agentTools:true,runtimeSecurity:true},execution:"adt-runtime",agentSettings:"anthropic-messages",safeConfiguration:anthropicSafeConfiguration},
  "work-iq-rest":{id:"work-iq-rest",provider:"microsoft-work-iq",label:"Microsoft Work IQ",catalogueLabel:"Microsoft Work IQ",endpoint:"https://workiq.svc.cloud.microsoft",authentication:"delegated-oauth",model:{required:false,discovery:false},capabilities:{asynchronous:false,cancellation:false},execution:"adt-runtime",agentSettings:"work-iq-rest",safeConfiguration:workIqSafeConfiguration},
- "ollama-chat":{id:"ollama-chat",provider:"ollama",label:"Ollama (ADT Runtime)",catalogueLabel:"Ollama (ADT Runtime)",authentication:"optional-api-key",model:{required:true,discovery:true,location:"adt-runtime",discoveryGuidance:"Load models from the operator-approved Ollama endpoint. Tool support is checked separately when tools are offered."},capabilities:{asynchronous:false,cancellation:false,agentTools:true,runtimeSecurity:true,embeddings:true},execution:"adt-runtime",agentSettings:"ollama-chat",safeConfiguration:ollamaSafeConfiguration},
+ "ollama-chat":{id:"ollama-chat",provider:"ollama",label:"Ollama — Direct",catalogueLabel:"Ollama — Direct",authentication:"optional-api-key",model:{required:true,discovery:true,location:"adt-runtime",discoveryGuidance:"Load models from the configured Ollama endpoint. Tool support is checked separately when tools are offered."},capabilities:{asynchronous:false,cancellation:false,agentTools:true,runtimeSecurity:true,embeddings:true},execution:"adt-runtime",agentSettings:"ollama-chat",safeConfiguration:ollamaSafeConfiguration},
+ "ollama-browser":{id:"ollama-browser",provider:"ollama",label:"Ollama — Browser (local computer)",catalogueLabel:"Ollama — Browser (local computer)",authentication:"none",model:{required:true,discovery:true,location:"browser",discoveryGuidance:"Connect local Ollama in this tab to load its models."},capabilities:{asynchronous:false,cancellation:false,agentTools:true,runtimeSecurity:true},execution:"adt-runtime",agentSettings:"ollama-chat",safeConfiguration:noSafeConfiguration},
 };
 
 export function getProviderConnectionType(value:string):ProviderConnectionType|undefined{return Object.hasOwn(types,value)?types[value as ProviderConnectionTypeId]:undefined}
@@ -50,7 +51,7 @@ export function supportsAgentSkills(adapter: string | undefined) {
   return adapter === "codex-runner" || adapter !== undefined && supportsAgentTools(getProviderConnectionType(adapter));
 }
 export function usesJournaledAgentProgression(adapter:string,agent:{tools?:readonly unknown[];skills?:readonly unknown[];securityProfileId?:string;team?:unknown;planning?:boolean},blockVersion?:number,readOnly=false){
-  return supportsAgentTools(getProviderConnectionType(adapter))&&Boolean(agent.tools?.length||agent.skills?.length||agent.securityProfileId||agent.team||agent.planning||blockVersion===4||blockVersion===5||readOnly);
+  return adapter==="ollama-browser"||supportsAgentTools(getProviderConnectionType(adapter))&&Boolean(agent.tools?.length||agent.skills?.length||agent.securityProfileId||agent.team||agent.planning||blockVersion===4||blockVersion===5||readOnly);
 }
 export function validateProviderModelCompatibility(adapter:string,model:string|undefined,options:unknown,journaled:boolean,hasTools:boolean){
   if(!model||(adapter!=="openai-agents"&&adapter!=="openai-responses"))return;
@@ -60,6 +61,6 @@ export function validateProviderModelCompatibility(adapter:string,model:string|u
 export function normalizeConnectionModel(policy:Pick<ProviderConnectionTypePolicy,"model">,model?:string){const value=model?.trim();if(policy.model.required&&!value)throw new Error("model_required");return policy.model.required&&value?{model:value}:{};}
 export function connectionRequestModel(policy:Pick<ProviderConnectionTypePolicy,"model">,model:string){return normalizeConnectionModel(policy,model)}
 
-export function providerRequiresCredential(policy:ProviderConnectionTypePolicy,configuration?:unknown){return policy.authentication!=="optional-api-key"||parseOllamaConfiguration(configuration).authMode==="bearer"}
+export function providerRequiresCredential(policy:ProviderConnectionTypePolicy,configuration?:unknown){return policy.authentication!=="none"&&(policy.authentication!=="optional-api-key"||parseOllamaConfiguration(configuration).authMode==="bearer")}
 export function assertProviderCredentialContract(policy:ProviderConnectionTypePolicy,configuration:unknown,credential:unknown){const required=providerRequiresCredential(policy,configuration);if(required&&!credential)throw new Error("credential_required");if(!required&&credential!==undefined)throw new Error("credential_source_invalid")}
 export function assertProviderConfigurationMutable(policy:ProviderConnectionTypePolicy,current:unknown,next:unknown){if(policy.authentication==="optional-api-key"&&JSON.stringify(parseOllamaConfiguration(current))!==JSON.stringify(parseOllamaConfiguration(next)))throw new Error("connection_configuration_immutable")}

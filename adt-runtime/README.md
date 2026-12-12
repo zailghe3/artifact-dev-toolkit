@@ -57,7 +57,7 @@ Private provider/tool services are configured according to their owning connecti
 
 - public-provider credentials belong in the Runtime vault, not Runtime environment variables;
 - MCP destinations follow the Runtime network-safety policy;
-- private endpoints such as Ollama must be explicitly operator-approved;
+- Direct Ollama endpoints are selected through authorised ADT Connections;
 - Codex Runner uses its own shared secret and remains a separate execution boundary. Use the existing shared Swarm overlay or a configured HTTPS endpoint. [Runner connection setup](../docs/runtime-runner-swarm.md)
 - Security Profile services use non-secret Git configuration plus vault-backed credentials.
 
@@ -107,17 +107,21 @@ Runtime readiness observations use authorised, bounded reads. Run provider and t
 
 Runtime logs use bounded structured stage/result/correlation evidence. They must not include secret values, prompts, provider payloads, arbitrary external response bodies, or raw exception text.
 
-## Ollama/private provider endpoints
+## Ollama
 
-Ollama demonstrates the intended private-provider pattern:
+**Direct.** In ADT Connections, choose **Ollama — Direct** and enter the HTTP or HTTPS origin as reached from Runtime, for example `http://192.168.1.100:11434`. Load models, select the model, and save. Runtime allows RFC1918 LAN destinations and rejects loopback, link-local, metadata, special-purpose and unsafe DNS results. It pins validated DNS answers and rejects redirects. A bearer-authenticated endpoint change requires a key entered for that destination. Earlier Runs retain their frozen URL and credential reference.
 
-- Runtime, not the Cloudflare Worker, reaches the configured endpoint.
-- The operator explicitly allowlists acceptable endpoint origins.
-- Connection configuration records only safe endpoint/authentication identity; bearer values remain in the Runtime vault.
-- Model discovery and execution validate the same approved destination and do not silently redirect or fall back to a different execution path.
-- Local/private network access is an intentional Runtime capability, not a general browser/Worker capability.
+**Browser.** Start Ollama on the computer that opens ADT and load an installed model. Set `OLLAMA_ORIGINS` to the actual ADT HTTPS origin and restart Ollama. Keep Ollama on its default loopback listener and leave port 11434 closed to the LAN. If your loopback listener uses another port, configure that port in the tab. Set `OLLAMA_NO_CLOUD=1` if the Ollama installation exposes cloud features and must perform all inference locally. Use an installed local model for commissioning.
 
-Exact endpoint normalisation, allowlist limits, model APIs, and provider options remain authoritative in source/tests and connection UI.
+1. Open ADT over HTTPS in a current Chromium tab. Choose **Connect local Ollama** and grant Local Network Access when prompted. In managed browsers, policy can disable this access. Browser support varies. A failed fetch may hide whether the browser blocked the request or Ollama was unreachable.
+2. Create an **Ollama — Browser (local computer)** Connection. Pick a model from the local catalogue and select **Test local model**. Keep the tab open and the computer awake while running an Agent or Workflow through Conversations.
+3. For commissioning, run a text Agent and a tool-enabled Agent with a tool-capable local model. Confirm the result and the tool proposal in Run activity. Open a second tab and verify it cannot launch using the first tab's bridge. Reload the original tab and confirm it reattaches. Disconnect it before another model turn and observe **Waiting for local model** and timeout. Close the original tab after dispatch and confirm the Run records the uncertain outcome without repeating inference. Exercise cancellation during a model request and check that the Run cannot advance from a late response.
+
+Browser inference passes through ADT Runtime and the Cloudflare relay. The relay holds no conversation history. If the bridge disconnects before dispatch, Runtime waits up to 60 seconds within the Agent deadline. Once the browser accepts dispatch, loss of contact can leave the result uncertain. A completed model response can be retrieved again for the same Run and model turn for up to five minutes. Runtime acknowledges the response after committing it and any tool proposals to the Agent journal. The relay discards the response on acknowledgement or expiry. After a Runtime restart, the journal lets it retry acknowledgement and resume the committed turn. Cancellation requests an abort from the originating browser. Ollama may still complete an accepted request.
+
+**Deployment.** Deploy compatible Worker and Runtime versions. The Worker declares the SQLite-backed `OllamaBrowserRelay` export and `OLLAMA_BROWSER_RELAY` binding in Wrangler. Its first compatible deployment provisions the namespace. Runtime installs its browser binding schema alongside its regular PostgreSQL migrations. The relay reuses `ADT_RUNTIME_WORKER_URL` and the existing Runtime authentication secret. Rollout failures surface as unavailable or incompatible services. Browser mode has no alternate provider route.
+
+[Ollama environment setup](https://ollama.com/faq#how-do-i-configure-ollama-server) · [Chromium Local Network Access](https://developer.chrome.com/blog/local-network-access)
 
 ## Release identity
 

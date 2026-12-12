@@ -9,7 +9,6 @@ services:
       ADT_RUNTIME_DB_USER: adt_runtime
       # Set these when delegating permission recovery or allowing private Ollama endpoints.
       # ADT_PERMISSION_RECOVERY_ADMINISTRATORS: "REPOSITORY_ID:GITHUB_USER_ID"
-      # ADT_RUNTIME_OLLAMA_ALLOWED_BASE_URLS: "http://ollama:11434"
       ADT_RUNTIME_WORKER_URL: https://adt.pouchet.net
       CODEX_RUNNER_TRANSPORT: swarm-internal
       CODEX_RUNNER_BASE_URL: http://codex-runner-controller:8789

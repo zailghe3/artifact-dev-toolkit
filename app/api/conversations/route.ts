@@ -40,7 +40,7 @@ export async function POST(request: Request) {
   } catch (error) { return withApiMutationOutcome(workflowError(error), "rejected"); }
   try {
     const advisorShortcut = new URL(request.url).searchParams.get("view") === "advisor" ? true : undefined;
-    const launched = await launchConversationTurn(auth.access, input, undefined, advisorShortcut);
+    const launched = await launchConversationTurn(auth.access, input, undefined, advisorShortcut, [], { ...auth, request });
     return Response.json(launched, { status: launched.replay ? 200 : 201, headers: noStoreHeaders });
   } catch (error) {
     const response = workflowError(error);

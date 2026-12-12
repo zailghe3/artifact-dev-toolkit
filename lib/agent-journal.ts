@@ -1,3 +1,4 @@
+import { OLLAMA_BROWSER } from "../adt-runtime/src/ollama-browser-contract.ts";
 import { redactCredentialText } from "../adt-runtime/src/credential-redaction.ts";
 import { DELEGATION_TOOL, PLAN_TOOL, delegationProposalSchema } from "../adt-runtime/src/agent-team-contract.ts";
 import { delegationCatalogueSchema, delegationFileScope } from "./agent-delegation-scope.ts";
@@ -13,7 +14,7 @@ import {createHash} from "node:crypto";
 import type {WorkflowD1Database} from "./workflow-d1-storage.ts";
 import {journaledAgentFailureSchema,type JournaledAgentFailure} from "./workflow-agent-diagnostics.ts";
 import {AGENT_TOOL_EXECUTION_MS,AGENT_TOOL_RECOVERY_GRACE_MS,conversationSchema,type Conversation,type ToolProposal,redactToolData} from "../adt-runtime/src/agent-contract.ts";
-export type AgentContinuation={id:string;run_id:string;generation:number;node_id:string;activation_id:string;iteration:number;attempt:number;version:number;revision:number;state:"ready"|"model_running"|"tools"|"waiting"|"reconciliation"|"completed"|"failed"|"cancelled";provider:string;model:string;conversation_json:string;model_turns:number;tool_proposals:number;tool_executions:number;tool_result_bytes:number;tool_result_limit:number;tokens_used:number;active_ms:number;suspended_ms:number;waiting_started_at:number|null;operation_started_at:number|null;updated_at:number;failure_json:string|null;codex_turn_lost_at:number|null};
+export type AgentContinuation={id:string;run_id:string;generation:number;node_id:string;activation_id:string;iteration:number;attempt:number;version:number;revision:number;state:"ready"|"model_running"|"tools"|"waiting"|"reconciliation"|"completed"|"failed"|"cancelled";provider:string;model:string;conversation_json:string;model_turns:number;tool_proposals:number;tool_executions:number;tool_result_bytes:number;tool_result_limit:number;tokens_used:number;active_ms:number;suspended_ms:number;waiting_started_at:number|null;operation_started_at:number|null;browser_result_receipt?:string|null;updated_at:number;failure_json:string|null;codex_turn_lost_at:number|null};
 export type ToolInvocation={id:string;continuation_id:string;turn:number;ordinal:number;provider_call_id:string;tool_key:string;alias:string;frozen_json:string;arguments_json:string;target:string;fingerprint:string;state:"proposed"|"validated"|"waiting"|"eligible"|"admitted"|"completed"|"denied"|"unknown"|"cancelled";revision:number;security_json:string|null;result_json:string|null;result_bytes:number;completion_token:string|null;admission_id:string|null;admitted_at:number|null;execution_deadline_at:number|null;completed_at:number|null;created_at:number};
 export type ToolApproval={id:string;invocation_id:string;continuation_revision:number;status:"pending"|"approved"|"rejected"|"expired"|"cancelled";reviewers_json:string;expires_at:number;decided_at:number|null;decided_by:string|null;decided_by_id?:number|null;decision_id:string|null;created_at:number};
 type ContinuationIdentity={id:string;runId:string;generation:number;nodeId:string;activationId:string;iteration:number;attempt:number;provider:string;model:string;input:string;toolResultBytes?:number};
@@ -81,7 +82,7 @@ export class AgentJournal{
  }
  async transition(c:AgentContinuation,from:AgentContinuation["state"],to:AgentContinuation["state"],conversation?:Conversation,failure?:JournaledAgentFailure){if(conversation)conversationSchema.parse(conversation);return(await this.db.prepare(`UPDATE agent_continuations SET state=?,revision=revision+1,conversation_json=COALESCE(?,conversation_json),failure_json=COALESCE(?,failure_json),suspended_ms=suspended_ms+CASE WHEN ? NOT IN ('waiting','reconciliation') AND waiting_started_at IS NOT NULL THEN ${this.greatest}(0,?-waiting_started_at) ELSE 0 END,waiting_started_at=CASE WHEN ? IN ('waiting','reconciliation') THEN COALESCE(waiting_started_at,?) ELSE NULL END,updated_at=? WHERE id=? AND revision=? AND state=? AND ${active}`).bind(to,conversation?JSON.stringify(conversation):null,failure?JSON.stringify(journaledAgentFailureSchema.parse(failure)):null,to,this.now(),to,this.now(),this.now(),c.id,c.revision,from).run()).meta?.changes===1}
  async event(id:string,kind:string,invocationId?:string,evidence:unknown={},actor="adt"){await this.db.prepare("INSERT INTO agent_execution_events(continuation_id,invocation_id,kind,actor,evidence_json,created_at) VALUES(?,?,?,?,?,?)").bind(id,invocationId??null,kind,actor,JSON.stringify(redactToolData(evidence)),this.now()).run()}
- async claimModel(c:AgentContinuation,limit:number,activeMs:number){return(await this.db.prepare(`UPDATE agent_continuations SET state='model_running',model_turns=model_turns+1,revision=revision+1,operation_started_at=?,response_token=NULL,updated_at=? WHERE id=? AND revision=? AND state='ready' AND model_turns<? AND active_ms<? AND ${this.admissionActive}`).bind(this.now(),this.now(),c.id,c.revision,limit,activeMs).run()).meta?.changes===1}
+ async claimModel(c:AgentContinuation,limit:number,activeMs:number){return(await this.db.prepare(`UPDATE agent_continuations SET state='model_running',model_turns=model_turns+1,revision=revision+1,operation_started_at=?,response_token=NULL${this.db.dialect==="postgres"?",browser_result_receipt=NULL":""},updated_at=? WHERE id=? AND revision=? AND state='ready' AND model_turns<? AND active_ms<? AND ${this.admissionActive}`).bind(this.now(),this.now(),c.id,c.revision,limit,activeMs).run()).meta?.changes===1}
  async calls(id:string){return(await this.db.prepare("SELECT * FROM agent_tool_invocations WHERE continuation_id=? ORDER BY turn,ordinal").bind(id).all<ToolInvocation>()).results??[]}
  async call(id:string){return await this.db.prepare("SELECT * FROM agent_tool_invocations WHERE id=?").bind(id).first<ToolInvocation>()??undefined}
  async canDispatch(call:ToolInvocation){
@@ -113,18 +114,33 @@ export class AgentJournal{
    context:proposal.data.context?{status:"withheld",characters:proposal.data.context.length}:{status:"none"},files,
    origin:{activationId:scope.activation_id,nodeId:scope.node_id,iteration:scope.iteration,attempt:scope.attempt,invocationId:call.id}};
  }
- async persistResponse(c:AgentContinuation,text:string,calls:Array<{proposal:ToolProposal;key:string;frozen:unknown;target:string}>,proposalLimit:number,tokens=0,usageReported=false,loadedSkills?:SkillUsage[],codex?:CodexInvocationIdentity){
+ async persistResponse(c:AgentContinuation,text:string,calls:Array<{proposal:ToolProposal;key:string;frozen:unknown;target:string}>,proposalLimit:number,tokens=0,usageReported=false,loadedSkills?:SkillUsage[],codex?:CodexInvocationIdentity,browserReceipt?:string){
   const conversation=conversationSchema.parse([...JSON.parse(c.conversation_json),{role:"assistant",text,calls:calls.map(v=>v.proposal)}]);
   if(c.tool_proposals+calls.length>proposalLimit)throw Error("agent_tool_budget_exceeded");
+  const postgres=this.db.dialect==="postgres";
+  if(browserReceipt && (!postgres || c.provider!==OLLAMA_BROWSER))throw Error("unexpected_browser_result_receipt");
   const now=this.now(),responseToken=crypto.randomUUID(),newState=calls.length?"tools":"completed";
-  // Every insert is conditional on the same response revision. D1 batch is atomic.
+  const committed="EXISTS(SELECT 1 FROM agent_continuations WHERE id=? AND revision=? AND state=? AND response_token=?)";
+  const writer=[c.id,c.revision+1,newState,responseToken];
+  // Claim the committed revision first. Each insert belongs to the unique writer
+  // that won the compare-and-swap, even when readers share an Ollama receipt.
   const writes=await this.db.batch([
-   ...calls.map(({proposal,key,frozen,target},ordinal)=>{const id=agentDigest([c.id,c.model_turns,ordinal]),fingerprint=agentDigest({id,proposal,key,frozen,target,generation:c.generation});return this.db.prepare(`INSERT OR IGNORE INTO agent_tool_invocations(id,continuation_id,turn,ordinal,provider_call_id,tool_key,alias,frozen_json,arguments_json,target,fingerprint,state,created_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,'proposed',? WHERE EXISTS(SELECT 1 FROM agent_continuations WHERE id=? AND revision=? AND state='model_running' AND ${active})`).bind(id,c.id,c.model_turns,ordinal,proposal.id,key,proposal.name,canonicalAgentJson(frozen),canonicalAgentJson(proposal.arguments),target,fingerprint,now,c.id,c.revision)}),
-   ...calls.map((_,ordinal)=>this.db.prepare(`INSERT INTO agent_execution_events(continuation_id,invocation_id,kind,actor,evidence_json,created_at) SELECT ?,?,'proposed_call','adt',?,? WHERE EXISTS(SELECT 1 FROM agent_continuations WHERE id=? AND revision=? AND state='model_running' AND ${active})`).bind(c.id,agentDigest([c.id,c.model_turns,ordinal]),JSON.stringify(codex?{codex}:{}),now,c.id,c.revision)),
-   this.db.prepare(`UPDATE agent_continuations SET state=?,conversation_json=?,tool_proposals=tool_proposals+?,tokens_used=tokens_used+?${this.db.dialect==="postgres"?",usage_reports=usage_reports+?":""},active_ms=active_ms+${this.greatest}(0,?-operation_started_at),operation_started_at=NULL,response_token=?,revision=revision+1,updated_at=? WHERE id=? AND revision=? AND state='model_running' AND ${active}`).bind(newState,JSON.stringify(conversation),calls.length,tokens,...(this.db.dialect==="postgres"?[Number(usageReported)]:[]),now,responseToken,now,c.id,c.revision),
-   this.db.prepare("INSERT INTO agent_execution_events(continuation_id,kind,actor,evidence_json,created_at) SELECT ?,'model_response','adt',?,? WHERE EXISTS(SELECT 1 FROM agent_continuations WHERE id=? AND revision=? AND state=? AND response_token=?)").bind(c.id,JSON.stringify({responseToken,calls:calls.length,...(loadedSkills?.length?{loadedSkills}: {})}),now,c.id,c.revision+1,newState,responseToken)
+   this.db.prepare(`UPDATE agent_continuations SET state=?,conversation_json=?,tool_proposals=tool_proposals+?,tokens_used=tokens_used+?${postgres?",usage_reports=usage_reports+?,browser_result_receipt=?":""},active_ms=active_ms+${this.greatest}(0,?-operation_started_at),operation_started_at=NULL,response_token=?,revision=revision+1,updated_at=? WHERE id=? AND revision=? AND state='model_running' AND ${browserReceipt?this.admissionActive:active}`).bind(newState,JSON.stringify(conversation),calls.length,tokens,...(postgres?[Number(usageReported),browserReceipt??null]:[]),now,responseToken,now,c.id,c.revision),
+   ...calls.map(({proposal,key,frozen,target},ordinal)=>{const id=agentDigest([c.id,c.model_turns,ordinal]),fingerprint=agentDigest({id,proposal,key,frozen,target,generation:c.generation});return this.db.prepare(`INSERT OR IGNORE INTO agent_tool_invocations(id,continuation_id,turn,ordinal,provider_call_id,tool_key,alias,arguments_json,frozen_json,target,fingerprint,state,created_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,'proposed',? WHERE ${committed}`).bind(id,c.id,c.model_turns,ordinal,proposal.id,key,proposal.name,canonicalAgentJson(proposal.arguments),canonicalAgentJson(frozen),target,fingerprint,now,...writer)}),
+   ...calls.map((_,ordinal)=>this.db.prepare(`INSERT INTO agent_execution_events(continuation_id,invocation_id,kind,actor,evidence_json,created_at) SELECT ?,?,'proposed_call','adt',?,? WHERE ${committed}`).bind(c.id,agentDigest([c.id,c.model_turns,ordinal]),JSON.stringify(codex?{codex}:{}),now,...writer)),
+   this.db.prepare(`INSERT INTO agent_execution_events(continuation_id,kind,actor,evidence_json,created_at) SELECT ?,'model_response','adt',?,? WHERE ${committed}`).bind(c.id,JSON.stringify({responseToken,calls:calls.length,...(loadedSkills?.length?{loadedSkills}: {})}),now,...writer)
   ]);
-  return writes[calls.length*2].meta?.changes===1;
+  return writes[0].meta?.changes===1;
+ }
+ async pendingBrowserResult(id:string,generation:number) {
+  if(this.db.dialect!=="postgres")return;
+  return await this.db.prepare(`SELECT model_turns AS turn,browser_result_receipt AS receipt FROM agent_continuations
+   WHERE id=? AND generation=? AND provider=? AND response_token IS NOT NULL AND browser_result_receipt IS NOT NULL AND ${this.admissionActive}`)
+   .bind(id,generation,OLLAMA_BROWSER).first<{turn:number;receipt:string}>()??undefined;
+ }
+ async clearBrowserResult(id:string,generation:number,turn:number,receipt:string) {
+  await this.db.prepare(`UPDATE agent_continuations SET browser_result_receipt=NULL
+   WHERE id=? AND generation=? AND model_turns=? AND browser_result_receipt=?`).bind(id,generation,turn,receipt).run();
  }
  // Unadmitted state changes carry a revision, so stale authorisers cannot undo admission.
  async setCall(call:ToolInvocation,from:ToolInvocation["state"],to:ToolInvocation["state"],result?:unknown,security?:unknown){

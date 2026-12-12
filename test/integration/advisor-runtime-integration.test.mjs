@@ -8,7 +8,7 @@ const keys=generateKeyPairSync('rsa',{modulusLength:2048,publicKeyEncoding:{type
 for(const provider of ['openai-agents','anthropic-messages','ollama-chat'])test(`${provider}: Advisor resumes through ordinary Runtime with grounded native evidence and no external tool authority`,async t=>{
  let turns=0,runtime,remote;
  const start=async()=>{
-  runtime=await createRuntimeServer({host:'127.0.0.1',port:0,authSecret:auth,privateKeyPem:keys.privateKey,revision:'advisor-integration',logger:()=>{},ollamaAllowedBaseUrls:'http://ollama:11434',providerHttp:{fetcher:async(url,init)=>{
+  runtime=await createRuntimeServer({host:'127.0.0.1',port:0,authSecret:auth,privateKeyPem:keys.privateKey,revision:'advisor-integration',logger:()=>{},providerHttp:{fetcher:async(url,init)=>{
    const body=JSON.parse(init.body);if(String(url).endsWith('/api/show'))return Response.json({capabilities:['tools']});const first=++turns===1;
    if(!first){assert.match(JSON.stringify(body),/"?review/);assert.doesNotMatch(JSON.stringify(body),/SENSITIVE_STARTER|SENSITIVE_INPUT|SENSITIVE_OUTPUT|SENSITIVE_RAW_ERROR/)}
    const name='adt_workflow_read',args={workflowId:'review'},text='Review weaknesses are grounded in the recorded workflow revision.';

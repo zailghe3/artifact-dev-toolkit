@@ -1,3 +1,5 @@
+import { admitOllamaRelay, cancelOllamaRelay } from "./ollama-browser-runtime.ts";
+import { browserOllamaBinding } from "../adt-runtime/src/ollama-browser-contract.ts";
 import { TEAM_EXECUTION_VERSION } from "../adt-runtime/src/agent-team-contract.ts";
 import { assertFrozenAgentTeam } from "./agent-team-admission.ts";
 import {CodexRunnerWorkflowGateway,RunnerGatewayError} from "./codex-runner-workflow-gateway.ts";
@@ -9,7 +11,6 @@ import { EVALUATOR_VERSION, usesDeterministicConditions } from "../adt-runtime/s
 import { selectedAdvisorWorkflowId } from "../adt-runtime/src/operational-settings-contract.ts";
 import { fileSelectionReceipt } from "../adt-runtime/src/file-contract.ts";
 import { ollamaVisionAvailable } from "../adt-runtime/src/ollama.ts";
-import { parseOllamaAllowedBaseUrls } from "../adt-runtime/src/ollama-configuration.ts";
 import { freezeFileInputs, recordFileInputs, runFileDeliverables, runFileInputs } from "./file-execution.ts";
 import { freezeKnowledgeContext, workflowKnowledgeContext } from "./workflow-knowledge-context.ts";
 import { usesAdvisorBlocks, ADVISOR_WORKFLOW_VERSION } from "../adt-runtime/src/advisor-proposal-contract.ts";
@@ -463,6 +464,14 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
           run.workflowGeneration !== 1 || run.status !== "queued" || isLegacyRunReadOnly(run)) throw new Error("invalid_run_snapshot");
         if (Object.values(run.agentSnapshots).some(agent=>agent.team||agent.planning) &&
           command.teamVersion !== TEAM_EXECUTION_VERSION) throw new Error("agent_team_runtime_unavailable");
+        const localModels = [...new Set(Object.values(run.connectionSnapshots).filter(connection =>
+          connection.adapter === "ollama-browser").map(connection => connection.defaultModel!))].sort();
+        if (localModels.length) {
+          const binding = browserOllamaBinding.safeParse(run.browserOllama).data;
+          if (command.browserOllamaVersion !== 1 || !binding || binding.actorId !== command.initiatorId ||
+              binding.repositoryId !== command.repositoryId) throw new Error("ollama_browser_required");
+          await admitOllamaRelay(env, { binding, runId: run.id }, localModels);
+        } else if (run.browserOllama !== undefined) throw new Error("invalid_run_snapshot");
         assertFrozenAgentTeam(run);
         if (run.executionOverrides !== undefined) throw new Error("invalid_run_snapshot");
         if (run.skillSnapshot && command.skillVersion !== SKILL_EXECUTION_VERSION) throw new Error("skill_runtime_unavailable");
@@ -531,7 +540,6 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
           if (!frozen.visionChecks?.length) return;
           const resolve = createWorkflowExecutionConnectionResolver(env, vault);
           try {
-            const allowed = parseOllamaAllowedBaseUrls(env.ADT_RUNTIME_OLLAMA_ALLOWED_BASE_URLS);
             const examined = new Set<string>();
             for (const { connection, model } of frozen.visionChecks) {
               const key = `${connection.key}:${model}`;
@@ -539,7 +547,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
               examined.add(key);
               const live = await resolve(connection.key, connection);
               if (!live.enabled || live.adapter !== "ollama-chat" ||
-                !await ollamaVisionAvailable(connection.providerConfiguration, live.credential, model, allowed,
+                !await ollamaVisionAvailable(connection.providerConfiguration, live.credential, model,
                   { fetcher: options.providerFetcher })) throw new Error();
             }
           } catch { throw new Error("file_image_target_unsupported"); }
@@ -612,7 +620,7 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
           const saved = await scoped.createRun(run);
           if (!submission && saved.run.id !== run.id) {
             const originalFiles = await runFileInputs(database, saved.run.id);
-            if (!sameSkillSelections(saved.run.skillSnapshot?.selections, run.skillSnapshot?.selections)) throw new Error("workflow_idempotency_conflict");
+            if (saved.run.browserOllama?.id !== run.browserOllama?.id || !sameSkillSelections(saved.run.skillSnapshot?.selections, run.skillSnapshot?.selections)) throw new Error("workflow_idempotency_conflict");
             if (agentDigest(originalFiles.map(fileSelectionReceipt)) !== agentDigest(command.files ?? []))
               throw new Error("workflow_idempotency_conflict");
           }
@@ -684,10 +692,14 @@ export function createRuntimeApplication(options: RuntimeApplicationOptions) {
       }
       case "runs.cancel": {
         const status = await storage.requestCancellation(run.id);
+        if (run.browserOllama) await cancelOllamaRelay(env, { binding: run.browserOllama, runId: run.id }).catch(() => undefined);
         await coordinator.wake(run.id);
         return status;
       }
       case "runs.retry": {
+        if (run.browserOllama && (command.browserOllama?.id !== run.browserOllama.id ||
+          command.browserOllama.repositoryId !== run.browserOllama.repositoryId ||
+          command.browserOllama.actorId !== run.browserOllama.actorId)) throw new Error("ollama_browser_required");
         const next = await db.transaction(async database => {
           const scoped = new D1WorkflowRunStorage(database, undefined, command.repositoryId);
           const link = await new ConversationStore(database, context).link(run.id, true);

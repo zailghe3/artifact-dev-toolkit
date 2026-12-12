@@ -55,7 +55,7 @@ export function executionOptions(run: SettingsRun, singleAgent: boolean): Execut
     const supported = allowed.filter(field => field === "tools" ? toolCapable :
       field === "skills" ? toolCapable && skills.length > 0 :
         field === "delegation" ? Boolean(agent.team) :
-        field === "model" ? provider?.model.required : provider?.agentSettings === "openai-model");
+        field === "model" ? provider?.model.required && connection.adapter !== "ollama-browser" : provider?.agentSettings === "openai-model");
     if (!supported.length) return [];
     const options = (agent.adapterOptions ?? {}) as ExecutionOverride;
     return [{ nodeId: node.id, name: agent.name, connectionKey: connection.key, adapter: connection.adapter, model: connection.defaultModel, reasoningEffort: options.reasoningEffort,

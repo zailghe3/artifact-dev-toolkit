@@ -1,3 +1,4 @@
+import {networkInterfaces} from 'node:os';
 import test from 'node:test';
 import { nativeFixture } from '../support/native-adt-fixture.mjs';
 import assert from 'node:assert/strict';
@@ -95,15 +96,18 @@ test('durable Workflow Agents execute Anthropic and Work IQ through generic Runt
  });
 });
 
-test('Ollama workflows commission and execute through Runtime to a real allowlisted HTTP endpoint without secret persistence or duplicate dispatch',async t=>{
+test('Direct Ollama Workflows use a real LAN endpoint and never duplicate ambiguous dispatch',async t=>{
+ const lan=Object.values(networkInterfaces()).flat().find(item=>item?.family==='IPv4'&&/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(item.address))?.address;
+ if(!lan)return t.skip('No RFC1918 interface available for the local Ollama fixture.');
+
  for(const authMode of ['none','bearer'])for(const ambiguous of [false,true])await t.test(`${authMode}:${ambiguous?'ambiguous':'success'}`,async t=>{
   const calls=[],requests=[],events=[],credential='ollama-invocation-sentinel',ollama=createHttpServer(async(req,res)=>{
    const chunks=[];for await(const chunk of req)chunks.push(chunk);const body=Buffer.concat(chunks).toString('utf8');calls.push({path:req.url,method:req.method,authorization:req.headers.authorization,body:body?JSON.parse(body):undefined});
    if(req.url==='/api/tags'){res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({models:[{model:'selected:latest'},{model:'selected:latest'}]}));return}
    if(ambiguous){req.socket.destroy();return}
    res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({message:{content:'persisted Ollama output',thinking:'never expose reasoning'},total_duration:999}));
-  }),baseUrl=await listen(ollama);t.after(()=>new Promise(resolve=>ollama.close(resolve)));
-  const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048,privateKeyEncoding:{type:'pkcs8',format:'pem'},publicKeyEncoding:{type:'spki',format:'pem'}}),runtime=await createRuntimeServer({host:'127.0.0.1',port:0,authSecret:secret,privateKeyPem:privateKey,revision:'ollama-integration',ollamaAllowedBaseUrls:baseUrl,logger:event=>events.push(event)});await runtime.listen();t.after(()=>runtime.close());
+  });await new Promise(resolve=>ollama.listen(0,lan,resolve));const baseUrl=`http://${lan}:${ollama.address().port}`;t.after(()=>new Promise(resolve=>ollama.close(resolve)));
+  const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048,privateKeyEncoding:{type:'pkcs8',format:'pem'},publicKeyEncoding:{type:'spki',format:'pem'}}),runtime=await createRuntimeServer({host:'127.0.0.1',port:0,authSecret:secret,privateKeyPem:privateKey,revision:'ollama-integration',logger:event=>events.push(event)});await runtime.listen();t.after(()=>runtime.close());
   const config={baseUrl:`http://127.0.0.1:${runtime.server.address().port}`,authSecret:secret,wrappingPublicKey:publicKey},runtimeFetch=async(url,init)=>{assert.ok(url.startsWith(config.baseUrl+'/v1/'));requests.push({url,body:init.body});return fetch(url,init)},commissioner=new RemoteOpenAIAgentsRuntime(config,runtimeFetch);
   assert.deepEqual(await commissioner.discoverProviderModels({baseUrl,authMode},authMode==='bearer'?credential:undefined),['selected:latest']);
   const provider={key:'ollama',name:'Ollama',adapter:'ollama-chat',defaultModel:'selected:latest',providerConfiguration:{baseUrl,authMode},enabled:true,management:'git',repositoryRevision:'frozen-ollama-revision',capabilities:{asynchronous:false,cancellation:false},...(authMode==='bearer'?{credentialSource:'adt-vault',credentialSecretRef:`sec_${'b'.repeat(43)}`}:{})};

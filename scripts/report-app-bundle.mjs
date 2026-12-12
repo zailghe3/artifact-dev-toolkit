@@ -64,9 +64,15 @@ try {
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}\n`);
   if (Number(upload[1]) > 64 * 1024) throw new Error('Worker bundle exceeds the Cloudflare 64 MiB limit');
   if (verifyStreaming) {
-    const test = spawnSync(process.execPath, [resolve('test/integration/worker-ui-streaming.mjs'),
-      join(workspace, 'upload', config.main.split('/').at(-1).replace(/\.ts$/, '.js'))], { stdio: 'inherit', timeout: 45_000 });
+    const worker = join(workspace, 'upload', config.main.split('/').at(-1).replace(/\.ts$/, '.js'));
+    const test = spawnSync(process.execPath, [resolve('test/integration/worker-ui-streaming.mjs'), worker],
+      { stdio: 'inherit', timeout: 45_000 });
     if (test.status !== 0) throw new Error(test.error?.message || 'Local Worker UI streaming test failed');
+    const relay = spawnSync(process.execPath, ['--test', '--test-name-pattern', 'Worker authenticates upgrades',
+      resolve('test/ollama-browser-relay.test.mjs')], {
+      env: { ...process.env, ADT_OLLAMA_WORKER_BUNDLE: worker }, stdio: 'inherit', timeout: 45_000,
+    });
+    if (relay.status !== 0) throw new Error(relay.error?.message || 'Packaged Worker Ollama relay test failed');
   }
 } finally {
   rmSync(workspace, { recursive: true, force: true });

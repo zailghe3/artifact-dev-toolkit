@@ -121,7 +121,11 @@
 - Provider model availability is established through the supported provider/Runtime commissioning path rather than assumed from one hard-coded model list.
 - Current ordinary Workflow provider execution is mediated by ADT Runtime. Codex Runner remains a separate execution boundary.
 - Provider capabilities differ. Some providers expose durable asynchronous task identity and cancellation; others are bounded synchronous operations whose ambiguous submission cannot be safely replayed.
-- Local/private provider endpoints such as operator-approved Ollama deployments are reached from Runtime, not directly from the public Worker.
+- Ollama Direct uses the URL configured in the authorised Connection. Runtime can reach private LAN servers and applies destination validation before sending credentials or inference content.
+- Ollama Browser stores a model in the Connection and uses the local Ollama service of an explicitly connected browser tab. Launch requires an active, authorised bridge with the selected model. Each Run freezes the bridge that launched it.
+- Browser inference uses the same Runtime model, tool, approval and accounting controls as Direct inference. Closing the tab can interrupt an execution. The same tab can reconnect during a bounded wait for initial dispatch. Runtime records uncertain outcomes when an accepted request loses contact and never repeats them automatically.
+- During the bounded handoff, Runtime can retrieve the same completed model response for the original Run, continuation and turn. Runtime acknowledges it only after committing the model response and any tool proposals to the Agent journal. Recovery uses that journal entry to resume without repeating the model turn or its proposals.
+- Browser Ollama requires an interactive launch and supports text and tools with completed responses. Native image inputs, background embeddings, and unattended execution require a provider that supports those operations.
 - Delegated providers such as Microsoft Work IQ freeze the selected delegated identity/context with the run so execution cannot silently switch to a different account.
 - The provider registry, source, and tests are authoritative for the exact current capability matrix and protocol-specific options.
 

@@ -9,6 +9,7 @@ export const PROVIDER_GRAPH_STEP_TIMEOUT_MS=PROVIDER_GRAPH_TRANSPORT_TIMEOUT_MS+
 /** Work IQ has two sequential mutations, each retaining its existing deadline. */
 export function providerExecutionTimeoutMs(kind:string,options:unknown){
  switch(kind){
+  case "ollama-browser":
   case "ollama-chat":return ollamaChatOptionsSchema.parse(options??{}).executionTimeoutSeconds*1000;
   case "openai-agents":return agentExecutionTimeoutSeconds(openAIAgentsOptionsSchema.parse(options??{}))*1000;
   case "anthropic-messages":return anthropicMessagesTimeoutMs(anthropicMessagesOptionsSchema.parse(options??{}).maxOutputTokens??4096);

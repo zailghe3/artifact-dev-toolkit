@@ -56,6 +56,7 @@ export async function smokeWorker({ command, startupMs = 30000, requestMs = 3000
     await writeFile(config, JSON.stringify({
       name: 'adt-local-runtime-smoke', main: resolve(root, production.main),
       compatibility_date: production.compatibility_date, compatibility_flags: production.compatibility_flags,
+      durable_objects: production.durable_objects, exports: production.exports,
       assets: { directory: resolve(root, production.assets.directory), binding: production.assets.binding },
       tsconfig: relative(directory, resolve(root, 'tsconfig.json')),
       vars: { ADT_RUNTIME_AUTH_SECRET: 'smoke-only-runtime-secret'.repeat(2), ADT_DEPLOYED_AT: '2026-11-28T09:00:00.000Z', ADT_DEPLOY_COMMIT_SHA: fixtureCommit },
@@ -109,10 +110,12 @@ export async function smokeWorker({ command, startupMs = 30000, requestMs = 3000
       ['/api/workflow-connections/adt-runtime/execution-path', 'POST'],
       ['/api/workflow-connections/codex-runner/status', 'GET'],
       ['/api/workflow-connections/codex-runner/diagnostics', 'GET'],
+      ['/api/local-ollama', 'POST'],
+      ['/api/local-ollama/runtime', 'POST'],
     ]) {
       const response = await fetch(origin + path, {
         method, redirect: 'manual', headers: { origin: browserOrigin, 'content-type': 'application/json' },
-        ...(method === 'POST' ? { body: '{}' } : {}),
+        ...(method === 'POST' ? { body: path === '/api/local-ollama' ? '{"action":"connect"}' : '{}' } : {}),
         signal: AbortSignal.any([interrupted.signal, AbortSignal.timeout(requestMs)]),
       });
       if (response.status !== 401 || !hasSecurityHeaders(response)) {
