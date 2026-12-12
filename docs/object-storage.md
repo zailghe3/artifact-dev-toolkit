@@ -56,7 +56,7 @@ unset app_access app_secret root_access root_secret
 
 ## Runtime stack additions
 
-Merge the following into the existing Runtime service and its top-level secret and network declarations. Keep the other networks and secrets already configured. Apply [the existing PostgreSQL deployment procedure](runtime-postgresql.md) for the Runtime upgrade. Release revision **31** applies the original `0021_files.sql` schema and the `0022_file_recovery_and_context.sql` upgrade automatically. The Worker may expose a temporary unavailable state for Files while the Runtime image is updating.
+Merge the following into the existing Runtime service and its top-level secret and network declarations. Keep the other networks and secrets already configured. Apply [the existing PostgreSQL deployment procedure](runtime-postgresql.md) when changing the Runtime deployment. Runtime applies the current Files schema through its normal migration path; exact migration/release history remains in repository history.
 
 ```yaml
 services:
