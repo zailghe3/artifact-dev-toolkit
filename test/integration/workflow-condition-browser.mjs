@@ -98,6 +98,66 @@ try {
   await agent.locator("#configure-agent").click();
   await agent.locator("summary").filter({hasText:"Delegation restrictions"}).click();
   assert.equal(await agent.getByRole("checkbox",{name:"Data Specialist",exact:true}).isChecked(),false);
+
+  const graph=page.locator(".react-flow");
+  const graphNode=id=>graph.locator(`.react-flow__node[data-id="${id}"]`);
+  const layoutOnly=page.getByRole("button",{name:"Save layout only"});
+  const drag=async (from, dx, dy) => {
+    await from.scrollIntoViewIfNeeded();
+    const bounds=await from.boundingBox();
+    assert.ok(bounds);
+    const x=bounds.x+bounds.width/2, y=bounds.y+bounds.height/2;
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await page.mouse.move(x+dx,y+dy,{steps:8});
+    await page.mouse.up();
+  };
+  await graphNode("decision").waitFor();
+  const nodeTransform=await graphNode("decision").evaluate(node=>node.style.transform);
+  await drag(graphNode("decision"),0,65);
+  assert.notEqual(await graphNode("decision").evaluate(node=>node.style.transform),nodeTransform);
+  const waypoint=graph.getByRole("button",{name:"Move waypoint for connection agent-decision"});
+  await drag(graph.getByRole("button",{name:"Add waypoint for connection agent-decision"}),0,-40);
+  await waypoint.waitFor();
+  const viewport=graph.locator(".react-flow__viewport");
+  const originalViewport=await viewport.evaluate(node=>node.style.transform);
+  await graph.getByRole("button",{name:"Zoom In",exact:false}).click();
+  await page.waitForFunction(original=>document.querySelector(".react-flow__viewport").style.transform!==original,originalViewport);
+  await page.getByText("Workflow changes are pending.",{exact:false}).waitFor({state:"hidden"});
+  const [savedLayout]=await Promise.all([
+    page.waitForResponse(response=>response.url().endsWith("/api/workflow-definitions/condition-editor/layout")&&response.request().method()==="PUT"),
+    layoutOnly.click(),
+  ]);
+  assert.equal(savedLayout.status(),200);
+  const {layout}=savedLayout.request().postDataJSON();
+  assert.equal(layout.edgeWaypoints["agent-decision"].length,1);
+  await page.getByText("Layout saved. No Workflow definition changes were pending.").waitFor();
+  await page.reload();
+  await waypoint.waitFor();
+  await page.waitForFunction(({x,y,zoom})=>{
+    const transform=getComputedStyle(document.querySelector(".react-flow__viewport")).transform;
+    const matrix=new DOMMatrix(transform);
+    return Math.abs(matrix.a-zoom)<0.001&&Math.abs(matrix.e-x)<0.01&&Math.abs(matrix.f-y)<0.01;
+  },layout.viewport);
+  const restoredNode=await graphNode("decision").evaluate(node=>new DOMMatrix(getComputedStyle(node).transform).f);
+  assert.ok(Math.abs(restoredNode-layout.positions.decision.y)<0.01);
+
+  const connections=page.getByRole("region",{name:"Connections"});
+  await connections.getByRole("listitem").filter({hasText:/decision via true.*result/}).getByRole("button",{name:"Remove connection"}).click();
+  const source=graphNode("decision").locator('.react-flow__handle.source[data-handleid="true"]');
+  const target=graphNode("agent").locator('.react-flow__handle.target[data-handleid="in"]');
+  await graph.scrollIntoViewIfNeeded();
+  const start=await source.boundingBox(), end=await target.boundingBox();
+  assert.ok(start&&end);
+  await page.mouse.move(start.x+start.width/2,start.y+start.height/2);
+  await page.mouse.down();
+  await page.mouse.move(end.x+end.width/2,end.y+end.height/2,{steps:12});
+  await page.mouse.up();
+  await connections.getByRole("listitem").filter({hasText:/decision via true.*agent/}).waitFor();
+  assert.equal(await layoutOnly.isEnabled(),false, "Adding a loop is a Workflow change");
+  await page.getByRole("complementary",{name:"Workflow block palette"}).getByRole("button",{name:"Add Condition block",exact:true}).click();
+  await graph.locator('.react-flow__node[data-id^="condition-"]').waitFor();
+  assert.equal(await layoutOnly.isEnabled(),false, "Adding a block is a Workflow change");
   assert.ok(!fixture.calls.some(call=>call.pathname.startsWith("/v1/agents/")||call.hostname==="api.openai.com"));
   console.log("Workflow Condition and Agent team browser authoring passed.");
 } finally {
