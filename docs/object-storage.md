@@ -56,7 +56,7 @@ unset app_access app_secret root_access root_secret
 
 ## Runtime stack additions
 
-Merge the following into the existing Runtime service and its top-level secret and network declarations. Keep the other networks and secrets already configured. Apply [the existing PostgreSQL deployment procedure](runtime-postgresql.md) when changing the Runtime deployment. Runtime applies the current Files schema through its normal migration path; exact migration/release history remains in repository history.
+Merge the following into the existing Runtime service and its top-level secret and network declarations. Keep the other networks and secrets already configured. Apply [the existing PostgreSQL deployment procedure](runtime-postgresql.md) when changing the Runtime deployment. Runtime applies the current Files schema through its normal migration path. The initial rollout is preserved in [December 2026 Files/object-storage rollout](object-storage-rollout-2026-12.md).
 
 ```yaml
 services:
