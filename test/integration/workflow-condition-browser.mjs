@@ -103,7 +103,7 @@ try {
   const graphNode=id=>graph.locator(`.react-flow__node[data-id="${id}"]`);
   const layoutOnly=page.getByRole("button",{name:"Save layout only"});
   const drag=async (from, dx, dy) => {
-    await from.scrollIntoViewIfNeeded();
+    await from.hover();
     const bounds=await from.boundingBox();
     assert.ok(bounds);
     const x=bounds.x+bounds.width/2, y=bounds.y+bounds.height/2;
@@ -119,6 +119,7 @@ try {
   const waypoint=graph.getByRole("button",{name:"Move waypoint for connection agent-decision"});
   await drag(graph.getByRole("button",{name:"Add waypoint for connection agent-decision"}),0,-40);
   await waypoint.waitFor();
+  await drag(waypoint,0,-20);
   const viewport=graph.locator(".react-flow__viewport");
   const originalViewport=await viewport.evaluate(node=>node.style.transform);
   await graph.getByRole("button",{name:"Zoom In",exact:false}).click();

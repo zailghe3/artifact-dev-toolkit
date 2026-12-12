@@ -8,7 +8,7 @@ import {tmpdir} from "node:os";
 import {StdioAppServerClient,executorCodexConfigOverrides} from "../dist/app-server-client.js";
 const binary=process.env.ADT_TEST_CODEX_BINARY;
 test("The packaged Codex App Server discovers admitted Skills and returns correlated dynamic tool results",{
-  skip:!binary&&"Set ADT_TEST_CODEX_BINARY to a Codex 0.172.0 executable",
+  skip:!binary&&"Set ADT_TEST_CODEX_BINARY to the packaged GNU Codex executable",
   timeout:30_000,
 },async()=>{
   const dir=await mkdtemp(join(tmpdir(),"adt-codex-wire-"));

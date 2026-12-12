@@ -14,7 +14,7 @@
     "start": "node dist/server.js"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "typescript": "^6.0.3"
   },
   "packageManager": "npm@11.21.3"
