@@ -11,4 +11,4 @@ These instructions apply to files under `specs/` in addition to the repository-w
 - Link to contracts or operational documentation rather than duplicating them.
 - Split specifications only for genuinely separate product domains.
 - Keep roadmap ideas, rollout notes, release requirements, and historical implementation decisions outside current-state specifications.
-- Prefer updating or consolidating existing statements over appending feature-by-feature prose; material growth should correspond to a genuinely new durable product concept.
+- Prefer updating or consolidating existing statements over appending feature-by-feature prose; preserve important product behaviour, safety guarantees and meaningful limitations. Apply `$spec-sync` to specification changes.
