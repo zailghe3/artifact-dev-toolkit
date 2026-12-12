@@ -2,7 +2,7 @@
 
 These instructions apply to files under `specs/` in addition to the repository-wide guidance.
 
-- Describe current product behaviour, direction, and stable invariants.
+- Describe current product behaviour and stable invariants.
 - Prefer short bullet-point sentences.
 - Describe what must remain true if the implementation is replaced.
 - Avoid implementation details better represented by code or operational documentation.
