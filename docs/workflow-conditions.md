@@ -62,9 +62,8 @@ The production and editor evaluators cap expressions at 4,096 characters, 256 sy
 
 The parser rejects duplicate object keys, prototype-bearing keys, malformed JSON, and non-finite numbers. The evaluator can read only the listed values and predicate bindings. It cannot invoke host code or interpret strings as expressions. Each decision commits with digests and source activation IDs in the existing Workflow checkpoint history. Retries and Runtime replacement preserve the visit count and committed route. Incompatible version changes require a new contract version or explicit cutover. The Workflow's maximum block execution setting remains in force.
 
-### Evaluator selection
 
-[cel-js 8.0.0](https://github.com/marcbachmann/cel-js) is MIT-licensed, dependency-free, and documents parse-time structural limits and modern Node support. [Buf CEL 0.6.2](https://www.npmjs.com/package/@bufbuild/cel) is Apache-2.0 and brings the CEL spec and RE2 packages. Neither public interface documents the complete operation and allocation bounds required across nested comprehensions for this contract. ADT implements the grammar above as a deliberately limited CEL-style interpreter with a shared operation budget. It does not include CEL's integer variants, literals for constructing collections, regex operations, host functions, or wider standard library.
+The evaluator is intentionally bounded and side-effect free. Its implementation/library choice is replaceable; the syntax and limits above are the authoring contract.
 
 ## Example
 
