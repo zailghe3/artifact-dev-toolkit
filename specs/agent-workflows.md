@@ -84,6 +84,13 @@ This specification covers current Agent and Run behaviour within ADT's [architec
 - Workflow visual layout is presentation state only and cannot alter execution semantics.
 - Semantics and layout have separate revision checks. [Workflow imports](../docs/workflow-text-authoring.md) create drafts that require normal validation and an explicit save.
 
+### Assisted authoring
+
+- Portable authoring context exposes registered contracts and safe catalogue capabilities. Full Workflow content and Agent instructions require independent grants and approval of each disclosure.
+- Authorised Agents can inspect and validate candidates within the ordinary read-only tool, approval, security and evidence boundaries. Invalid candidates produce bounded, actionable diagnostics for correction.
+- Validation distinguishes creation from editing, structural errors from repairable references and incomplete checks from success. Evidence applies only to the checked candidate and catalogue observation. Functional correctness and live readiness remain separate.
+- New and matching-ID edit transfers load only as unsaved drafts. Failed imports preserve the paste and current work. Replacing meaningful unsaved work requires confirmation. Saving and Run admission remain authoritative.
+
 ### Deterministic routing and structured Agent output
 
 - Conditions route based on their versioned authored contract and preserve the incoming value for downstream execution. Evaluation errors use an explicitly configured error route where supported or fail the Run.

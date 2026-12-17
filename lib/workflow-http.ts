@@ -1,3 +1,5 @@
+import { catalogueDiagnostic } from "./workflow-authoring-validation.ts";
+import { workflowDiagnostics } from "./workflow-diagnostics.ts";
 import {GitHubDefinitionFailure} from "./github-definition-response.ts";
 import {ManagedCodeRepositoryAuthorizationError} from "./managed-code-repository.ts";
 import {CodexRunnerCatalogueError} from "./codex-runner-agent-options.ts";
@@ -135,7 +137,14 @@ function unexpectedWorkflowError() {
  return json({error:"The workflow operation could not be completed.",code:"operation_failed",requestId},500);
 }
 
-export function workflowError(error:unknown){
+export function workflowError(error:unknown,domain?:"workflow"){
+ if(domain==="workflow" && !(error instanceof ZodError)){
+  const diagnostic=catalogueDiagnostic(error,undefined,"references");
+  if(diagnostic){
+   const mapping=knownMapping(diagnostic.code);
+   return json({code:diagnostic.code,error:mapping?.error??diagnostic.message,diagnostics:[diagnostic]},mapping?.status??422);
+  }
+ }
  if(error instanceof CodexRunnerCatalogueError){
   const mapped=knownMapping(error.message)??expected.connection_unavailable;
   const detail=error.diagnostic;
@@ -185,7 +194,9 @@ export function workflowError(error:unknown){
  }
  if(error instanceof ProviderModelCompatibilityError)return json({code:error.code,error:error.message},422);
  if(error instanceof ZodError){
-  const topology=error.issues.some(issue=>issue.code==="custom"&&["nodes","edges","limits"].includes(String(issue.path[0])));
+  const diagnostics=domain==="workflow"?workflowDiagnostics(error.issues.map(issue=>issue.path[0]==="definition"?issue:
+   {...issue,path:["definition",...issue.path]})):undefined;
+  const topology=error.issues.some(issue=>issue.code==="custom"&&["nodes","edges","limits"].includes(String(issue.path[issue.path[0]==="definition"?1:0])));
   const fieldErrors: Record<string,string[]>={};
   for(const issue of error.issues.slice(0,20)){
    const path=issue.path.filter(value=>typeof value==="number"||typeof value==="string"&&validationFields.has(value)).slice(0,5).join(".")||"request";
@@ -193,8 +204,8 @@ export function workflowError(error:unknown){
     validationMessages[issue.code]??"Check this field against the supported configuration.";
    (fieldErrors[path]??=[]).push(message);
   }
-  return topology?json({code:"unsupported_workflow_topology",error:expected.unsupported_workflow_topology.error,fieldErrors},422):
-   json({code:"validation_failed",error:"Request validation failed.",fieldErrors},400);
+  return topology?json({code:"unsupported_workflow_topology",error:expected.unsupported_workflow_topology.error,fieldErrors,diagnostics},422):
+   json({code:"validation_failed",error:"Request validation failed.",fieldErrors,diagnostics},400);
  }
  if(error instanceof DefinitionLayoutCollisionError)return json({error:"A definition ID exists in both repository layouts.",code:"definition_layout_collision",identity:error.identity,paths:error.paths},409);
  if(error instanceof DefinitionConflictError)return json({error:"The definition changed since it was loaded.",code:"conflict"},409);

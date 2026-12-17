@@ -39,9 +39,10 @@ export function withObservedEvidence(tool: AdtDataTool, result: unknown, invocat
       }
       break;
     }
+    case "adt_workflow_definition_read":
     case "adt_workflows_list":
     case "adt_workflow_read":
-      for (const item of tool === "adt_workflow_read" ? [data] : records(data.results)) {
+      for (const item of tool === "adt_workflows_list" ? records(data.results) : [data]) {
         if (typeof item.revision === "string") add({ kind: "workflow", id: item.id, label: item.name, revision: item.revision });
       }
       for (const agent of records(data.agents)) {

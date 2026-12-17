@@ -14,7 +14,9 @@ export async function nativeFixture(t,{tool='adt_workflow_read',arguments:args={
   nodes:workflow.nodes.map(node=>({...node,blockVersion:5,config:{...node.config,output:outputContract}}))}:workflow,
   value=run({workflow:configured,executionPlan:compileWorkflowV2ExecutionPlan(configured,[selected]),agents:[selected],connections:[descriptor],...(advisor?{advisorContext:{version:1,readOnly:true,override:null}}:{})});await storage.createRun(value);
  const scope={runId:value.id,workflowGeneration:1,nodeId:'analyse',activationId:'activation',iteration:1,attempt:1};await storage.ensureGraphActivation(value.id,'analyse','activation');
- const data=new AdtDataTools(db,repo,knowledgeReader);let models=0,reads=0,authorizations=0,lastEvidence;
+ const data=new AdtDataTools(db,repo,knowledgeReader,undefined,undefined,{
+  catalogue:async()=>({agents:await repo.listAgents(),workflows:await repo.listWorkflows(),connections:[descriptor]}),
+ });let models=0,reads=0,authorizations=0,lastEvidence;
  const nativeData={authorize:async frozen=>{assert.deepEqual(frozen,context);authorizations++},execute:async(name,input,frozen)=>{reads++;assert.deepEqual(frozen,context);return data.execute(name,input,frozen)}};
  const runtime=remote??{agentOperation:async(path,payload)=>{assert.equal(path,'/v1/agents/progress');models++;if(models===1)return{version:1,text:'',calls:[{id:'provider-call',name:tool,arguments:args}],usage:{inputTokens:12,outputTokens:3}};lastEvidence=JSON.parse(payload.request.conversation.at(-1).text);return{version:1,text:lastEvidence.ok?`Analysis grounded in ${lastEvidence.result.id??lastEvidence.result.results?.[0]?.id??'recorded metrics'}`:'Insufficient authorised data',calls:[],usage:{inputTokens:20,outputTokens:5}}}};
  const base={env:{AUTH_SESSIONS_DB:db,ADT_TOOL_APPROVERS:'reviewer',WORKFLOW_PROVIDER_SECRET_ENCRYPTION_KEY:Buffer.alloc(32).toString('base64')},scope,inputText:'Analyse weaknesses in review',storage,configuration:{},runtime,nativeData,vault,resolveConnection:async(key,snapshot)=>({...snapshot,...(provider==='ollama-chat'?{}:{credential:'SENSITIVE_PROVIDER'})})};

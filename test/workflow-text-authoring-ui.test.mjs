@@ -84,7 +84,7 @@ test('persisted Workflow repair updates reusable node presentation and retains m
  }finally{await act(async()=>view.unmount())}
 });
 
-test('clipboard copy is explicit and failure offers manual context selection; persisted editor excludes text import',async()=>{
+test('clipboard copy is explicit and failure offers manual context selection; persisted editor excludes creation controls',async()=>{
  const descriptor=Object.getOwnPropertyDescriptor(globalThis,'navigator');let copies=0;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async text=>{copies++;assert.equal(text,'{"safe":true}');throw new Error('PRIVATE FAILURE')}}}});let view;
  try{view=await mount();assert.equal(copies,0);await act(async()=>button(view,'Copy authoring context').props.onClick());assert.equal(copies,1);assert.match(text(view.root),/copy the text manually/);assert.doesNotMatch(text(view.root),/PRIVATE FAILURE/);assert.equal(view.root.findByProps({'aria-label':'Workflow Authoring Context'}).props.readOnly,true);await act(async()=>view.unmount());view=await mount({initial:transfer().definition,fileSha:'saved'});assert.equal(button(view,'Load into editor'),undefined);assert.equal(button(view,'Copy authoring context'),undefined)}finally{if(descriptor)Object.defineProperty(globalThis,'navigator',descriptor);else delete globalThis.navigator;if(view)await act(async()=>view.unmount())}
 });
@@ -145,4 +145,50 @@ test('dropping a palette block uses the graph coordinate transform and opens its
  assert.equal(node.data.config.operator, 'contains');
  assert.equal(view.root.findByProps({ id: `configure-${node.id}` }).props['aria-expanded'], true);
  assert.deepEqual(graph().viewport, viewport);
+});
+
+test('diagnostics are copyable, multiple errors retain the original paste, and correction loads the loop',async()=>{
+ const {revisionTransfer}=await import('./support/workflow-authoring-fixture.mjs');
+ const descriptor=Object.getOwnPropertyDescriptor(globalThis,'navigator');let copied;
+ Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async value=>{copied=value}}}});
+ const view=await mount({agents:revisionTransfer().definition.nodes.map(({id})=>({id,name:id}))});
+ try{
+  const invalid=revisionTransfer();
+  invalid.definition.nodes[2].config.context.includeNodeOutputs.push('missing');
+  invalid.definition.description='PRIVATE_PAYLOAD';
+  await load(view,invalid);
+  assert.equal(pasteField(view).props.value,JSON.stringify(invalid));
+  assert.match(text(view.root),/architect.*router.*does not publish/);
+  await act(async()=>button(view,'Copy diagnostics').props.onClick());
+  assert.equal(JSON.parse(copied).diagnostics.length,2);
+  assert.doesNotMatch(copied,/PRIVATE_PAYLOAD/);
+  await load(view,revisionTransfer(true));
+  assert.equal(button(view,'Copy diagnostics'),undefined);
+  assert.equal(graphNode(view,'router').data.publishOutput,true);
+  assert.equal(view.root.findByType('mock-flow').props.edges.length,6);
+  assert.equal(button(view,'Create workflow').props.disabled,false);
+ }finally{await act(async()=>view.unmount());Object.defineProperty(globalThis,'navigator',descriptor)}
+});
+
+test('a proposed edit requires matching identity, protects changes and retains the saved revision and omitted layout',async()=>{
+ const prior=globalThis.fetch,calls=[];
+ globalThis.fetch=async(url,init)=>{calls.push({url,body:JSON.parse(init.body)});return Response.json({fileSha:'updated'})};
+ const initial=transfer('existing'),view=await mount({initial:initial.definition,fileSha:'original',initialLayout:{definition:initial.layout,fileSha:'layout'}});
+ const edit=async value=>{await paste(view,value);await act(async()=>button(view,'Load proposed edit').props.onClick())};
+ try{
+  await edit(transfer('another'));
+  assert.match(text(view.root),/Keep the ID/);
+  await change(view,'name','Manual');
+  const next=transfer('existing');delete next.layout;next.definition.name='Proposed';
+  await edit(next);
+  assert.equal(input(view,'name').props.value,'Manual');
+  await act(async()=>button(view,'Replace unsaved draft').props.onClick());
+  assert.equal(input(view,'name').props.value,'Proposed');
+  assert.equal(calls.length,0);
+  await act(async()=>view.root.findByType('form').props.onSubmit({preventDefault(){}}));
+  assert.equal(calls[0].url,'/api/workflow-definitions/existing');
+  assert.equal(calls[0].body.fileSha,'original');
+  assert.equal(calls[1].body.fileSha,'layout');
+  assert.deepEqual(calls[1].body.layout.positions.start,initial.layout.positions.start);
+ }finally{await act(async()=>view.unmount());globalThis.fetch=prior}
 });

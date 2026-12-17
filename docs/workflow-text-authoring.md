@@ -1,9 +1,14 @@
 # Workflow text authoring
 
-- In **New workflow → Text / AI authoring**, choose **Copy authoring context**. The expandable preview supports manual copying when clipboard access is unavailable.
+- In **New workflow → Import / AI authoring context**, choose **Copy authoring context**. The expandable preview supports manual copying when clipboard access is unavailable.
 - Supply that JSON to an external authoring tool with your design request. ADT makes no AI request and supplies no new credentials or authority.
 - Paste the returned JSON and choose **Load into editor**. Review and repair the draft, then use the ordinary **Create workflow** action.
-- Loading replaces meaningful unsaved work only after explicit confirmation. Missing references retain their IDs until you select replacements. Existing Workflow IDs must be changed before creation.
+- For an edit, open the current Workflow editor and choose **Import a proposed edit → Load proposed edit**. Keep the same Workflow ID. Omitting layout preserves existing positions and routes for matching IDs. Compare the inspected revision with the latest source before applying changes. **Save all changes** uses the editor’s normal revision checks.
+- Loading replaces meaningful unsaved work only after explicit confirmation. Missing catalogue references retain their IDs until you select replacements. Choose a new ID for creation.
+- A failed import keeps the pasted JSON. Review block and edge IDs, field paths and suggested corrections, then retry. **Copy diagnostics** copies bounded JSON for another authoring tool. It can contain local IDs. Review before sharing.
+- A context source must be an earlier publishing Agent block. For example, when Architect selects Router, configure Router with Agent version 2 or later and `context.publishOutput` set to `true`. Use Router’s local node ID. On a loop, a prior output may be unavailable on the first pass.
+- Confirm actual response markers before choosing comparisons. If a reviewer emits `REVISE: YES` or `REVISE: NO`, route the former back for revision and provide a successful exit. Test both samples. Template values do not establish the reviewer’s contract.
+- [Advisor setup](advisor-setup.md#enable-workflow-authoring) explains how to retrieve context and validate transfers in a Run. Validation leaves the repository unchanged. It cannot certify business logic or live provider readiness.
 
 ## Clipboard contracts
 
@@ -20,9 +25,9 @@ The owning contracts are [transfer validation](../lib/workflow-transfer.ts), [co
 
 ## Agent tool restrictions
 
-- Agent block version 4 supports optional `toolRestrictions.allowlist`, `requireApproval` and lower `limits`, alongside existing context and conversation settings.
+- Agent block versions 4 and 5 support optional `toolRestrictions.allowlist`, `requireApproval` and lower `limits`, alongside existing context and conversation settings.
 - An absent allowlist inherits; an empty list disables all tools. Use only grant identities already held by the referenced Agent. Approval settings can only strengthen inherited requirements.
-- The visual editor previews effective grants. Text transfer and ordinary save validation enforce the same semantic contract.
+- The visual editor previews effective grants. Transfer loading checks structural rules. Native validation and ordinary save also check grants and composition against the current catalogue.
 - See [Agent tool policy and recovery](agent-tools-and-recovery.md) for policies, provider support and operator procedures.
 
 For Condition v2 expressions and structured Agent outputs, see [Condition authoring](workflow-conditions.md).

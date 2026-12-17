@@ -8,6 +8,6 @@ export async function PUT(request:Request,{params}:{params:Promise<{id:string}>}
   const body=update.parse(await readBoundedJson(request));
   if(body.definition.id!==(await params).id)throw new Error("invalid_json");
   return NextResponse.json(await writeReviewedDefinition(auth.access,"workflow",body.definition,body.fileSha),{headers:noStoreHeaders});
- }catch(error){return workflowError(error);}
+ }catch(error){return workflowError(error,"workflow");}
 }
 export async function DELETE(request:Request,{params}:{params:Promise<{id:string}>}){const auth=await requireApiRepositoryAccess(request);if(auth instanceof Response)return auth;try{const body=z.object({fileSha:z.string().min(1).max(100)}).strict().parse(await readBoundedJson(request));await createWorkflowDefinitionRepository(auth.access).deleteWorkflow((await params).id,body.fileSha);return new Response(null,{status:204,headers:noStoreHeaders});}catch(error){return workflowError(error);}}

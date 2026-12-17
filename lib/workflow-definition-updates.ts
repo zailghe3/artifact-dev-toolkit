@@ -1,10 +1,10 @@
+import {validateWorkflowCatalogue} from "./workflow-authoring-validation.ts";
 import { resolveAgentTeam } from "./agent-team-admission.ts";
 import { createSkillRepository } from "./skill-repository.ts";
 import { validateCurrentSkillGrants } from "./skill-admission.ts";
 import {
   hydrateAgentDefinition, persistedAgentDefinitionSchema, validateAgentForConnection,
-  workflowDefinitionSchema, validateAndComposeWorkflow, validatePublishGitHubPrAuthoringSources,
-  validateWorkflowAgentModels, validateWorkflowReferences,
+  workflowDefinitionSchema,
 } from "@/lib/workflow-definitions";
 import {
   createSecurityProfileDefinitionRepository, createToolDefinitionRepository, createWorkflowDefinitionRepository,
@@ -40,11 +40,6 @@ export async function writeReviewedDefinition(
   const [agents, definitions, connections] = await Promise.all([
     repository.listAgents(), repository.listWorkflows(), listWorkflowConnectionIdentityDescriptors(access),
   ]);
-  const composed = validateAndComposeWorkflow(definition,
-    definitions.map(item => item.definition.id === definition.id ? definition : item.definition));
-  const agentDefinitions = agents.map(item => item.definition);
-  const plan = await validateWorkflowReferences(composed, agentDefinitions, new Set(connections.map(item => item.key)));
-  validateWorkflowAgentModels(plan, agentDefinitions, connections);
-  validatePublishGitHubPrAuthoringSources(composed, agentDefinitions, connections);
+  await validateWorkflowCatalogue(definition,{agents,workflows:definitions,connections});
   return repository.updateWorkflow(definition, revision);
 }

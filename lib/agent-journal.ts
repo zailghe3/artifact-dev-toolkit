@@ -1,3 +1,4 @@
+import {validationEvidence} from "./workflow-diagnostics.ts";
 import { OLLAMA_BROWSER } from "../adt-runtime/src/ollama-browser-contract.ts";
 import { redactCredentialText } from "../adt-runtime/src/credential-redaction.ts";
 import { DELEGATION_TOOL, PLAN_TOOL, delegationProposalSchema } from "../adt-runtime/src/agent-team-contract.ts";
@@ -20,6 +21,20 @@ export type ToolApproval={id:string;invocation_id:string;continuation_revision:n
 type ContinuationIdentity={id:string;runId:string;generation:number;nodeId:string;activationId:string;iteration:number;attempt:number;provider:string;model:string;input:string;toolResultBytes?:number};
 export function canonicalAgentJson(value:unknown):string{const sort=(item:unknown):unknown=>Array.isArray(item)?item.map(sort):item&&typeof item==="object"?Object.fromEntries(Object.entries(item).filter(([,v])=>v!==undefined).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,sort(v)])):item;return JSON.stringify(sort(value))}
 export const agentDigest=(value:unknown)=>createHash("sha256").update(canonicalAgentJson(value)).digest("hex");
+function validationArguments(serialized:string) {
+ const {transfer,intent}=JSON.parse(serialized);
+ if(typeof transfer!=="string")return {contentHidden:true};
+ return {intent:intent==="edit"||intent==="create"?intent:undefined,
+  candidateDigest:createHash("sha256").update(transfer).digest("hex"),contentHidden:true};
+}
+function inspectionResult(key:string, serialized:string) {
+ if(key===SKILL_TOOL || key==="adt_workflow_definition_read" || key==="adt_agent_prompt_read")return {contentHidden:true};
+ if(key==="adt_workflow_validate"){
+  const {ok,result,reconciled}=JSON.parse(serialized);
+  if(ok===true && !reconciled && result)return {ok, result:validationEvidence(result)};
+ }
+ return displayResult(serialized);
+}
 function displayResult(serialized:string){const result=JSON.parse(serialized) as Record<string,unknown>;return{ok:result.ok===true,...(result.denied===true?{denied:true}:{}),...(typeof result.code==="string"&&/^[a-z_]{1,100}$/.test(result.code)?{code:result.code}:{}),...(result.result===undefined?{}:{result:redactToolData(result.result,true)}),...(result.reconciled===true?{reconciled:true}:{})}}
 const active="EXISTS(SELECT 1 FROM workflow_runs r WHERE r.id=agent_continuations.run_id AND r.workflow_generation=agent_continuations.generation AND r.status IN ('queued','running','waiting_approval') AND r.cancel_requested_at IS NULL)";
 const endedExecution = `(codex_turn_lost_at IS NOT NULL OR (node_id LIKE '~delegate-%' AND EXISTS (
@@ -306,10 +321,10 @@ export class AgentJournal{
     target:row.target,state:row.state,agentState:row.agent_state,codexTurnLost:row.codex_turn_lost_at!==null,
     executionEnded:!row.lineage_active||row.codex_turn_lost_at!==null||Boolean(row.failure_code||row.cancel_requested_at)||
      row.generation!==row.workflow_generation||["succeeded","failed","cancelled","rejected"].includes(row.run_status),
-    arguments:delegation?exact??{agentId:proposal?.data?.agentId,details:"unavailable"}:row.tool_key===PLAN_TOOL?{}:
+    arguments:row.tool_key==="adt_workflow_validate"&&!canReject?validationArguments(row.arguments_json):delegation?exact??{agentId:proposal?.data?.agentId,details:"unavailable"}:row.tool_key===PLAN_TOOL?{}:
      row.tool_key===SKILL_TOOL?(readSkillInvocation(row.frozen_json,row.arguments_json)??{}):redactToolData(JSON.parse(row.arguments_json)),
     security:row.security_json?JSON.parse(row.security_json):undefined,
-    result:row.result_json?(row.tool_key===SKILL_TOOL?{contentHidden:true}:displayResult(row.result_json)):undefined,
+    result:row.result_json?inspectionResult(row.tool_key,row.result_json):undefined,
     admissionId:row.admission_id,createdAt:row.created_at,admittedAt:row.admitted_at,completedAt:row.completed_at,
     approval:row.approval_id?{canDecide:canReject&&(!delegation||Boolean(exact)),canReject,
      id:row.approval_id,status:row.approval_status,expiresAt:row.expires_at}:undefined,

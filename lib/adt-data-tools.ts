@@ -1,3 +1,4 @@
+import {readAuthoringContext,readWorkflowTransfer,validateCandidate,type AuthoringReaders} from "./workflow-authoring-tools.ts";
 import { workflowBlockRegistry } from "./workflow-block-registry.ts";
 import { usesInteractiveBlocks } from "../adt-runtime/src/workflow-interaction-contract.ts";
 import {openAIMaxOutputTokens,openAIReasoningEfforts,openAIVerbosities} from "../adt-runtime/src/openai-model-policy.ts";
@@ -30,10 +31,11 @@ const metadata=(row:Record<string,unknown>)=>({id:row.id,workflowId:row.workflow
 
 /** No caller-supplied SQL or repository identity. Queries project metadata before any response is built. */
 export class AdtDataTools {
+  private authoring?:AuthoringReaders;
   private db:WorkflowD1Database;
   private definitions:Pick<WorkflowDefinitionRepository,"listWorkflows"|"getWorkflow"|"getAgent">;
   private knowledge?:KnowledgeReader;private promptReader?:PromptReader;private resources?:ResourceReaders;
-  constructor(db:WorkflowD1Database,definitions:Pick<WorkflowDefinitionRepository,"listWorkflows"|"getWorkflow"|"getAgent">,knowledge?:KnowledgeReader,promptReader?:PromptReader,resources?:ResourceReaders){this.db=db;this.definitions=definitions;this.knowledge=knowledge;this.promptReader=promptReader;this.resources=resources}
+  constructor(db:WorkflowD1Database,definitions:Pick<WorkflowDefinitionRepository,"listWorkflows"|"getWorkflow"|"getAgent">,knowledge?:KnowledgeReader,promptReader?:PromptReader,resources?:ResourceReaders,authoring?:AuthoringReaders){this.authoring=authoring;this.db=db;this.definitions=definitions;this.knowledge=knowledge;this.promptReader=promptReader;this.resources=resources}
   async execute(name:AdtDataTool,input:unknown,context:RunRepositoryContext):Promise<unknown>{
     if(name==="adt_advisor_knowledge_search"){
       const query=adtDataArgumentSchemas[name].parse(input);
@@ -45,6 +47,13 @@ export class AdtDataTools {
     }
     if(["adt_agent_prompt_read","adt_execution_content_read","adt_execution_errors_read","adt_tool_execution_read"].includes(name))return new AdtObservability(this.db,this.definitions,this.promptReader).execute(name,input,context);
     switch(name){
+      case "adt_workflow_authoring_context":
+        adtDataArgumentSchemas[name].parse(input);
+        return readAuthoringContext(this.authoring);
+      case "adt_workflow_validate":
+        return validateCandidate(adtDataArgumentSchemas[name].parse(input),this.authoring);
+      case "adt_workflow_definition_read":
+        return readWorkflowTransfer(adtDataArgumentSchemas[name].parse(input),this.definitions,this.authoring?.layout);
       case "adt_resource_evidence":return readAdtResourceEvidence(this.db,context,input,this.resources);
       case "adt_workflows_list":{
         const {offset=0,limit=10,query=""}=adtDataArgumentSchemas[name].parse(input);

@@ -1,3 +1,4 @@
+import {validationEvidence} from "./workflow-diagnostics.ts";
 import { cancellationDiagnosticsSchema,parseStoredOperationDiagnostics,workflowOperationDiagnosticSchema,workflowOperationForModel } from "./workflow-operation-diagnostics.ts";
 import { executionFailureCauseSchema } from "../adt-runtime/src/provider-execution.ts";
 import {agentFailureForAttemptSql,agentFailureForModel,agentOperationDiagnosticsSchema,agentOperationForModel,toolDiagnosticCodeSchema} from "./workflow-agent-diagnostics.ts";
@@ -41,6 +42,8 @@ function invocationPayload(tool:unknown,argumentsJson:unknown,resultJson:unknown
   if(result.result&&typeof result.result==="object"&&!Array.isArray(result.result)){
    const data:Record<string,unknown>={};for(const key of ["available","truncated"])if(typeof result.result[key]==="boolean")data[key]=result.result[key];
    for(const key of ["sampleSize","durationSampleSize","retries","meanCompletedDurationMs","nextOffset"])if(number(result.result[key],1_000_000_000_000)!==null)data[key]=result.result[key];
+   if(tool==="adt_workflow_validate" && result.ok===true && !result.reconciled)
+    Object.assign(data,validationEvidence(result.result));
    summary.metadata=data;
   }
  }

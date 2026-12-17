@@ -1,3 +1,4 @@
+import {describeDiagnostic,workflowDiagnostics,type WorkflowDiagnostic} from "./workflow-diagnostics.ts";
 import {z} from "zod";
 import {workflowDefinitionV2Schema,MAX_WORKFLOW_STEPS,MAX_STEP_EXECUTIONS,WORKFLOW_RUN_INPUT_MAX_LENGTH} from "./workflow-definitions.ts";
 import {workflowLayoutSchema,MAX_EDGE_WAYPOINTS} from "./workflow-layout.ts";
@@ -17,28 +18,35 @@ export const workflowTransferSchema=z.object({
 }).strict().superRefine(({definition,layout},ctx)=>{
  if(!layout)return;
  const points=[...Object.values(layout.positions),...Object.values(layout.edgeWaypoints??{}).flat(),layout.viewport];
- if(points.some(point=>Math.abs(point.x)>WORKFLOW_TRANSFER_MAX_COORDINATE||Math.abs(point.y)>WORKFLOW_TRANSFER_MAX_COORDINATE))ctx.addIssue({code:"custom",path:["layout"],message:"Layout coordinates must be within one million units of the origin."});
- if(layout.workflowId!==definition.id)ctx.addIssue({code:"custom",path:["layout","workflowId"],message:"Layout Workflow ID must match the definition ID."});
+ if(points.some(point=>Math.abs(point.x)>WORKFLOW_TRANSFER_MAX_COORDINATE||Math.abs(point.y)>WORKFLOW_TRANSFER_MAX_COORDINATE))ctx.addIssue({code:"custom",params:{diagnosticCode:"workflow_layout_coordinates"},path:["layout"],message:"Layout coordinates must be within one million units of the origin."});
+ if(layout.workflowId!==definition.id)ctx.addIssue({code:"custom",params:{diagnosticCode:"workflow_layout_workflow_id"},path:["layout","workflowId"],message:"Layout Workflow ID must match the definition ID."});
  const nodes=new Set(definition.nodes.map(node=>node.id)),edges=new Set(definition.edges.map(edge=>edge.id));
- if(Object.keys(layout.positions).some(id=>!nodes.has(id)))ctx.addIssue({code:"custom",path:["layout","positions"],message:"Layout positions reference unknown nodes."});
- if(Object.keys(layout.edgeWaypoints??{}).some(id=>!edges.has(id)))ctx.addIssue({code:"custom",path:["layout","edgeWaypoints"],message:"Layout waypoints reference unknown edges."});
+ if(Object.keys(layout.positions).some(id=>!nodes.has(id)))ctx.addIssue({code:"custom",params:{diagnosticCode:"workflow_layout_positions"},path:["layout","positions"],message:"Layout positions reference unknown nodes."});
+ if(Object.keys(layout.edgeWaypoints??{}).some(id=>!edges.has(id)))ctx.addIssue({code:"custom",params:{diagnosticCode:"workflow_layout_waypoints"},path:["layout","edgeWaypoints"],message:"Layout waypoints reference unknown edges."});
 });
 export type WorkflowTransfer=z.infer<typeof workflowTransferSchema>;
 
-export type WorkflowTransferResult={ok:true;transfer:WorkflowTransfer}|{ok:false;error:string};
-/** User-authored clipboard boundary. Never return Zod messages containing pasted data. */
+export type WorkflowTransferResult = {ok:true;transfer:WorkflowTransfer} |
+ {ok:false;error:string;diagnostics:WorkflowDiagnostic[];truncated:boolean};
+
+function failure(code:string,message:string,path:string[]=[]):WorkflowTransferResult{
+ return {ok:false,error:message,truncated:false,diagnostics:[{code,message,path,stage:"transfer",severity:"error"}]};
+}
+
+/** Only explicitly safe messages and identifiers cross the clipboard boundary. */
 export function parseWorkflowTransfer(text:string):WorkflowTransferResult{
- if(text.length>WORKFLOW_TRANSFER_MAX_BYTES||new TextEncoder().encode(text).length>WORKFLOW_TRANSFER_MAX_BYTES)return{ok:false,error:"Workflow transfer is too large. Reduce text or graph size and try again."};
- let value:unknown;try{value=JSON.parse(text)}catch{return{ok:false,error:"Invalid JSON. Paste only the Workflow Transfer JSON object, without Markdown fences."}}
- if(!value||typeof value!=="object"||Array.isArray(value))return{ok:false,error:"Paste a Workflow Transfer JSON object."};
+ if(text.length>WORKFLOW_TRANSFER_MAX_BYTES||new TextEncoder().encode(text).length>WORKFLOW_TRANSFER_MAX_BYTES)
+  return failure("transfer_too_large","Workflow transfer is too large. Reduce text or graph size and try again.");
+ let value:unknown;
+ try{value=JSON.parse(text)}catch{return failure("invalid_json","Invalid JSON. Paste only the Workflow Transfer JSON object, without Markdown fences.")}
+ if(!value||typeof value!=="object"||Array.isArray(value))return failure("invalid_transfer","Paste a Workflow Transfer JSON object.");
  const envelope=value as Record<string,unknown>;
- if(envelope.format!=="adt-workflow-transfer")return{ok:false,error:'Wrong format. Expected "adt-workflow-transfer".'};
- if(envelope.version!==1)return{ok:false,error:"Unsupported Workflow Transfer version. This editor supports version 1."};
- let result:ReturnType<typeof workflowTransferSchema.safeParse>;
- try{result=workflowTransferSchema.safeParse(value)}catch{return{ok:false,error:"Invalid Workflow v2 definition. Check block configuration and graph references against the authoring context."}}
- if(result.success)return{ok:true,transfer:result.data};
- const issue=result.error.issues[0],root=issue.path[0];
- if(root==="definition")return{ok:false,error:"Invalid Workflow v2 definition. Check required fields, block configs, ports, graph topology, and limits against the authoring context."};
- if(root==="layout")return{ok:false,error:issue.code==="custom"?issue.message:"Invalid layout. Use layout version 1, finite coordinates, supported zoom and waypoint counts."};
- return{ok:false,error:"Invalid transfer envelope. Only format, version, definition, and optional layout are permitted."};
+ if(envelope.format!=="adt-workflow-transfer")return failure("invalid_transfer_format",'Wrong format. Expected "adt-workflow-transfer".',["format"]);
+ if(envelope.version!==1)return failure("unsupported_transfer_version","Unsupported Workflow Transfer version. This editor supports version 1.",["version"]);
+ try{
+  const result=workflowTransferSchema.safeParse(value);
+  if(result.success)return{ok:true,transfer:result.data};
+  const diagnostics=workflowDiagnostics(result.error.issues,envelope.definition);
+  return {ok:false,error:describeDiagnostic(diagnostics[0]),diagnostics,truncated:result.error.issues.length>diagnostics.length};
+ }catch{return failure("validation_unavailable","Validation could not complete. Check configuration nesting and retry.")}
 }

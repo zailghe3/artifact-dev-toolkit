@@ -41,7 +41,7 @@ test('execution content and diagnostics are narrowly projected, paginated and is
 });
 test('sensitive tools cannot read before approval, after denial/revocation, or without an exact consumed admission',async t=>{
  const db=await database(t);
- for(const tool of SENSITIVE_ADT_TOOLS){const args=tool==='adt_agent_prompt_read'?{agentId:agent.id}:tool==='adt_execution_content_read'?{runId:crypto.randomUUID(),selection:'input'}:{runId:crypto.randomUUID()};validateToolArguments(adtDataModelSchemas[tool],args);
+ for(const tool of SENSITIVE_ADT_TOOLS){const args=tool==='adt_workflow_definition_read'?{workflowId:'review'}:tool==='adt_agent_prompt_read'?{agentId:agent.id}:tool==='adt_execution_content_read'?{runId:crypto.randomUUID(),selection:'input'}:{runId:crypto.randomUUID()};validateToolArguments(adtDataModelSchemas[tool],args);
   const f=await nativeFixture(t,{db,tool,arguments:args,tools:[tool]});await f.step();await f.step();assert.equal(f.reads,0);const call=(await f.journal.calls(f.id))[0],approval=await f.journal.approval(call);assert.equal(approval.status,'pending');
   await assert.rejects(requireSensitiveReadApproval(f.journal,call,'forged'),/permission_denied/);
   await toolApprovalAuthority({journal:f.journal,runId:f.value.id,invocationId:call.id,decision:'approved',actor:'reviewer',repositoryId:42,repository:{get(){assert.fail('Native approval must not use MCP authority')}},policies:{},vault:{}});
