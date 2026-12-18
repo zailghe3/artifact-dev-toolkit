@@ -32,8 +32,17 @@ export function assertWorkflowPolicyCommissioned(run: PolicySources & Pick<Workf
 
 /** Closed capability allowlist: external tools and provider-hosted actions cannot be proven read-only. */
 export function assertReadOnlyExecution(plan:GenericWorkflowExecutionPlan,agents:readonly AgentDefinitionV1[],connections:readonly ConnectionDescriptor[],mcpTools?:WorkflowRun["mcpToolSnapshots"],managed?:WorkflowRun["managedCodeRepositoryContexts"],legacy=false){
+  assertReadOnlyConfiguration(plan,agents,connections,legacy);
+  if(Object.values(mcpTools??{}).some(tools=>tools.length)||Object.keys(managed??{}).length)
+    throw new Error(legacy ? "advisor_read_only_required" : "execution_read_only_required");
+  if(agents.some(agent=>!connections.find(item=>item.key===agent.connectionKey)?.enabled))
+    throw new Error(legacy ? "advisor_provider_incompatible" : "execution_read_only_provider");
+}
+
+/** Definition-time checks exclude provider availability. Admission additionally requires live readiness. */
+export function assertReadOnlyConfiguration(plan:GenericWorkflowExecutionPlan,agents:readonly AgentDefinitionV1[],connections:readonly ConnectionDescriptor[],legacy=false){
   const restricted = legacy ? "advisor_read_only_required" : "execution_read_only_required";
-  if(plan.nodes.some(node=>!["agent","condition","join","select-output","knowledge-proposal","display-output"].includes(node.blockType)&&!isHumanInteractionBlock(node.blockType)&&!isProposalBlock(node.blockType))||Object.values(mcpTools??{}).some(tools=>tools.length)||Object.keys(managed??{}).length)throw new Error(restricted);
+  if(plan.nodes.some(node=>!["agent","condition","join","select-output","knowledge-proposal","display-output"].includes(node.blockType)&&!isHumanInteractionBlock(node.blockType)&&!isProposalBlock(node.blockType)))throw new Error(restricted);
   const byId=new Map(agents.map(agent=>[agent.id,agent]));
   for (const node of plan.nodes) {
     if (node.blockType === "agent" && (!byId.has(node.config.agentId) || (node.blockVersion >= 3 && "conversation" in node.config && node.config.conversation)))
@@ -41,7 +50,7 @@ export function assertReadOnlyExecution(plan:GenericWorkflowExecutionPlan,agents
   }
   for(const agent of agents){
     const connection=connections.find(item=>item.key===agent.connectionKey);
-    if(!connection||!getProviderConnectionType(connection.adapter)?.capabilities.agentTools||!connection.enabled||!connection.defaultModel)throw new Error(legacy ? "advisor_provider_incompatible" : "execution_read_only_provider");
+    if(!connection||!getProviderConnectionType(connection.adapter)?.capabilities.agentTools||!connection.defaultModel)throw new Error(legacy ? "advisor_provider_incompatible" : "execution_read_only_provider");
     if(agent.tools?.some(grant=>!isAdtDataTool(typeof grant==="string"?grant:grant.type==="builtin"?grant.name:"")))throw new Error(restricted);
     // Historical consumption rechecks authority using the frozen configuration.
     validateAgentConnectionOptions(agent,{...connection,capabilities:getProviderConnectionType(connection.adapter)!.capabilities});

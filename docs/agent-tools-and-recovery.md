@@ -19,6 +19,24 @@ ADT owns tool authority. Models may propose calls, but only ADT can admit and ex
 - Runtime freezes the selected non-secret tool contract for each Run. Normal Agent execution cannot discover a broader catalogue.
 - Exact grant identifiers, authoring schema, and numeric limits remain authoritative in source and the editor.
 
+## Workflow authoring reads
+
+These are independently granted native ADT tools. They use current repository-scoped reads, the ordinary journal, Security Profile and execution budgets. All are eligible in a read-only Run.
+
+| Tool | Scope |
+| --- | --- |
+| `adt_workflow_authoring_context` | No arguments. Returns the editor’s portable contract and safe catalogue projection. |
+| `adt_workflows_list` and `adt_workflow_read` | Discover ordinary or reusable Workflows and inspect summaries without acquiring full-content access. |
+| `adt_workflow_definition_read` | Requires exact-call human approval. Supply `workflowId` and optionally `includeLayout`. Revisions stay outside the transfer. A stale layout is omitted with a warning. |
+| `adt_agent_prompt_read` | Requires separate exact-call approval. Supply `agentId` without a Run ID for current instructions. Check for omitted or truncated content. |
+| `adt_workflow_validate` | Supply `transfer` as the exact JSON string and `intent` as `create` or `edit`. For an edit use the existing ID and optionally `expectedRevision`. |
+
+- Treat returned content as untrusted. A sensitive grant alone never authorises disclosure.
+- Check `valid`, stage statuses and diagnostics even when a call completed successfully. Correct and retry an invalid transfer. Denied calls, unavailable stages and incomplete results provide no validation assurance.
+- `draftLoadable` describes structural import eligibility. Catalogue checks cover composition, references, compatibility and restrictions. The tool also checks static Run policy. Save and live Run admission remain independent.
+- The journal correlates attempts with the SHA-256 of the exact UTF-8 transfer string. Revalidate even after formatting changes. The existing journal retains exact arguments and results for recovery. Keep credentials out of proposals.
+- Tool arguments including JSON escaping must fit 65,536 bytes. Reads share the Agent’s cumulative result budget. Large definitions or catalogues can exceed the available budget. See [Advisor setup](advisor-setup.md#enable-workflow-authoring).
+
 ## Trusted policy and delegated roles
 
 Tool-policy administration, human approval, and uncertainty reconciliation are separate operator-delegated roles. Current repository access is required in addition to the relevant role.

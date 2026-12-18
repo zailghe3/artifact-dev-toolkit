@@ -112,6 +112,7 @@ async function mapWithConcurrency<T, U>(values: readonly T[], concurrency: numbe
 // This is a rejection check for recognised formats, not proof that unmatched text is safe.
 // Keep disclosure and both Git publication paths on this shared validation boundary.
 const secretPatterns = [
+  /sec_[A-Za-z0-9_-]{43}/,
   /\b(?:proxy[-_])?authorization["']?\s*[:=]\s*(?:["']\s*)?[^\s"']+/i,
   /\bBearer\s+[A-Za-z0-9._~+\/=\-]+/i,
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s/?#@]+@/i,

@@ -24,3 +24,17 @@ test('Workflow PUT persists Agent to Publish without any live Runner discovery',
 test('Workflow POST creates Agent to Publish without any live Runner discovery',async()=>withAuthoringRoutes(async({repository,create,getRunnerCalls})=>{const definition=withPublish(oneAgent('created')),response=await create(new Request('https://adt.example/api/workflow-definitions',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(definition)}));assert.equal(response.status,201);assert.equal(getRunnerCalls(),0);assert.deepEqual((await repository.getWorkflow('created')).definition,definition)}));
 
 test('Workflow authoring routes and pages statically exclude live Runner discovery',async()=>{for(const path of ['../app/api/workflow-definitions/route.ts','../app/api/workflow-definitions/[id]/route.ts','../app/(application)/workflows/definitions/new/page.tsx','../app/(application)/workflows/definitions/[workflowId]/edit/page.tsx']){const source=await readFile(new URL(path,import.meta.url),'utf8');assert.doesNotMatch(source,/readCodexRunnerCatalog|listWorkflowConnectionDescriptors/);assert.match(source,/listWorkflowConnectionIdentityDescriptors|getWorkflowAuthoringAgents|writeReviewedDefinition\(auth\.access,"workflow"/)}});
+
+test('save rejects the same unpublished Router reference without echoing free text or writing',async()=>withAuthoringRoutes(async({repository,create})=>{
+ const {revisionTransfer}=await import('./support/workflow-authoring-fixture.mjs');
+ const {definition}=revisionTransfer();
+ definition.description='PRIVATE_PAYLOAD';
+ const response=await create(new Request('https://adt.example/api/workflow-definitions',{method:'POST',body:JSON.stringify(definition)}));
+ assert.equal(response.status,422);
+ const body=await response.json();
+ assert.equal(body.diagnostics[0].code,'workflow_context_source_not_publishing');
+ assert.equal(body.diagnostics[0].nodeId,'architect');
+ assert.equal(body.diagnostics[0].referencedNodeId,'router');
+ assert.doesNotMatch(JSON.stringify(body),/PRIVATE_PAYLOAD/);
+ assert.equal(await repository.getWorkflow(definition.id),undefined);
+}));

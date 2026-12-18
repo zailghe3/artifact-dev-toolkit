@@ -1,3 +1,7 @@
+import {GitHubWorkflowLayoutRepository} from "./workflow-layout-repository.ts";
+import {GitHubWorkflowConnectionDefinitionRepository} from "./workflow-connection-definition-repository.ts";
+import {providerConnectionDescriptor} from "./git-workflow-provider-connection-store.ts";
+import {assertUniqueConnectionDescriptors,listConnectionDescriptors} from "./workflow-connections.ts";
 import {GitHubKnowledgeRepository,type KnowledgeReader} from "./advisor-knowledge-repository.ts";
 import {GitHubArtifactRepository} from "./artifact-repository.ts";
 import {AdtDataTools} from "./adt-data-tools.ts";
@@ -38,5 +42,18 @@ export function createAdtDataTools(context:RunRepositoryContext,db:WorkflowD1Dat
   const credential=async()=>({token,permissions:{contents:"read" as const},expiresAt:new Date(Date.now()+60000).toISOString()});
   const knowledge=knowledgeReader??new GitHubKnowledgeRepository(context,credential);
   const artifacts=new GitHubArtifactRepository({owner:context.owner,repo:context.repository,branch:context.branch,rootPath:context.root,credentialProvider:credential});
-  return new AdtDataTools(db,definitions,knowledge,async id=>{const result=await artifacts.findByIdWithRevision(id);return result?.artifact.type==="prompt"?{body:result.artifact.body,path:result.artifact.path,revision:result.currentFileSha}:undefined},{artifact:id=>artifacts.findByIdWithRevision(id),git:read});
+  return new AdtDataTools(db,definitions,knowledge,async id=>{const result=await artifacts.findByIdWithRevision(id);return result?.artifact.type==="prompt"?{body:result.artifact.body,path:result.artifact.path,revision:result.currentFileSha}:undefined},{artifact:id=>artifacts.findByIdWithRevision(id),git:read},{
+    layout: new GitHubWorkflowLayoutRepository(read),
+    catalogue: async () => {
+      const [agents,workflows,providers]=await Promise.all([
+        definitions.listAgents(), definitions.listWorkflows(),
+        new GitHubWorkflowConnectionDefinitionRepository(read).listConnections(),
+      ]);
+      // Git identities only. No vault resolution, live provider calls or Runner discovery.
+      const connections=assertUniqueConnectionDescriptors([
+        ...listConnectionDescriptors(), ...providers.map(item=>providerConnectionDescriptor(item,false)),
+      ]);
+      return {agents,workflows,connections};
+    },
+  });
 }

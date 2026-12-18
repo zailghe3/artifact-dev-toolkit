@@ -1,4 +1,5 @@
 "use client";
+import {describeDiagnostic,workflowDiagnostics} from "@/lib/workflow-diagnostics";
 import { WorkflowAgentOutputEditor, WorkflowConditionEditor } from "./WorkflowConditionEditor";
 import { compareConditionSourceIds, DEFAULT_CONDITION_V2 } from "../adt-runtime/src/workflow-condition.ts";
 import { WorkflowSkillRestrictions } from "./WorkflowSkillRestrictions";
@@ -163,7 +164,9 @@ function V2Editor({agents,reusableWorkflows=[],initial,fileSha,initialLayout,aut
  const currentDefinition=workflowDefinitionFromEditor({id:identity.id,name:identity.name,description,runInputTemplate,knowledgeQuery,exposableAsBlock,executionPolicy,maxStepExecutions},nodes,edges),[savedWorkflow,setSavedWorkflow]=useState<WorkflowDefinitionV2|undefined>(()=>workflow?currentDefinition:undefined),positions=Object.fromEntries(nodes.map(node=>[node.id,node.position])),currentLayout=/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(currentDefinition.id)?normalizeWorkflowLayout(currentDefinition,positions,viewport,edgeWaypoints):undefined;
  const [layoutRetryRequired,setLayoutRetryRequired]=useState(false),[persistedLayout,setPersistedLayout]=useState<WorkflowLayoutV1|undefined>(()=>initialLayout?.definition??(workflow?normalizeWorkflowLayout(workflow,positions,viewport,edgeWaypoints):undefined));
  const semanticDirty=Boolean(savedWorkflow)&&JSON.stringify(currentDefinition)!==JSON.stringify(savedWorkflow),layoutDirty=layoutRetryRequired||(Boolean(persistedLayout)&&Boolean(currentLayout)&&JSON.stringify(currentLayout)!==JSON.stringify(persistedLayout));
- const issues = workflowDefinitionV2Schema.safeParse(currentDefinition).error?.issues ?? [];
+ const rawIssues = workflowDefinitionV2Schema.safeParse(currentDefinition).error?.issues ?? [];
+ const issues = workflowDiagnostics(rawIssues.map(issue=>({...issue,path:["definition",...issue.path]})),currentDefinition)
+  .map(issue=>({path:issue.path.slice(1),message:describeDiagnostic(issue)}));
  const findings = workflowAuthoringFindings(currentDefinition, agents, reusableWorkflows, workflow ? [] : existingWorkflowIds);
  const nodeIssues = new Map<string, Set<string>>();
  function addNodeIssue(id: string | undefined, message: string) {
@@ -188,19 +191,27 @@ function V2Editor({agents,reusableWorkflows=[],initial,fileSha,initialLayout,aut
    ? issues.filter(issue=>issue.path[0]==="nodes"||issue.path[0]==="edges").map(issue=>issue.message) : []),
  ])];
  const [pendingTransfer,setPendingTransfer]=useState<WorkflowTransfer>();
- const [importError,setImportError]=useState("");
+ const [importError,setImportError]=useState<Extract<ReturnType<typeof parseWorkflowTransfer>,{ok:false}>>();
  const [imported,setImported]=useState(false);
- const meaningfulDraft=Boolean(identity.name||identity.id||description||runInputTemplate||knowledgeQuery||exposableAsBlock||executionPolicy||nodes.length||edges.length||maxStepExecutions!==32);
+ const meaningfulDraft=workflow?semanticDirty||layoutDirty:Boolean(identity.name||identity.id||description||runInputTemplate||knowledgeQuery||exposableAsBlock||executionPolicy||nodes.length||edges.length||maxStepExecutions!==32);
  function loadTransfer(transfer:WorkflowTransfer){
-  const next=hydrateWorkflowEditor(transfer.definition,transfer.layout,agents,reusableWorkflows);
+  const layout=transfer.layout??(workflow?normalizeWorkflowLayout(transfer.definition,positions,viewport,edgeWaypoints):undefined);
+  const next=hydrateWorkflowEditor(transfer.definition,layout,agents,reusableWorkflows);
   setExpandedBlocks(new Set());setConfirmRemoval(undefined);setNodes(next.nodes);setEdges(next.edges);setViewport(next.viewport);setEdgeWaypoints(next.edgeWaypoints);
   updateIdentity({type:"id",value:next.fields.id});updateIdentity({type:"name",value:next.fields.name});
   setDescription(next.fields.description);setRunInputTemplate(next.fields.runInputTemplate);setKnowledgeQuery(next.fields.knowledgeQuery??"");setExposableAsBlock(next.fields.exposableAsBlock);setExecutionPolicy(next.fields.executionPolicy);setMaxStepExecutions(next.fields.maxStepExecutions);
-  setPendingTransfer(undefined);setImportError("");setError("");setStatus("Workflow loaded as an unsaved draft. Review it before creating.");setImported(true);
+  setPendingTransfer(undefined);setImportError(undefined);setError("");setStatus(workflow?"Edit loaded. Review the unsaved changes before saving.":"Workflow loaded as an unsaved draft. Review it before creating.");setImported(true);
  }
  function requestImport(text:string){
   setPendingTransfer(undefined);const result=parseWorkflowTransfer(text);
-  if(!result.ok){setImportError(result.error);return}setImportError("");
+  if(!result.ok){setImportError(result);return}setImportError(undefined);
+  if(workflow && result.transfer.definition.id!==workflow.id){
+   const message="Keep the ID of the Workflow being edited. Use New workflow to create a different ID.";
+   setImportError({ok:false,error:message,truncated:false,diagnostics:[{
+    code:"workflow_edit_id_mismatch",severity:"error",stage:"definition",path:["definition","id"],message,
+   }]});
+   return;
+  }
   if(meaningfulDraft)setPendingTransfer(result.transfer);else loadTransfer(result.transfer);
  }
  async function persistCurrentLayout(value:WorkflowDefinitionV2,expectedWorkflowSha=workflowSha){const layout=normalizeWorkflowLayout(value,positions,viewport,edgeWaypoints);if(!expectedWorkflowSha)throw new Error("Workflow revision is unavailable. Refresh and reconcile before saving layout.");const savedSha=await persistWorkflowLayout(fetch,layout,layoutSha,expectedWorkflowSha);setLayoutSha(savedSha);setPersistedLayout(layout);setLayoutRetryRequired(false)}
@@ -246,7 +257,7 @@ function V2Editor({agents,reusableWorkflows=[],initial,fileSha,initialLayout,aut
   if (config.errorRoute===false) setEdges(old=>old.filter(edge=>edge.source!==nodeId||edge.sourceHandle!=="error"));
  };
  const setPublishOutput=(nodeId:string,enabled:boolean)=>setNodes(old=>old.map(item=>item.id===nodeId?{...item,data:{...item.data,blockVersion:Math.max(2,Number(item.data.blockVersion)||2),publishOutput:enabled}}:enabled||item.type!=="agent"?item:{...item,data:{...item.data,includeNodeOutputs:(Array.isArray(item.data.includeNodeOutputs)?item.data.includeNodeOutputs:[]).filter(value=>value!==nodeId)}}));
- return <form onSubmit={submit} onInvalid={revealInvalidBlock} className="mt-6 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">{!workflow&&<WorkflowTextAuthoring context={authoringContext} onLoad={requestImport} error={importError} disabled={Boolean(pending)||Boolean(createdId)} onTextChange={()=>{setPendingTransfer(undefined);setImportError("")}}/>}{pendingTransfer&&<Panel role="group" aria-label="Replace unsaved Workflow draft"><p>Your unsaved Workflow draft will be replaced. Nothing will be saved.</p><button type="button" className={buttonStyles.secondary} onClick={()=>setPendingTransfer(undefined)}>Cancel</button><button type="button" className={buttonStyles.danger} onClick={()=>loadTransfer(pendingTransfer)}>Replace unsaved draft</button></Panel>}{preflight.length>0&&<div role="alert">{preflight.map(message=><p key={message}>{message}</p>)}</div>}<p className="text-sm">Workflow graph changes (blocks and connections) are semantic. Dragging changes presentation layout only.</p><label>Name *<input name="name" required value={identity.name} onChange={e=>updateIdentity({type:"name",value:e.target.value})} className="adt-field"/></label><label>ID *<input name="id" required readOnly={Boolean(workflow)} value={identity.id} onChange={e=>updateIdentity({type:"id",value:e.target.value})} maxLength={DEFINITION_ID_MAX_LENGTH} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" className="adt-field"/></label><label><input type="checkbox" checked={exposableAsBlock} onChange={event=>setExposableAsBlock(event.target.checked)}/> Expose as reusable block</label><label>Execution policy<select className="adt-field" value={executionPolicy??""} onChange={event=>{
+ return <form onSubmit={submit} onInvalid={revealInvalidBlock} className="mt-6 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4"><WorkflowTextAuthoring editing={Boolean(workflow)} context={authoringContext} onLoad={requestImport} error={importError} disabled={Boolean(pending)||Boolean(createdId)} onTextChange={()=>{setPendingTransfer(undefined);setImportError(undefined)}}/>{pendingTransfer&&<Panel role="group" aria-label="Replace unsaved Workflow draft"><p>Your unsaved Workflow draft will be replaced. Nothing will be saved.</p><button type="button" className={buttonStyles.secondary} onClick={()=>setPendingTransfer(undefined)}>Cancel</button><button type="button" className={buttonStyles.danger} onClick={()=>loadTransfer(pendingTransfer)}>Replace unsaved draft</button></Panel>}{preflight.length>0&&<div role="alert">{preflight.map(message=><p key={message}>{message}</p>)}</div>}<p className="text-sm">Workflow graph changes (blocks and connections) are semantic. Dragging changes presentation layout only.</p><label>Name *<input name="name" required value={identity.name} onChange={e=>updateIdentity({type:"name",value:e.target.value})} className="adt-field"/></label><label>ID *<input name="id" required readOnly={Boolean(workflow)} value={identity.id} onChange={e=>updateIdentity({type:"id",value:e.target.value})} maxLength={DEFINITION_ID_MAX_LENGTH} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" className="adt-field"/></label><label><input type="checkbox" checked={exposableAsBlock} onChange={event=>setExposableAsBlock(event.target.checked)}/> Expose as reusable block</label><label>Execution policy<select className="adt-field" value={executionPolicy??""} onChange={event=>{
   const selected=event.target.value;
   setExecutionPolicy(selected==="standard"||selected==="read-only"?selected:undefined);
  }}><option value="">Inherit from Agents and reusable Workflows</option><option value="read-only">Read-only</option><option value="standard">Standard (ordinary grants)</option></select></label><label>Published knowledge query<input className="adt-field" name="knowledgeQuery" value={knowledgeQuery} maxLength={120}
