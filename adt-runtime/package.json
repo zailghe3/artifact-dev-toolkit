@@ -20,7 +20,7 @@
     "@smithy/node-http-handler": "4.14.2",
     "@xmldom/xmldom": "0.9.12",
     "image-size": "2.3.0",
-    "openai": "7.74.0",
+    "openai": "7.77.0",
     "pdfjs-dist": "6.5.438",
     "pg": "8.23.1",
     "undici": "8.14.1",
